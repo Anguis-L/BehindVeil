@@ -12,6 +12,7 @@ import { readStateBoard } from '../domain/stateboard/board.js';
 import { readMessagesUpTo } from '../domain/session/messages.js';
 import { readSession } from '../domain/session/sessions.js';
 import { loadModule } from '../domain/module/library.js';
+import { buildNarrativeInput } from '../domain/narrative/input.js';
 import { buildPrompt } from '../pipeline/index.js';
 import { createHeuristicTokenizer } from '../pipeline/tokenizer.js';
 import type { PipelineInput, PipelineTrace } from '../pipeline/types.js';
@@ -67,6 +68,10 @@ export async function buildPreviewTrace(
   const loaded = await loadModule(layout, session.moduleRef).catch(() => null);
   const kpCard = loaded?.ok ? loaded.module.kpCard : DEFAULT_KP_CARD;
 
+  // M14 叙事引导（T-M14-03）：开关与卡内容双条件，返回 undefined 即不注入。
+  // 停滞检测（T-M14-08）在批次 D 接入；当前先传空（无停滞证据不注入推进约束）。
+  const narrative = buildNarrativeInput(session, kpCard);
+
   const messages = await readMessagesUpTo(layout, roomId, sessionId, opts.seq);
   const stateBoard = await readStateBoard(layout, roomId, sessionId);
   const { book } = await loadWorldBook(layout, roomId);
@@ -102,6 +107,9 @@ export async function buildPreviewTrace(
       pcRoster: '',
       synopsis: session.synopsis,
       ...(vectorRecall ? { vectorRecall } : {}),
+      // M14 叙事引导（T-M14-03）：开关关 / 卡无 narrative 时为 undefined → S1.5 整段跳过，
+      // 最终 messages 与 v3.0 逐字节一致（G-M14 可关断红线）。
+      ...(narrative ? { narrative } : {}),
     },
     createHeuristicTokenizer(),
   );

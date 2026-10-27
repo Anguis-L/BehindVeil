@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { RULEBOOK_IDS, type GenericRule, type RuleBookId } from './dice.js';
 import { CharacterCardV3Schema, type CharacterCardV3, type PCSheet } from './domain.js';
+import type { NarrativeGuidance } from './narrative.js';
 
 /**
  * 角色卡 M5 契约（T-M5-01/03/09，FR-08，TDD §3.3）。
@@ -90,6 +91,8 @@ export interface CardExtensions {
   genericRule: GenericRule | null;
   /** 玩家卡的 PC 数值；KP 卡为 null */
   pcSheet: PCSheet | null;
+  /** KP 叙事引导（M14 / T-M14-02）；不填为 null（行为 = v3.0） */
+  narrative: NarrativeGuidance | null;
 }
 
 /** 从 ccv3 卡取 aidle 扩展，供名册/状态板判定规则书与 PC 数值 */
@@ -99,5 +102,6 @@ export function readCardExtensions(card: CharacterCardV3): CardExtensions {
     rulebook: aidle?.rulebook ?? null,
     genericRule: aidle?.genericRule ?? null,
     pcSheet: aidle?.pcSheet ?? null,
+    narrative: aidle?.narrative ?? null,
   };
 }

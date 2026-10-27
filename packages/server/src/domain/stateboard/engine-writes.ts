@@ -136,3 +136,67 @@ export function resourcePatch(
     },
   };
 }
+
+// ---- 叙事状态写入（M14 / T-M14-05，FR-44 / ADR-4-05）----
+
+/** facts 总量上限（决议 2 建议 ≤30 条）；超出时保留最早的，丢弃本条新增 */
+export const FACTS_MAX_ENTRIES = 30;
+
+export type NarrativePatchResult =
+  | { ok: true; patch: StatePatch; addedFacts: string[]; sceneChanged: boolean }
+  | { ok: false; reason: 'nothing-to-apply' };
+
+/**
+ * KP 声明的 scene/facts → state patch（纯函数，不掷骰、不做 IO）。
+ *
+ * 三条落地规则：
+ * 1. **scene 局部合并**：只覆盖指令给了的字段，未给的保持原值（否则 KP 只想改时间
+ *    却会把场景名抹掉）。
+ * 2. **facts 去重 + 上限**：与既有事实逐字相同的不重复追加；总量达 FACTS_MAX_ENTRIES
+ *    后不再追加（保留早期事实，因为那才是「故事已发生」的沉淀）。
+ * 3. **数值一律不碰**：patch 只带 scene/facts，不带 pcs——HP/资源/先攻照旧走各自 op。
+ */
+export function narrativePatch(
+  board: StateBoard,
+  scene: { name?: string; time?: string; publicDesc?: string } | undefined,
+  facts: string[] | undefined,
+): NarrativePatchResult {
+  const existing = new Set(board.facts.map((f) => f.trim()));
+  const addedFacts: string[] = [];
+  for (const raw of facts ?? []) {
+    const fact = raw.trim();
+    if (fact === '' || existing.has(fact)) continue;
+    if (board.facts.length + addedFacts.length >= FACTS_MAX_ENTRIES) break;
+    existing.add(fact);
+    addedFacts.push(fact);
+  }
+
+  const sceneChanged =
+    scene !== undefined &&
+    ((scene.name !== undefined && scene.name !== board.scene.name) ||
+      (scene.time !== undefined && scene.time !== board.scene.time) ||
+      (scene.publicDesc !== undefined && scene.publicDesc !== board.scene.publicDesc));
+
+  if (!sceneChanged && addedFacts.length === 0) {
+    return { ok: false, reason: 'nothing-to-apply' };
+  }
+
+  const nextScene = sceneChanged
+    ? {
+        ...board.scene,
+        ...(scene?.name !== undefined ? { name: scene.name } : {}),
+        ...(scene?.time !== undefined ? { time: scene.time } : {}),
+        ...(scene?.publicDesc !== undefined ? { publicDesc: scene.publicDesc } : {}),
+      }
+    : board.scene;
+
+  return {
+    ok: true,
+    addedFacts,
+    sceneChanged,
+    patch: {
+      ...(sceneChanged ? { scene: nextScene } : {}),
+      ...(addedFacts.length > 0 ? { facts: [...board.facts, ...addedFacts] } : {}),
+    },
+  };
+}

@@ -100,6 +100,50 @@ export const ResourceDirectiveSchema = z.strictObject({
 
 export type ResourceDirective = z.infer<typeof ResourceDirectiveSchema>;
 
-/** AI 指令联合（op 白名单：check / damage / heal / sanity / resource） */
+// ---- 叙事状态指令（M14 / T-M14-05，FR-44 / ADR-4-05）----
+
+/**
+ * KP 声明式推进（决议 1：KP 声明 + Host 可覆盖/回滚）。
+ *
+ * **红线（决议 2 写死）**：本 op 只承载**叙事性事实**——地点、时间、公开描述、已知线索。
+ * 不得承载任何数值、概率或判定结论；hp/san/资源/先攻一律走各自的 op 由服务端掷。
+ *
+ * 防篡改靠 strictObject：AI 夹带 `hp`/`dc`/`value` 等未知字段会被直接拒（E-AI-01），
+ * 与 check 的 white-list 同思路。`scene` 内层同样 strict，防 `scene.hp` 这类绕道。
+ */
+const ScenePatchSchema = z.strictObject({
+  /** 场景名（如「鸦爪巢穴·洞口」） */
+  name: z.string().trim().min(1).max(80).optional(),
+  /** 时间描述（如「深夜」「第三天清晨」）——纯文本，不是游戏时钟 */
+  time: z.string().trim().min(1).max(60).optional(),
+  /** 给玩家看的公开描述（一到两句） */
+  publicDesc: z.string().trim().min(1).max(400).optional(),
+});
+
+/** 单条事实上限（决议 2：单条 ≤120 字；本 op 单次最多追加 6 条，防一轮刷屏） */
+const FACT_MAX_CHARS = 120;
+const FACTS_PER_DIRECTIVE = 6;
+
+export const NarrativeDirectiveSchema = z.strictObject({
+  op: z.literal('narrative'),
+  /** 场景更新（省略则不动当前场景） */
+  scene: ScenePatchSchema.optional(),
+  /** 追加的已确立事实（去重与总量上限由写路径执行） */
+  facts: z.array(z.string().trim().min(1).max(FACT_MAX_CHARS)).max(FACTS_PER_DIRECTIVE).optional(),
+  /** 推进到的幕（可选；仅提供 beatId 时由其 actId 推导） */
+  actId: z.string().trim().min(1).max(64).optional(),
+  /** 推进到的节点（可选；本 op 同时承担「标记当前节点」职责） */
+  beatId: z.string().trim().min(1).max(64).optional(),
+  label: z.string().trim().min(1).max(80).optional(),
+});
+
+export type NarrativeDirective = z.infer<typeof NarrativeDirectiveSchema>;
+
+/** AI 指令联合（op 白名单：check / damage / heal / sanity / resource / narrative） */
 export type AiDirective =
-  CheckDirective | DamageDirective | HealDirective | SanityDirective | ResourceDirective;
+  | CheckDirective
+  | DamageDirective
+  | HealDirective
+  | SanityDirective
+  | ResourceDirective
+  | NarrativeDirective;

@@ -3,6 +3,7 @@ import {
   CheckDirectiveSchema,
   DamageDirectiveSchema,
   HealDirectiveSchema,
+  NarrativeDirectiveSchema,
   ResourceDirectiveSchema,
   SanityDirectiveSchema,
 } from './schema.js';
@@ -11,13 +12,17 @@ import { z } from 'zod';
 export type DirectiveValidation =
   { ok: true; directive: AiDirective } | { ok: false; code: 'E-AI-01'; reason: string };
 
-/** op → Schema 白名单（T-M8-03/04 扩值：check / damage / heal / sanity；T-M12-02 加 resource） */
+/**
+ * op → Schema 白名单（T-M8-03/04 扩值：check / damage / heal / sanity；
+ * T-M12-02 加 resource；M14 T-M14-05 加 narrative）。
+ */
 const OP_SCHEMAS: Record<string, z.ZodType<AiDirective>> = {
   check: CheckDirectiveSchema,
   damage: DamageDirectiveSchema,
   heal: HealDirectiveSchema,
   sanity: SanityDirectiveSchema,
   resource: ResourceDirectiveSchema,
+  narrative: NarrativeDirectiveSchema,
 };
 
 /** 白名单的人类可读串（E-AI-01 提示文案，与 OP_SCHEMAS 同源派生，防两处漂移） */

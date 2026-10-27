@@ -91,6 +91,16 @@ export type StateUpdatePayload = z.infer<typeof StateUpdateSchema>;
 export const StateSnapshotSchema = z.object({});
 export type StateSnapshotPayload = z.infer<typeof StateSnapshotSchema>;
 
+/**
+ * 叙事状态回滚（M14 / 决议 2「Host 一键回滚」）。
+ *
+ * KP 通过 `narrative` op 直落板后，Host 若认为这次变更不对，可撤销**最近一次**
+ * 叙事写入（连同叙事进度一起回滚到写入前）。只回滚一步：这是操作级撤销，
+ * 不是存档版本历史（多次回滚请重复调用）。
+ */
+export const NarrativeRevertSchema = z.object({});
+export type NarrativeRevertPayload = z.infer<typeof NarrativeRevertSchema>;
+
 export const KpPreviewPromptSchema = z.object({
   /** 指定历史 seq 的预览（TC-FR-13-002）；缺省取当前状态 */
   seq: z.number().int().nonnegative().optional(),
@@ -245,6 +255,7 @@ export const CLIENT_EVENTS = [
   'dice:roll',
   'state:update',
   'state:snapshot',
+  'narrative:revert',
   'kp:previewPrompt',
   'kp:metrics',
   'synopsis:confirm',
@@ -274,6 +285,7 @@ export const CLIENT_EVENT_SCHEMAS = {
   'dice:roll': DiceRollSchema,
   'state:update': StateUpdateSchema,
   'state:snapshot': StateSnapshotSchema,
+  'narrative:revert': NarrativeRevertSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,
   'synopsis:confirm': SynopsisConfirmSchema,

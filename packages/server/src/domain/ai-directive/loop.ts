@@ -74,6 +74,30 @@ export const FEW_SHOT_EXAMPLES = [
   '```',
 ].join('\n');
 
+/** 叙事状态写入的入参（已由 validate 过 schema；这里只取需要的字段） */
+export interface NarrativeEffectInput {
+  scene?: { name?: string; time?: string; publicDesc?: string };
+  facts?: string[];
+  actId?: string;
+  beatId?: string;
+  label?: string;
+}
+
+/** 叙事状态写入结果：ok 且 note 为给玩家的播报（空串 = 静默） */
+export type NarrativeEffectOutcome =
+  | {
+      ok: true;
+      note: string;
+      /**
+       * 是否真的改动了状态板：false = 指令合法但无实际变化（与现状相同，
+       * 或 autoApplyFacts 关闭）。必须与「执行成功」区分——循环的续写条件是
+       * executedHere > 0，把无变化的 narrative 算作已执行会再问模型一次、
+       * 可能再次输出同一个 op，白烧一次调用（实测出现过「指令循环已达上限」）。
+       */
+      applied: boolean;
+    }
+  | { ok: false; reason: string };
+
 export interface AiTurnPorts {
   llm: LlmAdapter;
   /** ChatRequest 参数（模型与上限来自 config；温度 v1 固定由装配侧给出） */
@@ -123,6 +147,14 @@ export interface AiTurnPorts {
     name: string,
     delta: number,
   ): Promise<{ before: number; after: number } | null>;
+  /**
+   * 叙事状态写入（M14 / T-M14-05）：scene/facts 直落板 + 全员广播。
+   *
+   * **不掷骰**——本 op 不承载任何数值（决议 2 红线）。`autoApplyFacts=false` 时
+   * 实现侧降级为「只记录不入板」，仍返回 ok（不算失败，不污染 R-01 指标），
+   * 由 note 告知 KP 未写入。
+   */
+  applyNarrativeEffect?(input: NarrativeEffectInput): Promise<NarrativeEffectOutcome>;
   /** 组装当前 prompt：读盘消息 → 管线 → LlmMessage[]（每请求重建，回注自动入上下文） */
   buildMessages(): Promise<LlmMessage[]>;
   /** 持久化 + 广播 DiceMsg（房间串行队列内，TDD §5.4） */
@@ -256,6 +288,43 @@ export async function runAiTurn(
             effects.push(ports.emitDice(result.roll));
             effects.push(ports.emitDirectiveResult(text));
           }
+        } else if (ev.directive.op === 'narrative') {
+          // 叙事状态（M14 / T-M14-05）：scene/facts/beatId——**完全不掷骰、不产生数值**，
+          // 只把 KP 声明的叙事性事实写进状态板（决议 2 红线）。落板与否受
+          // settings.autoApplyFacts 控制，由 gateway 层判断并回传结果。
+          const directive = ev.directive;
+          const applyNarrative = ports.applyNarrativeEffect;
+          if (applyNarrative === undefined) {
+            ports.tracker.record(false);
+            failedHere = true;
+            ports.alertKp('E-AI-01', '叙事写入通道未装配（narrative op 不可用）');
+            return;
+          }
+          effects.push(
+            (async () => {
+              const applied = await applyNarrative({
+                ...(directive.scene !== undefined ? { scene: directive.scene } : {}),
+                ...(directive.facts !== undefined ? { facts: directive.facts } : {}),
+                ...(directive.actId !== undefined ? { actId: directive.actId } : {}),
+                ...(directive.beatId !== undefined ? { beatId: directive.beatId } : {}),
+                ...(directive.label !== undefined ? { label: directive.label } : {}),
+              });
+              if (!applied.ok) {
+                ports.tracker.record(false);
+                failedHere = true;
+                ports.alertKp('E-AI-01', applied.reason);
+                return;
+              }
+              // 合法但无实际变化：记为成功（不污染 R-01），但**不计入 executedHere**——
+              // 否则会触发一次无意义的续写请求（见 NarrativeEffectOutcome.applied 注释）。
+              ports.tracker.record(true);
+              if (applied.applied) {
+                executed += 1;
+                executedHere += 1;
+                if (applied.note.length > 0) await ports.emitDirectiveResult(applied.note);
+              }
+            })(),
+          );
         } else {
           // 数值效果（T-M8-03/04）：damage/heal/sanity——服务端掷骰（防呆校验先行）→
           // 队列内对当前板现算写板（乐观锁落盘 + state:broadcast）→ 回注。失败同样计 R-01。

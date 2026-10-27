@@ -118,6 +118,35 @@ describe('LMoP 模组包（examples/modules/lost-mine-of-phandelver-5e）', () =
     expect(st.opening.length).toBeGreaterThan(50);
   });
 
+  it('KP 卡带 M14 叙事引导：四幕 + 节点 + 职责（缺少它 S1.5 就无从注入）', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const raw = await readFile(join(EXAMPLES, 'modules', MODULE_ID, 'kp-card.json'), 'utf8');
+    const card = JSON.parse(raw) as {
+      data: { extensions?: { aidle?: { narrative?: unknown } } };
+    };
+    const narrative = card.data.extensions?.aidle?.narrative as
+      { acts?: unknown[]; beats?: unknown[]; duties?: unknown[]; opening?: string } | undefined;
+    expect(narrative, 'LMoP 卡应携带 extensions.aidle.narrative').toBeDefined();
+    expect(narrative?.acts?.length, '四幕').toBe(4);
+    expect(narrative?.beats?.length ?? 0, '至少 10 个节点').toBeGreaterThanOrEqual(10);
+    expect(narrative?.duties?.length ?? 0).toBeGreaterThan(0);
+    expect((narrative?.opening ?? '').length, '开场引导').toBeGreaterThan(50);
+  });
+
+  it('叙事引导能通过 NarrativeGuidanceSchema（beat.actId 引用必须有效）', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const { NarrativeGuidanceSchema } = await import('@behindveil/shared');
+    const raw = await readFile(join(EXAMPLES, 'modules', MODULE_ID, 'kp-card.json'), 'utf8');
+    const card = JSON.parse(raw) as {
+      data: { extensions?: { aidle?: { narrative?: unknown } } };
+    };
+    const parsed = NarrativeGuidanceSchema.safeParse(card.data.extensions?.aidle?.narrative);
+    expect(
+      parsed.success,
+      parsed.success ? '' : parsed.error.issues.map((i) => i.message).join('; '),
+    ).toBe(true);
+  });
+
   // 下面两个用真实域层：把 examples/modules 复制到临时布局的 modulesDir 再校验，
   // 避免依赖仓库内 data/ 的实际状态（CI 上 data/ 可能不存在）。
   it('能被 loadModule 接受（复制到临时布局）', async () => {

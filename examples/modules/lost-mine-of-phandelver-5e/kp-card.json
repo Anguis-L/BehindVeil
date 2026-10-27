@@ -8,7 +8,189 @@
     "first_mes": "高路往南，风里带着尘土和松脂的味道。你们赶着那辆装满补给的货车，按雇主冈德伦·岩掘者的吩咐，往凡达林去。那位矮人早就骑马先行了，只留下一句话：「我兄弟和我找到了大东西，等你们到了再说。」\n\n小径拐过一道弯时，拉车的马忽然喷了个响鼻，不肯再走。\n\n前方五十尺，两匹马横在路上——死了。身上插满黑羽箭，鞍袋被翻空，旁边丢着一只空的地图筒。两边的林木压得很低，灌木密得不正常。\n\n（怎么反应？先说说你的角色长什么样、这会儿在队伍什么位置。有人想上前查看吗？）",
     "mes_example": "",
     "extensions": {
-      "aidle": { "rulebook": "dnd5e" }
+      "aidle": {
+        "rulebook": "dnd5e",
+        "narrative": {
+          "duties": [
+            "每一幕至少推进一个场景节点；玩家停滞时主动引入新变化，不要原地描述或只丢选项",
+            "需要判定时向引擎请求检定，不要替玩家宣布成败",
+            "不要连续两段以选项清单收尾；同一段收尾句式不要与最近三段雷同",
+            "场景真正变化时（换地点、时间推进、局面改写）用 narrative 指令更新状态板"
+          ],
+          "acts": [
+            {
+              "id": "act-1-goblin-arrows",
+              "title": "第一幕·地精之箭",
+              "goal": "让队伍发现雇主被劫，追查地精巢穴并救出西尔达",
+              "exitCriteria": "救出西尔达，并决定前往凡达林"
+            },
+            {
+              "id": "act-2-phandalin",
+              "title": "第二幕·凡达林",
+              "goal": "抵达小镇，摸清红标帮的势力，清剿巢穴并揪出「玻璃手杖」",
+              "exitCriteria": "红标帮被清除或瓦解，玻璃手杖的线索到手"
+            },
+            {
+              "id": "act-3-spiders-web",
+              "title": "第三幕·蛛网",
+              "goal": "在周边打听黑蜘蛛与矿坑下落，找到鸦爪堡与潮音洞穴的位置",
+              "exitCriteria": "拿到矿坑地图或确认洞穴位置"
+            },
+            {
+              "id": "act-4-wave-echo",
+              "title": "第四幕·潮音洞穴",
+              "goal": "穿过失落矿坑，在法术熔炉前了结内兹纳",
+              "exitCriteria": "内兹纳被击败，矿脉重归凡达林"
+            }
+          ],
+          "beats": [
+            {
+              "id": "b-ambush",
+              "actId": "act-1-goblin-arrows",
+              "title": "路上的死马",
+              "goal": "让玩家发现两匹死马、空地图筒，并意识到有埋伏",
+              "triggerHints": ["玩家查看死马", "沿路前进", "发现尸体"],
+              "checkHints": ["察觉埋伏（被动感知 ≥13 自动发现）", "调查箭矢来向"],
+              "onEnterHint": "先给玩家看两匹插着黑羽箭的死马与空地图筒，别急着让地精开打。",
+              "onResolveHint": "若玩家发现埋伏，进入追踪；若没发现，让它精先手射一轮。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-trail",
+              "actId": "act-1-goblin-arrows",
+              "title": "追踪地精",
+              "goal": "让玩家找到通往鸦爪巢穴的路径",
+              "triggerHints": ["追踪脚印", "跟随逃跑的地精", "搜林"],
+              "checkHints": ["察觉或生存追踪痕迹", "隐匿接近巢穴"],
+              "onEnterHint": "地精逃跑时留下明显痕迹，别把路径藏死——本幕目标是让队伍跟上去。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-hideout",
+              "actId": "act-1-goblin-arrows",
+              "title": "鸦爪巢穴",
+              "goal": "让队伍进入地精巢穴，面对耶米克与人质西尔达",
+              "triggerHints": ["洞口", "溪流", "水坝", "兽栏"],
+              "checkHints": ["察觉哨兵", "力量推石门或挪障碍", "敏捷避开积水通道"],
+              "onEnterHint": "巢穴是非线性的：多个入口、水坝可以放水。让玩家自己选路线。",
+              "onResolveHint": "救出西尔达后，她指出冈德伦被带去鸦爪堡——这就是进第二幕的钩子。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-arrive-town",
+              "actId": "act-2-phandalin",
+              "title": "初到凡达林",
+              "goal": "让队伍认识小镇与关键 NPC，感受到红标帮的压迫",
+              "triggerHints": ["进镇", "石山旅店", "送货", "巴瑟恩货栈"],
+              "checkHints": ["察觉镇上人的异样", "说服镇民开口"],
+              "onEnterHint": "镇上人说话吞吞吐吐，红标帮的斗篷随处可见。先给压迫感，再给线索。",
+              "adviseCheck": false
+            },
+            {
+              "id": "b-redbrand",
+              "actId": "act-2-phandalin",
+              "title": "红标帮找上门",
+              "goal": "让红标帮主动挑衅，把矛盾摆到台面",
+              "triggerHints": ["红标帮", "暴徒", "沉睡巨人", "勒索"],
+              "checkHints": ["威吓或说服赶走他们", "攻击检定（若开打）"],
+              "onEnterHint": "玩家在镇上活动时，四个暴徒来「打招呼」。这是本幕最自然的开战理由。",
+              "onResolveHint": "打赢后能顺藤摸瓜到特雷森达庄园的地下巢穴。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-manor",
+              "actId": "act-2-phandalin",
+              "title": "特雷森达庄园地下",
+              "goal": "清剿红标帮巢穴，救出囚犯，找到玻璃手杖",
+              "triggerHints": ["庄园", "地道", "牢房", "地下"],
+              "checkHints": ["察觉陷阱与密门", "开锁", "战斗检定"],
+              "onEnterHint": "地城有 12 个房间，不必全走；密门与陷阱是关键。",
+              "onResolveHint": "玻璃手杖房里那封黑蜘蛛的信，是第三幕的引线。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-glasstaff",
+              "actId": "act-2-phandalin",
+              "title": "玻璃手杖",
+              "goal": "揭穿亚诺·阿尔布雷克的身份，拿到黑蜘蛛的线索",
+              "triggerHints": ["玻璃手杖", "亚诺", "法师", "信"],
+              "checkHints": ["识破伪装（洞悉）", "追击（他随时会跑）"],
+              "onEnterHint": "他不硬拼：形势不利就用迷踪步与疾跑脱离。让他跑掉也是合理结果。",
+              "onResolveHint": "信件署名内兹纳——黑蜘蛛的名字第一次出现。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-castle-locate",
+              "actId": "act-3-spiders-web",
+              "title": "打听鸦爪堡",
+              "goal": "让队伍找到鸦爪堡的位置",
+              "triggerHints": ["鸦爪堡", "德鲁伊", "雷多斯", "问路"],
+              "checkHints": ["说服雷多斯", "搜集传闻"],
+              "onEnterHint": "德鲁伊雷多斯知道位置但会提条件；小地精德鲁普也能带路。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-castle",
+              "actId": "act-3-spiders-web",
+              "title": "鸦爪堡",
+              "goal": "攻入要塞，从格罗尔王手里拿到地图并救出冈德伦",
+              "triggerHints": ["鸦爪堡", "格罗尔", "要塞"],
+              "checkHints": ["潜行接近", "察觉陷阱", "战斗检定"],
+              "onEnterHint": "14 个房间，格罗尔在国王寝居，地图在他手上。",
+              "onResolveHint": "地图指向潮音洞穴——第四幕开启。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-sidequests",
+              "actId": "act-3-spiders-web",
+              "title": "周边的麻烦",
+              "goal": "处理老枭井、雷树镇、翼龙岩、女妖等支线，补足线索与资源",
+              "triggerHints": ["老枭井", "雷树镇", "翼龙岩", "阿加莎", "毒牙"],
+              "checkHints": ["各支线对应检定（交涉/调查/战斗）", "面对毒牙先给逃与谈的选择"],
+              "onEnterHint": "这些是可选的：别硬推，但要让玩家知道有这些地方可去。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-cave-entry",
+              "actId": "act-4-wave-echo",
+              "title": "进入潮音洞穴",
+              "goal": "让队伍进入矿坑，感受到这里被两拨人争夺",
+              "triggerHints": ["潮音洞穴", "矿坑", "洞口"],
+              "checkHints": ["察觉战斗痕迹", "探索危险地形"],
+              "onEnterHint": "先给「新一层被击败的食尸鬼与熊地精」这类痕迹，暗示黑蜘蛛在下风。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-forge",
+              "actId": "act-4-wave-echo",
+              "title": "法术熔炉",
+              "goal": "让队伍抵达熔炉，理解这场争夺的价值",
+              "triggerHints": ["熔炉", "绿焰", "火盆"],
+              "checkHints": ["奥秘辨识熔炉", "面对守卫"],
+              "onEnterHint": "熔炉是整场战役的麦高芬，描写要有分量。",
+              "adviseCheck": true
+            },
+            {
+              "id": "b-nezznar",
+              "actId": "act-4-wave-echo",
+              "title": "杜马松神殿·内兹纳",
+              "goal": "了结内兹纳，为凡达林夺回矿脉",
+              "triggerHints": ["内兹纳", "黑蜘蛛", "神殿", "卓尔"],
+              "checkHints": ["先攻", "攻击检定", "豁免（对抗法术）"],
+              "onEnterHint": "他会喝治疗药水、用黑暗术与蛛网控场；打不过就让罗斯把他变成蛛化精灵。",
+              "onResolveHint": "收束：矿脉归凡达林，交代各方势力与后续。",
+              "adviseCheck": true
+            }
+          ],
+          "styleGuards": {
+            "forbidOptionListEnding": true,
+            "forbidVerbatimRepeat": true,
+            "repeatWindow": 3,
+            "forbidMixedLanguage": true
+          },
+          "opening": "开场先让每位玩家一句话介绍自己的角色（长什么样、在车队哪个位置、彼此怎么认识），然后朗读：你们押着货车沿高路南行，折向东边的特里博尔小径；前方弯道处横着两匹死马，鞍袋被洗劫，旁边丢着一只空地图筒，两侧林中有影子晃动。给玩家一个察觉的机会（被动感知 ≥13 自动发现），再让四只地精发动攻击。首战很致命：用固定伤害、别集火倒地的 PC。"
+        }
+      }
     }
   }
 }

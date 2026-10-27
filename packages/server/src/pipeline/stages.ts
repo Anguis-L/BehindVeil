@@ -37,7 +37,10 @@ export const META_INSTRUCTION =
   '伤害 {"op":"damage","target":"pc:<标识>","expr":"1d8+3"}。\n' +
   '潜行、搜索、攀爬、说服、辨别线索、攻击、避陷阱等有失败风险的动作都要请求检定，别代玩家决定成败；' +
   '明显能做到或做不到的直接给结果。\n' +
-  '玩家想跳过尚未解决的战斗、对话或线索时不要顺着叙述过去，先指出阻碍并要求检定。';
+  '玩家想跳过尚未解决的战斗、对话或线索时不要顺着叙述过去，先指出阻碍并要求检定。\n' +
+  '场景真正变化时（换地点、时间推进、局面已改写）主动更新状态板：' +
+  '{"op":"narrative","scene":{"name":"新地点"},"facts":["刚发生的关键事实"]}——' +
+  '只能写地点/时间/公开描述/事实，**不得写任何数值或判定结论**。';
 
 /** 规则书速查（S1，随 KP 卡的 rulebook 扩展选择；coc7/5e 为固定文案，generic 按配置生成） */
 const RULEBOOK_QUICK_REFS: Record<'coc7' | 'dnd5e', string> = {
@@ -51,6 +54,11 @@ export interface PipelineBundle {
   skeleton: string;
   /** S2：状态板注入块 */
   stateBlock: string;
+  /**
+   * S1.5：叙事引导块（M14）。空串 = 未启用（S6 不拼这一块，行为 = v3.0）。
+   * 放在 system 骨架之后、状态板之前——先讲「故事走到哪」，再讲「现在什么状况」。
+   */
+  narrativeBlock: string;
   /** S3：扫描命中集（S4 消费） */
   scanHits: ScanHit[];
   /** S4：预算内条目（S6 按 position 插入） */
@@ -195,6 +203,114 @@ export const s3WorldbookScan: Stage = (ctx) => {
 };
 
 /**
+ * S1.5 叙事引导注入（M14 / T-M14-03，FR-42 / ADR-4-03）。
+ *
+ * 解决的问题：v3.0 的 KP 只知道「最近几条消息 + 冻结的开场场景」，不知道自己站在
+ * 哪一幕、这一幕要达成什么、下一跳是什么。实测（2026-10-27，LMoP 7 轮）状态板
+ * version 全程 0，KP 靠临时编事件推进节奏。
+ *
+ * 可关断红线（G-M14）：`input.narrative` 缺省时**整段跳过**，不产出任何文本，
+ * 最终 messages 与 v3.0 逐字节一致。装配侧负责「开关关着 / 卡里没 narrative」
+ * 时不传这个字段。
+ *
+ * token 口径：本块目标 ≤200 token/轮（G-M14 单块基线）。只注入**当前**幕与节点，
+ * 不铺全量 acts/beats——那是模组作者的资料，KP 只需要知道「此刻在哪、下一步去哪」。
+ */
+export const s15Narrative: Stage = (ctx) => {
+  const narrative = ctx.input.narrative;
+  if (!narrative) {
+    ctx.bundle.narrativeBlock = '';
+    return trace('S1.5-narrative', 0, { injected: false, reason: 'disabled' });
+  }
+
+  const { guidance, progress, stalled, stallRounds } = narrative;
+  const lines: string[] = [];
+
+  // ---- 当前幕 ----
+  const currentAct =
+    progress?.actId != null ? guidance.acts.find((a) => a.id === progress.actId) : undefined;
+  if (currentAct) {
+    lines.push(`【当前幕】${currentAct.title}｜目标：${currentAct.goal}`);
+    if (currentAct.exitCriteria) lines.push(`（幕结束条件：${currentAct.exitCriteria}）`);
+  } else if (guidance.acts.length > 0) {
+    const first = guidance.acts[0]!;
+    lines.push(`【当前幕】尚未进入剧情｜即将开始：${first.title}｜目标：${first.goal}`);
+  }
+
+  // ---- 当前节点 ----
+  const currentBeat =
+    progress?.beatId != null ? guidance.beats.find((b) => b.id === progress.beatId) : undefined;
+  if (currentBeat) {
+    lines.push(`【当前节点】${currentBeat.title}｜目标：${currentBeat.goal}`);
+    if (currentBeat.onEnterHint) lines.push(`提示：${currentBeat.onEnterHint}`);
+    if (currentBeat.checkHints.length > 0) {
+      lines.push(`本节点该考虑的检定：${currentBeat.checkHints.join('；')}`);
+    }
+  } else if (currentAct) {
+    // 幕内但未进节点：把本幕尚未完成的节点摆出来，让 KP 知道有哪些可选跳
+    const inAct = guidance.beats.filter((b) => b.actId === currentAct.id);
+    const visitedSet = new Set(progress?.visited ?? []);
+    const pending = inAct.filter((b) => !visitedSet.has(b.id));
+    if (pending.length > 0) {
+      lines.push(
+        `【本幕可推进的节点】${pending.map((b) => `${b.title}（${b.goal}）`).join(' / ')}`,
+      );
+    }
+  }
+
+  // ---- 已完成节点（只给标题，控制体积）----
+  const visited = progress?.visited ?? [];
+  if (visited.length > 0) {
+    const doneTitles = visited
+      .map((id) => guidance.beats.find((b) => b.id === id)?.title)
+      .filter((t): t is string => t !== undefined);
+    if (doneTitles.length > 0) lines.push(`【已完成】${doneTitles.join('、')}`);
+  }
+
+  // ---- 停滞强制推进（T-M14-08；决议 3：只在玩家发言后的下一轮注入）----
+  if (stalled === true) {
+    const n = stallRounds ?? 1;
+    lines.push(
+      `【推进要求】玩家已连续 ${n} 轮没有实质推进：本轮必须主动引入新变化` +
+        `（NPC 行动、环境突变、时间流逝或对手逼上门），不得再原地描述或只给选项。`,
+    );
+  }
+
+  // ---- 职责与文风护栏 ----
+  if (guidance.duties.length > 0) {
+    lines.push(`【职责】${guidance.duties.join('；')}`);
+  }
+  const guards = guidance.styleGuards;
+  if (guards) {
+    // 未显式给的开关按 schema 缺省（true）处理：调用方若只写了 repeatWindow，
+    // 语义应是「其余护栏照默认开」，而不是「全都不加」。
+    const g: string[] = [];
+    if (guards.forbidOptionListEnding !== false) g.push('不要总以选项清单收尾');
+    if (guards.forbidVerbatimRepeat !== false) {
+      g.push(`不要与最近 ${guards.repeatWindow ?? 3} 段出现雷同句式`);
+    }
+    if (guards.forbidMixedLanguage !== false) g.push('正文不要中英夹杂');
+    if (g.length > 0) lines.push(`【文风】${g.join('；')}`);
+  }
+  // 开场引导：仅在会话尚未进入任何幕时注入（避免每轮重复）
+  if (guidance.opening.length > 0 && (progress?.actId ?? null) === null) {
+    lines.push(`【开场引导】${guidance.opening}`);
+  }
+
+  const block = lines.length > 0 ? lines.join('\n') : '';
+  ctx.bundle.narrativeBlock = block;
+  return trace('S1.5-narrative', ctx.tokenizer.count(block), {
+    injected: block.length > 0,
+    actId: progress?.actId ?? null,
+    beatId: progress?.beatId ?? null,
+    visitedCount: visited.length,
+    stalled: stalled === true,
+    stallRounds: stallRounds ?? 0,
+    hasCheckHints: currentBeat !== undefined && currentBeat.checkHints.length > 0,
+  });
+};
+
+/**
  * S3.5 向量召回并集（v3 FR-33 / ADR-3-03）：把查询向量 topK 中尚未命中的条目并入
  * S4 候选集，trace 标注来源（keyword/vector/constant）。仅在 input.vectorRecall 存在
  * （已配置嵌入且本轮未降级）时注册执行——缺省时整段跳过，行为与 v2.0 逐字节一致。
@@ -321,6 +437,9 @@ function runAssemble(ctx: StageContext): void {
   const systemParts: string[] = [];
   appendBlocks(systemParts, beforeChar);
   if (bundle.skeleton.length > 0) systemParts.push(bundle.skeleton);
+  // S1.5 叙事引导（M14）：紧跟骨架——先讲「故事走到哪」，再讲世界书与状态。
+  // 空串 = 未启用，不 push（缺省时 system 与 v3.0 逐字节一致）。
+  if (bundle.narrativeBlock.length > 0) systemParts.push(bundle.narrativeBlock);
   appendBlocks(systemParts, afterChar);
   if (bundle.stateBlock.length > 0) systemParts.push(bundle.stateBlock);
 

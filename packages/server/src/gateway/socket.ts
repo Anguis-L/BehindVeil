@@ -4,6 +4,7 @@ import {
   CLIENT_EVENT_SCHEMAS,
   PROTOCOL_VERSION,
   SERVER_EVENT_SCHEMAS,
+  StateBoardSchema,
   isClientEvent,
   readCardExtensions,
   type ClientEventName,
@@ -35,20 +36,35 @@ import { createGenericRuleBook } from '../domain/rulebook/generic.js';
 import type { RuleBook } from '../domain/rulebook/types.js';
 import { DirectiveSuccessTracker } from '../domain/ai-directive/degrade.js';
 import type { DirectiveScanEvent } from '../domain/ai-directive/scan.js';
-import { runAiTurn } from '../domain/ai-directive/loop.js';
+import { runAiTurn, type NarrativeEffectOutcome } from '../domain/ai-directive/loop.js';
+import { narrativeGuidanceOf } from '../domain/narrative/input.js';
 import type { LlmAdapter } from '../domain/llm.js';
 import { applyStatePatch, readStateBoard, saveStateBoard } from '../domain/stateboard/board.js';
-import { hpPatch, resourcePatch, sanityLossPatch } from '../domain/stateboard/engine-writes.js';
+import {
+  hpPatch,
+  narrativePatch,
+  resourcePatch,
+  sanityLossPatch,
+} from '../domain/stateboard/engine-writes.js';
 import { createStateBoardRoster } from '../domain/stateboard/roster.js';
 import { loadModule } from '../domain/module/library.js';
 import { appendMessage, readMessagesAfter } from '../domain/session/messages.js';
 import { addMember, readMembers, updateMemberRole } from '../domain/session/members.js';
 import { generateHostToken } from '../domain/session/ids.js';
 import { findByInviteCode, readRoomFile, saveRoomFile } from '../domain/session/rooms.js';
-import { createSession, readSession, updateSynopsis } from '../domain/session/sessions.js';
+import {
+  createSession,
+  readSession,
+  updateNarrativeProgress,
+  updateSynopsis,
+} from '../domain/session/sessions.js';
 import { dismissProposal, proposeSynopsis } from '../domain/session/synopsis.js';
 import { GlobalIndex, indexEntryOf } from '../observability/global-index.js';
-import { buildPreviewTrace, type RecallContext } from '../observability/preview.js';
+import {
+  buildPreviewTrace,
+  DEFAULT_KP_CARD,
+  type RecallContext,
+} from '../observability/preview.js';
 import { MetricsCollector } from '../observability/metrics.js';
 import type {
   DiceRollPayload,
@@ -217,6 +233,18 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
    * PcRoster 端口保持同步签名。
    */
   const stateBoards = new Map<string, StateBoard>();
+  /**
+   * 叙事状态写入前的快照（M14 / 决议 2「Host 一键回滚」）：key = sessionId。
+   * 每次 KP 通过 `narrative` op 落板前存上一版板与进度，Host 可回滚到最近一次。
+   * 只留最近 20 次，内存态（重启即失——回滚是操作级撤销，不是存档版本历史）。
+   */
+  const narrativeSnapshots = new Map<
+    string,
+    Array<{
+      board: StateBoard;
+      progress: import('@behindveil/shared').NarrativeProgress | undefined;
+    }>
+  >();
   /** 骰子审计流水（T-M4-01）：所有掷骰先落审计再广播 */
   const auditor = createDiceAuditor(layout);
   const random = createCsprngRandom();
@@ -309,6 +337,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'state:snapshot':
         await handleStateSnapshot(socket);
+        return;
+      case 'narrative:revert':
+        await handleNarrativeRevert(socket);
         return;
       case 'synopsis:confirm':
         await handleSynopsisConfirm(socket, payload as SynopsisConfirmPayload, ack);
@@ -728,7 +759,15 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
 
     const session = await createSession(layout, me.roomId, {
       moduleId: data.moduleId,
-      settings: data.settings,
+      // M14（T-M14-03）：模组带叙事引导时，未显式设置就默认开启——
+      // 否则每个玩家都得手填一个开关才能用上幕结构，实际等价于没做。
+      // 显式 false 仍然尊重（可关断红线：关掉即回 v3.0 行为）。
+      settings: {
+        ...data.settings,
+        ...(extensions.narrative !== undefined && data.settings.narrativeGuidance === undefined
+          ? { narrativeGuidance: true }
+          : {}),
+      },
       initState: loaded.module.initState,
       rulebook,
       genericRule,
@@ -908,6 +947,61 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     await enqueue(me.roomId, async () => {
       const board = await boardFor(me.roomId, sessionId);
       await persistAndDeliver(me.roomId, sessionId, { type: 'state_snapshot', stateBoard: board });
+    });
+  }
+
+  /**
+   * 叙事状态回滚（M14 / 决议 2「Host 一键回滚」）。
+   *
+   * 撤销**最近一次** KP 叙事写入：把状态板与叙事进度一起恢复到那次写入之前。
+   * 只回滚一步（操作级撤销，非存档版本历史）；Host/副 Host 可用，回滚后
+   * 广播 state:broadcast 并落一条 system 提示，玩家能看到「Host 撤销了一次推进」。
+   */
+  async function handleNarrativeRevert(socket: Socket): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      emitError(socket, 'E-ROOM-01', '尚未加入房间');
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      emitError(socket, 'E-ROOM-01', '仅 Host/副 Host 可回滚叙事推进');
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      emitError(socket, 'E-ROOM-01', '尚未开团，没有可回滚的叙事状态');
+      return;
+    }
+    const snaps = narrativeSnapshots.get(sessionId);
+    const snap = snaps?.pop();
+    if (!snap) {
+      emitError(socket, 'E-ST-01', '没有可回滚的叙事推进（尚未发生过 KP 状态写入）');
+      return;
+    }
+
+    await enqueue(me.roomId, async () => {
+      // 版本号保持单调递增（乐观锁语义不变），内容回落到快照
+      const current = await boardFor(me.roomId, sessionId);
+      const restored = StateBoardSchema.parse({
+        ...snap.board,
+        version: current.version + 1,
+        updatedAt: new Date().toISOString(),
+      });
+      await saveStateBoard(layout, me.roomId, sessionId, restored);
+      stateBoards.set(sessionId, restored);
+      emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: restored });
+      if (snap.progress !== undefined) {
+        await updateNarrativeProgress(layout, me.roomId, sessionId, {
+          ...snap.progress,
+          updatedBy: 'host',
+        });
+      }
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: 'Host 撤销了最近一次叙事推进（状态板与剧情进度已回退一步）',
+      });
     });
   }
 
@@ -1218,6 +1312,106 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                 applied = { before: produced.before, after: produced.after };
               });
               return applied;
+            },
+            // 叙事状态（M14 / T-M14-05）：scene/facts 直落板 + 全员广播，不掷骰。
+            // 决议 2：默认直落板（Host 每轮确认在实团里会退化成「什么都不做」）；
+            // settings.autoApplyFacts===false 时降级为「只记录不入板」。
+            // 落板前把上一版板子存进 narrativeSnapshots，供 Host 一键回滚（也回滚进度）。
+            applyNarrativeEffect: async (input) => {
+              const sessionNow = await readSession(layout, roomId, sessionId);
+              const autoApply = sessionNow?.settings.autoApplyFacts !== false;
+              let outcome: NarrativeEffectOutcome = { ok: true, note: '', applied: false };
+              await enqueue(roomId, async () => {
+                const board = await boardFor(roomId, sessionId);
+                const prevProgress = sessionNow?.narrativeProgress;
+
+                // 进度先算：beatId 可直接推，actId 给了就用，否则由 beat 的 actId 推导
+                const modLoaded = sessionNow
+                  ? await loadModule(layout, sessionNow.moduleRef).catch(() => null)
+                  : null;
+                const guidance = narrativeGuidanceOf(
+                  modLoaded?.ok ? modLoaded.module.kpCard : DEFAULT_KP_CARD,
+                );
+                const beat = input.beatId
+                  ? guidance?.beats.find((b) => b.id === input.beatId)
+                  : undefined;
+                const nextActId = input.actId ?? beat?.actId ?? prevProgress?.actId ?? null;
+                const nextBeatId = input.beatId ?? prevProgress?.beatId ?? null;
+                const visited = [...(prevProgress?.visited ?? [])];
+                // 切到新节点时，把上一个节点记为已完成（KP 声明「推进了」的语义）
+                const prevBeat = prevProgress?.beatId;
+                if (prevBeat && prevBeat !== nextBeatId && !visited.includes(prevBeat)) {
+                  visited.push(prevBeat);
+                }
+
+                const patch = narrativePatch(board, input.scene, input.facts);
+                if (!patch.ok && nextBeatId === (prevProgress?.beatId ?? null)) {
+                  // 什么都没变：不写板、不播报（避免噪声），也不算「已执行」
+                  outcome = { ok: true, note: '', applied: false };
+                  return;
+                }
+
+                if (patch.ok) {
+                  if (!autoApply) {
+                    outcome = {
+                      ok: true,
+                      note: '（本轮状态变更未写入状态板：autoApplyFacts 已关闭）',
+                      applied: false,
+                    };
+                    return;
+                  }
+                  // 回滚快照：只留最近 20 次，避免内存无界
+                  const snaps = narrativeSnapshots.get(sessionId) ?? [];
+                  snaps.push({ board, progress: prevProgress });
+                  if (snaps.length > 20) snaps.shift();
+                  narrativeSnapshots.set(sessionId, snaps);
+
+                  const lock = applyStatePatch(board, patch.patch, board.version);
+                  if (!lock.ok) {
+                    for (const socketId of alertTargets()) {
+                      emitError(
+                        io.to(socketId),
+                        'E-ST-01',
+                        'KP 写状态板时版本冲突，本次叙事状态未落盘',
+                      );
+                    }
+                    emitChecked(io.to(`room:${roomId}`), 'state:broadcast', {
+                      stateBoard: lock.current,
+                    });
+                    outcome = { ok: false, reason: '状态板版本冲突' };
+                    return;
+                  }
+                  stateBoards.set(sessionId, lock.next);
+                  await saveStateBoard(layout, roomId, sessionId, lock.next);
+                  emitChecked(io.to(`room:${roomId}`), 'state:broadcast', {
+                    stateBoard: lock.next,
+                  });
+                }
+
+                if (
+                  nextActId !== (prevProgress?.actId ?? null) ||
+                  nextBeatId !== (prevProgress?.beatId ?? null) ||
+                  visited.length !== (prevProgress?.visited?.length ?? 0)
+                ) {
+                  await updateNarrativeProgress(layout, roomId, sessionId, {
+                    actId: nextActId,
+                    beatId: nextBeatId,
+                    visited,
+                    updatedBy: 'kp',
+                  });
+                }
+
+                // 给玩家的一行播报（不泄露 kpOnly 真相，只说发生的事实）
+                const bits: string[] = [];
+                if (patch.ok && patch.sceneChanged && input.scene?.name) {
+                  bits.push(`场景推进：${input.scene.name}`);
+                }
+                if (patch.ok && patch.addedFacts.length > 0) {
+                  bits.push(`记下：${patch.addedFacts.join('；')}`);
+                }
+                outcome = { ok: true, note: bits.join('｜'), applied: true };
+              });
+              return outcome;
             },
             // 规则书随会话（T-M7-04）：AI 检定骰与玩家骰走同一套判定
             rulebook: sessionRulebook,

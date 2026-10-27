@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { GenericRuleSchema, NAT20_RULES, RULEBOOK_IDS } from './dice.js';
+import { NarrativeGuidanceSchema, NarrativeProgressSchema } from './narrative.js';
 
 /**
  * 领域模型骨架（TDD §3.1 Room/Session、§3.3 角色卡、§3.4 世界书、§3.7 状态板）。
@@ -59,6 +60,20 @@ export const SessionSettingsSchema = z
      * Host 确认后回写 session.synopsis。缺省关（v3 首期灰度，NFR-11 默认配置零负担）。
      */
     aiSynopsis: z.boolean().optional(),
+    /**
+     * 叙事引导开关（M14 / T-M14-03，FR-42）。缺省关 = 行为与 v3.0 逐字节一致
+     * （G-M14「可关断红线」：关掉时最终 messages 必须与 v3.0 同 fixture 完全一致）。
+     * 模组卡未携带 extensions.aidle.narrative 时，开启本开关也不注入任何内容。
+     */
+    narrativeGuidance: z.boolean().optional(),
+    /**
+     * KP 声明的 scene/facts 是否直接落状态板（M14 / T-M14-05，决议 2）。
+     * 缺省 **开**：需要 Host 每轮确认的机制在真实使用中会退化成「什么都不做」
+     * （E-06：真团里 Host 全程没动过状态板）。关闭时降级为「仅记录不入板」。
+     *
+     * 红线：本开关只影响 scene/facts 这类**叙事性事实**；数值永远走服务端掷骰。
+     */
+    autoApplyFacts: z.boolean().optional(),
   })
   // S7 硬顶 = context - reserve（TDD §5.1）：配置颠倒会让硬顶为负、历史裁空仍超限
   .refine((s) => s.contextWindowTokens > s.outputReserveTokens, {
@@ -124,6 +139,12 @@ export const SessionSchema = z.object({
    * v1 由 Host 直接手编本文件维护，载入时过 Schema 校验，无运行时编辑 UI。
    */
   synopsis: z.string().default(''),
+  /**
+   * 叙事进度（M14 / T-M14-03，决议 1）：KP 声明推进到哪一幕/节点，
+   * 服务端记账，Host 可覆盖与回滚。可选而非 default——旧存档无此字段时
+   * 视为「未开始」，不改写落盘结构（与 genericRule / aiSynopsis 同口径）。
+   */
+  narrativeProgress: NarrativeProgressSchema.optional(),
 });
 export type Session = z.infer<typeof SessionSchema>;
 
@@ -336,6 +357,12 @@ export const AidleCardExtensionsSchema = z.object({
   genericRule: GenericRuleSchema.optional(),
   /** 玩家卡时携带 */
   pcSheet: PCSheetSchema.optional(),
+  /**
+   * KP 叙事引导（M14 / T-M14-02，FR-41）：幕结构 / 节点 / 职责 / 文风护栏。
+   * **可选**——不填即行为等同 v3.0（决议 4：不 bump MODULE_API_VERSION，
+   * 存量模组继续加载）。挂在这里而非新增第四件套，正是为了避免拒载用户资产。
+   */
+  narrative: NarrativeGuidanceSchema.optional(),
 });
 export type AidleCardExtensions = z.infer<typeof AidleCardExtensionsSchema>;
 

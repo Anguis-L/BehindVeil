@@ -120,10 +120,40 @@ export async function loadModule(layout: DataLayout, dirName: string): Promise<L
     ok: true,
     module: {
       manifest: manifest.data,
-      kpCard: kpCard.data,
+      kpCard: withInitOpening(kpCard.data, initState.data.opening),
       worldBook: worldBook.data,
       initState: initState.data,
       dirName: safe,
+    },
+  };
+}
+
+/**
+ * 兼容读取：`init-state.opening` → `extensions.aidle.narrative.opening`（M14 / 决议 4）。
+ *
+ * 决议 4 明确「`InitStateSchema.opening` 保留兼容读取，新写法并入 `narrative.opening`」。
+ * 教训来自 E-12：模组作者写了 `init-state.opening`，但管线从来没消费过它——写了等于没写。
+ * 这里在装载时把旧字段并进新位置，让存量模组（含 fogbridge-5e 与 LMoP）的
+ * 开场引导**立刻生效**，而不要求作者改包。
+ *
+ * 仅在下列条件成立时合并：卡已有 narrative（说明作者选择了新契约）、
+ * narrative.opening 为空（不覆盖作者显式写的新值）、旧字段非空。
+ */
+export function withInitOpening(card: CharacterCardV3, opening: string): CharacterCardV3 {
+  const aidle = card.data.extensions.aidle;
+  if (aidle === undefined) return card;
+  const narrative = aidle.narrative;
+  if (narrative === undefined) return card;
+  if (narrative.opening.length > 0) return card;
+  if (opening.trim() === '') return card;
+  return {
+    ...card,
+    data: {
+      ...card.data,
+      extensions: {
+        ...card.data.extensions,
+        aidle: { ...aidle, narrative: { ...narrative, opening } },
+      },
     },
   };
 }

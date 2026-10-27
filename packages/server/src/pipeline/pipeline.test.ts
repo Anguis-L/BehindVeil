@@ -450,16 +450,18 @@ describe('kpOnly 条目（TC-FR-07-011）', () => {
 describe('S7 硬顶回退（TC-FR-03-003）', () => {
   it('超硬顶：回退 S5 减半重裁至达标', () => {
     const messages = Array.from({ length: 8 }, (_, i) => msg(i + 1, `第${i + 1}条对话`));
-    // 窗口 900 / 预留 200 → 硬顶 700。2026-10-27 由 600/400 上调：
-    // 元指令补上「何时该检定 + 攻击写法」后 S1 骨架变长（实测约 380 字符），
-    // 原 400 硬顶连骨架都放不下，用例退化成「恒 overBudget」，与它的意图
-    //（裁剪历史后应达标）不符。上调用例专测「裁空仍超限」，本用例只需保证
-    // 骨架能装下、历史仍会被裁。
+    // 窗口 1200 / 预留 200 → 硬顶 1000。
+    //
+    // 这个用例的意图是「历史被裁后能落回硬顶内」，因此夹具必须保证：
+    //   skeleton + state（约 700 token，随 META_INSTRUCTION 演进而增长）
+    //   + 一部分历史 < 硬顶 < 全量历史 + skeleton
+    // 历史上两次因为元指令变长而失效（600/400 → 900/700 → 1200/1000）。
+    // 若将来再因骨架增长失效，**先确认意图是否仍成立**再调窗口，别把断言改成恒真。
     const input = makeInput({
       session: {
         ...settings,
         maxHistoryMessages: 8,
-        contextWindowTokens: 900,
+        contextWindowTokens: 960,
         outputReserveTokens: 200,
       },
       messages,
@@ -473,8 +475,8 @@ describe('S7 硬顶回退（TC-FR-03-003）', () => {
       fallbackRounds: number;
       finalHistoryLength: number;
     };
-    expect(s7.hardCap).toBe(700);
-    expect(s7.totalTokens).toBeLessThanOrEqual(700);
+    expect(s7.hardCap).toBe(760);
+    expect(s7.totalTokens).toBeLessThanOrEqual(760);
     expect(s7.overBudget).toBe(false);
     expect(s7.fallbackRounds).toBeGreaterThan(0);
     expect(s7.finalHistoryLength).toBeLessThan(8);

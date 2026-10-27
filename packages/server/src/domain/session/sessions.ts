@@ -4,6 +4,7 @@ import {
   StateBoardSchema,
   type GenericRule,
   type InitState,
+  type NarrativeProgress,
   type RuleBookId,
   type Session,
   type SessionSettings,
@@ -191,6 +192,27 @@ export async function updateSynopsis(
   const session = await readSession(layout, roomId, sessionId);
   if (!session) return null;
   const updated: Session = { ...session, synopsis };
+  await saveSession(layout, roomId, updated);
+  return updated;
+}
+
+/**
+ * 叙事进度写回（M14 / T-M14-03，决议 1：KP 声明推进，服务端记账，Host 可覆盖）。
+ *
+ * 与 synopsis 的差别在于**写者**：synopsis 只能 Host 写（AI 只产提案），
+ * 而 narrativeProgress 由 KP 的 `narrative` op 直接推进——决议 1 明确否决了
+ * 「Host 手动点」（真团里 Host 全程没动过状态板，E-06）。Host 的权威体现在
+ * **可覆盖**：`updatedBy='host'` 的写入同样走这里，且回滚由 gateway 层负责。
+ */
+export async function updateNarrativeProgress(
+  layout: DataLayout,
+  roomId: string,
+  sessionId: string,
+  progress: NarrativeProgress,
+): Promise<Session | null> {
+  const session = await readSession(layout, roomId, sessionId);
+  if (!session) return null;
+  const updated: Session = { ...session, narrativeProgress: progress };
   await saveSession(layout, roomId, updated);
   return updated;
 }
