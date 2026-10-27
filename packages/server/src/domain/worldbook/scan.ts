@@ -21,12 +21,18 @@ export interface ScanHit {
    * keyword=关键词命中，vector=仅靠向量召回进入（S3.5 并集）。
    * 纯 scanWorldBook 调用（不经管线 S3）无此字段。
    */
-  source?: 'keyword' | 'constant' | 'vector';
+  source?: 'keyword' | 'constant' | 'vector' | 'act';
 }
 
 export interface ScanOptions {
   /** 递归轮数：命中条目 content 并入扫描文本再扫（默认 1） */
   recursionDepth?: number;
+  /**
+   * 当前幕/节点 id（M14 / T-M14-06，可选）：条目的 extensions.acts 与之相交即主动注入，
+   * 不再依赖关键词偶然撞上（解决 E-09「条件型条目永远不出现」）。
+   * 缺省 = 只做关键词召回，行为与 v3.0 一致（可关断）。
+   */
+  actIds?: string[];
 }
 
 /** 递归轮数硬上限：传入更大值一律钳到这里（TDD §5.2 recursionDepth=1 防循环） */
@@ -41,13 +47,14 @@ export function scanWorldBook(texts: string[], book: WorldBook, opts: ScanOption
     MAX_RECURSION_DEPTH,
   );
   const hits = new Map<number, ScanHit>();
+  const actIds = opts.actIds ?? [];
   let corpus = texts.join('\n');
 
   for (let round = 0; round <= depth; round += 1) {
     const fresh: ScanHit[] = [];
     for (const entry of book.entries) {
       if (entry.disabled || hits.has(entry.uid)) continue;
-      const hit = evaluateEntry(entry, corpus);
+      const hit = evaluateEntry(entry, corpus, actIds);
       if (hit) {
         hits.set(entry.uid, hit);
         fresh.push(hit);
@@ -65,10 +72,20 @@ export function scanWorldBook(texts: string[], book: WorldBook, opts: ScanOption
   return [...hits.values()];
 }
 
-function evaluateEntry(entry: WorldBookEntry, corpus: string): ScanHit | null {
+function evaluateEntry(
+  entry: WorldBookEntry,
+  corpus: string,
+  actIds: string[] = [],
+): ScanHit | null {
   // 常驻条目与 kpOnly 条目（模组真相）恒命中（TDD §5.1 S3：kpOnly 永远注入）
   if (entry.constant || entry.extensions?.kpOnly === true) {
     return { entry, matchedKeys: [], matchedSecondary: [] };
+  }
+
+  // 当前幕/节点关联（M14 / T-M14-06）：与关键词召回取并集，不看语料
+  const acts = entry.extensions?.acts;
+  if (actIds.length > 0 && acts !== undefined && acts.some((id) => actIds.includes(id))) {
+    return { entry, matchedKeys: [], matchedSecondary: [], source: 'act' };
   }
 
   const matchedKeys = entry.key.filter((keyword) => matchKeyword(keyword, corpus));

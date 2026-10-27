@@ -204,6 +204,19 @@ describe('注入内容', () => {
     expect(system).toContain('不要总以选项清单收尾');
   });
 
+  it('反模板化约束只在命中时注入（T-M14-04）', () => {
+    const constraint = '【避免复读】检测到：最近两段的收尾逐字相同。本轮不要逐字复用这些收尾句。';
+    const withIt = buildPrompt(
+      makeInput({ narrative: { guidance, repeatConstraint: constraint } }),
+      tokenizer,
+    ).messages[0]?.content;
+    expect(withIt).toContain('【避免复读】');
+
+    const without = buildPrompt(makeInput({ narrative: { guidance } }), tokenizer).messages[0]
+      ?.content;
+    expect(without).not.toContain('【避免复读】');
+  });
+
   it('开场引导只在尚未进入任何幕时注入（避免每轮复读）', () => {
     const before = buildPrompt(makeInput({ narrative: { guidance } }), tokenizer).messages[0]
       ?.content;

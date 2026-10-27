@@ -179,12 +179,24 @@ export const s2State: Stage = (ctx) => {
 /** S3 世界书扫描：最近 scanDepth 条消息 → 命中条目集（TDD §5.2） */
 export const s3WorldbookScan: Stage = (ctx) => {
   const scanned = ctx.input.messages.slice(-ctx.input.session.scanDepth);
-  const hits = scanWorldBook(scanned.map(scanTextOf), ctx.input.worldBook).map((hit) => ({
+  // M14 / T-M14-06：把当前幕与节点也作为召回轴，与关键词取并集。
+  // 未启用叙事引导时 actIds 为空 → 行为与 v3.0 一致（可关断红线）。
+  const progress = ctx.input.narrative?.progress;
+  const actIds = [progress?.actId, progress?.beatId].filter(
+    (id): id is string => typeof id === 'string' && id !== '',
+  );
+  const hits = scanWorldBook(
+    scanned.map(scanTextOf),
+    ctx.input.worldBook,
+    actIds.length > 0 ? { actIds } : {},
+  ).map((hit) => ({
     ...hit,
-    // 召回来源标注（v3 FR-33 / ADR-3-03）：constant/kpOnly 恒命中单独标注，其余为关键词
+    // 召回来源标注（v3 FR-33 / ADR-3-03；M14 增加 act=按幕主动召回）
     source: (hit.entry.constant || hit.entry.extensions?.kpOnly === true
       ? 'constant'
-      : 'keyword') as ScanHit['source'],
+      : hit.source === 'act'
+        ? 'act'
+        : 'keyword') as ScanHit['source'],
   }));
   ctx.bundle.scanHits = hits;
   const scannedMessageCount = scanned.length;
@@ -275,6 +287,10 @@ export const s15Narrative: Stage = (ctx) => {
         `（NPC 行动、环境突变、时间流逝或对手逼上门），不得再原地描述或只给选项。`,
     );
   }
+
+  // ---- 反模板化约束（T-M14-04）：仅在检测到复读时注入，附最近用过的收尾句 ----
+  const repeatConstraint = narrative.repeatConstraint ?? '';
+  if (repeatConstraint !== '') lines.push(repeatConstraint);
 
   // ---- 职责与文风护栏 ----
   if (guidance.duties.length > 0) {

@@ -339,6 +339,17 @@ export const WorldBookEntrySchema = z.object({
   extensions: z
     .object({
       kpOnly: z.boolean().optional(),
+      /**
+       * 该条目服务于哪几幕/节点（M14 / T-M14-06，FR-45 / ADR-4-06）。
+       * 命中当前幕即主动注入，不再依赖关键词偶然撞上——解决「条件型条目永远
+       * 不出现」的漏召回（E-09）。值为 narrative.acts[].id 或 beats[].id。
+       */
+      acts: z.array(z.string().min(1).max(64)).max(30).optional(),
+      /**
+       * 引导型条目：KP 应在该节点把它变成**可玩内容**，而不是当资料念一遍
+       * （M14 / T-M14-06）。注入时带一句「请据此设计可玩的场面」。
+       */
+      guide: z.boolean().optional(),
     })
     .optional(),
 });

@@ -28,7 +28,7 @@ export function narrativeGuidanceOf(card: CharacterCardV3): NarrativeGuidance | 
 export function buildNarrativeInput(
   session: Session,
   card: CharacterCardV3,
-  opts: { stalled?: boolean; stallRounds?: number } = {},
+  opts: { stalled?: boolean; stallRounds?: number; repeatConstraint?: string } = {},
 ): NarrativeInput | undefined {
   if (session.settings.narrativeGuidance !== true) return undefined;
   const guidance = narrativeGuidanceOf(card);
@@ -39,6 +39,9 @@ export function buildNarrativeInput(
   if (opts.stalled === true) {
     input.stalled = true;
     input.stallRounds = opts.stallRounds ?? 1;
+  }
+  if (opts.repeatConstraint !== undefined && opts.repeatConstraint !== '') {
+    input.repeatConstraint = opts.repeatConstraint;
   }
   return input;
 }

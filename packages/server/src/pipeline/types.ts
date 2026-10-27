@@ -73,6 +73,11 @@ export interface NarrativeInput {
   stalled?: boolean;
   /** 停滞轮数（进 trace 与提示文案；stalled=true 时才有意义） */
   stallRounds?: number;
+  /**
+   * 反模板化约束（T-M14-04）：命中文风护栏时由 domain/narrative/repetition 生成，
+   * 空串/缺省 = 本轮无复读证据，不注入（避免每轮都念一遍「别复读」）。
+   */
+  repeatConstraint?: string;
 }
 
 /** S3.5 召回过程元数据（进 trace，可观测红线） */

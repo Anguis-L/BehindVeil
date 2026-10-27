@@ -13,6 +13,8 @@ import { readMessagesUpTo } from '../domain/session/messages.js';
 import { readSession } from '../domain/session/sessions.js';
 import { loadModule } from '../domain/module/library.js';
 import { buildNarrativeInput } from '../domain/narrative/input.js';
+import { detectStall } from '../domain/narrative/stall.js';
+import { detectRepetition } from '../domain/narrative/repetition.js';
 import { buildPrompt } from '../pipeline/index.js';
 import { createHeuristicTokenizer } from '../pipeline/tokenizer.js';
 import type { PipelineInput, PipelineTrace } from '../pipeline/types.js';
@@ -68,13 +70,21 @@ export async function buildPreviewTrace(
   const loaded = await loadModule(layout, session.moduleRef).catch(() => null);
   const kpCard = loaded?.ok ? loaded.module.kpCard : DEFAULT_KP_CARD;
 
-  // M14 叙事引导（T-M14-03）：开关与卡内容双条件，返回 undefined 即不注入。
-  // 停滞检测（T-M14-08）在批次 D 接入；当前先传空（无停滞证据不注入推进约束）。
-  const narrative = buildNarrativeInput(session, kpCard);
-
   const messages = await readMessagesUpTo(layout, roomId, sessionId, opts.seq);
   const stateBoard = await readStateBoard(layout, roomId, sessionId);
   const { book } = await loadWorldBook(layout, roomId);
+
+  // M14 叙事引导（T-M14-03）：开关与卡内容双条件，返回 undefined 即不注入（S1.5 整段跳过）。
+  // 停滞检测（T-M14-08）只看玩家最近几条 IC 发言；判定停滞时 S1.5 注入「本轮必须主动推进」
+  // 的约束（决议 3：不加定时器，只在玩家发言后的下一轮生效）。
+  const stall = detectStall(messages);
+  // 反模板化（T-M14-04）：确定性检测，命中则把「最近用过的收尾句式」摆给模型避让。
+  // 未命中不注入（每轮都念一遍「别复读」只会稀释指令）。
+  const repetition = detectRepetition(messages);
+  const narrative = buildNarrativeInput(session, kpCard, {
+    ...(stall.stalled ? { stalled: true, stallRounds: stall.rounds } : {}),
+    ...(repetition.repeat ? { repeatConstraint: repetition.constraint } : {}),
+  });
 
   // S3.5 向量召回（T-M11-03）：查询语料与关键词扫描同源（最近 scanDepth 条叙述文本）
   let vectorRecall: PipelineInput['vectorRecall'];

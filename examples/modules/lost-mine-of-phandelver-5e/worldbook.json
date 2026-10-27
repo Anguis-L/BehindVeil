@@ -21,7 +21,9 @@
       "order": 10,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 3,
@@ -33,7 +35,9 @@
       "order": 11,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 4,
@@ -45,7 +49,9 @@
       "order": 20,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 5,
@@ -57,7 +63,9 @@
       "order": 21,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 6,
@@ -69,7 +77,9 @@
       "order": 22,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 7,
@@ -81,7 +91,9 @@
       "order": 23,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 8,
@@ -93,7 +105,9 @@
       "order": 30,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 9,
@@ -105,7 +119,9 @@
       "order": 31,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 10,
@@ -117,7 +133,9 @@
       "order": 32,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 11,
@@ -129,7 +147,9 @@
       "order": 33,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 12,
@@ -141,7 +161,9 @@
       "order": 34,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 13,
@@ -153,7 +175,9 @@
       "order": 40,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 14,
@@ -176,7 +200,9 @@
       "order": 51,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 16,
@@ -188,7 +214,9 @@
       "order": 60,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 17,
@@ -200,7 +228,9 @@
       "order": 61,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 18,
@@ -212,7 +242,9 @@
       "order": 62,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 19,
@@ -224,7 +256,9 @@
       "order": 63,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 20,
@@ -236,7 +270,9 @@
       "order": 64,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 21,
@@ -248,7 +284,9 @@
       "order": 65,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 22,
@@ -260,7 +298,9 @@
       "order": 66,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 23,
@@ -272,7 +312,9 @@
       "order": 67,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 24,
@@ -284,7 +326,9 @@
       "order": 70,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 25,
@@ -296,7 +340,9 @@
       "order": 71,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 26,
@@ -308,7 +354,9 @@
       "order": 72,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 27,
@@ -319,7 +367,11 @@
       "position": "before_char",
       "order": 80,
       "constant": false,
-      "disabled": false
+      "disabled": false,
+      "extensions": {
+        "acts": ["act-2-phandalin"],
+        "guide": true
+      }
     },
     {
       "uid": 28,
@@ -330,7 +382,11 @@
       "position": "before_char",
       "order": 81,
       "constant": false,
-      "disabled": false
+      "disabled": false,
+      "extensions": {
+        "acts": ["act-2-phandalin"],
+        "guide": true
+      }
     },
     {
       "uid": 29,
@@ -342,7 +398,9 @@
       "order": 90,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 30,
@@ -354,7 +412,9 @@
       "order": 91,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 31,
@@ -366,7 +426,9 @@
       "order": 92,
       "constant": false,
       "disabled": false,
-      "extensions": { "kpOnly": true }
+      "extensions": {
+        "kpOnly": true
+      }
     },
     {
       "uid": 32,
@@ -388,7 +450,10 @@
       "position": "before_char",
       "order": 95,
       "constant": false,
-      "disabled": false
+      "disabled": false,
+      "extensions": {
+        "acts": ["act-3-spiders-web"]
+      }
     }
   ]
 }
