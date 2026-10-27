@@ -9,6 +9,8 @@ export default tseslint.config(
       '**/coverage/**',
       '**/node_modules/**',
       '**/data/**',
+      // 本地设计文档与临时脚本目录（.gitignore 已排除，linter 也不必扫）
+      '00.development/**',
       '**/*.config.ts',
       '**/*.config.js',
     ],

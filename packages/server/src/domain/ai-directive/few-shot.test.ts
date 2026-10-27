@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { DirectiveStreamScanner, type DirectiveScanEvent } from './scan.js';
+import { FEW_SHOT_EXAMPLES, MAX_CHECKS_PER_TURN, NO_MORE_CHECKS_META } from './loop.js';
+
+/**
+ * 少样本示例自检（2026-10-27，magpie 接入实测后补）。
+ *
+ * 背景：一级降级会把这些示例作为 system 消息追加给模型，等于「告诉模型怎么写」。
+ * 如果示例本身不合 schema，就是在教错——实测里攻击被写成 {"op":"attack"}
+ * 而旧示例只有 check 一条，模型降级一轮后仍写错，直接触发二级降级停用协议。
+ *
+ * 这里把「示例必须真的能被扫描器解析并过 schema」钉成测试：
+ * 以后谁改示例改错了，这里先红。
+ *
+ * 注意：扫描器内部已做 schema 校验，不合法的块会产 `rejected` / `parse-error`
+ * 而不是 `directive`，所以「全部块都是 directive」即等价于「全部过 schema」。
+ */
+
+/** 把示例文本整段喂给扫描器，收集事件 */
+function scan(text: string): DirectiveScanEvent[] {
+  const scanner = new DirectiveStreamScanner();
+  const events = [...scanner.feed(text), ...scanner.flush()];
+  return events;
+}
+
+function directivesOf(text: string): Array<Extract<DirectiveScanEvent, { kind: 'directive' }>> {
+  return scan(text).filter(
+    (e): e is Extract<DirectiveScanEvent, { kind: 'directive' }> => e.kind === 'directive',
+  );
+}
+
+describe('FEW_SHOT_EXAMPLES 自检', () => {
+  it('示例里至少有三条指令（技能检定 / 攻击 / 伤害）', () => {
+    const blocks = directivesOf(FEW_SHOT_EXAMPLES);
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('示例中每个指令块都能被扫描器解出并通过 schema', () => {
+    const events = scan(FEW_SHOT_EXAMPLES);
+    const bad = events.filter((e) => e.kind !== 'directive');
+    // 示例里不该出现任何解析失败/白名单拒绝/截断
+    expect(bad, `示例里有非法块：${JSON.stringify(bad)}`).toEqual([]);
+  });
+
+  it('示例明确教了攻击的正确写法（check + kind:attack + dc）', () => {
+    const directives = directivesOf(FEW_SHOT_EXAMPLES).map((e) => e.directive);
+    const attack = directives.find((d) => d.op === 'check' && d.kind === 'attack');
+    expect(attack, '示例缺少攻击写法').toBeDefined();
+    // dc 必须有：攻击时即目标护甲，缺了模型会以为可以不填
+    expect(attack && 'dc' in attack ? attack.dc : undefined).toBeTypeOf('number');
+  });
+
+  it('示例不教 op:"attack" 这种不存在的写法，但要明说没有它', () => {
+    // 文本里不该出现会被模型照抄的 op:"attack"
+    expect(FEW_SHOT_EXAMPLES).not.toMatch(/"op"\s*:\s*"attack"/);
+    // 但要显式告诉模型「没有 op:attack」这回事，避免它自己猜
+    expect(FEW_SHOT_EXAMPLES).toContain('op:"attack"');
+  });
+
+  it('示例里伤害用骰式而非结果值（服务端权威）', () => {
+    const directives = directivesOf(FEW_SHOT_EXAMPLES).map((e) => e.directive);
+    const dmg = directives.find((d) => d.op === 'damage');
+    expect(dmg).toBeDefined();
+    expect(dmg && 'expr' in dmg ? dmg.expr : '').toMatch(/\d+d\d+/);
+  });
+
+  it('示例的 check 指令带合法 difficulty（字段拼错会被 schema 拒）', () => {
+    const directives = directivesOf(FEW_SHOT_EXAMPLES).map((e) => e.directive);
+    const checks = directives.filter((d) => d.op === 'check');
+    expect(checks.length).toBeGreaterThanOrEqual(2);
+    for (const c of checks) {
+      if ('difficulty' in c && c.difficulty !== undefined) {
+        expect(['normal', 'hard', 'extreme']).toContain(c.difficulty);
+      }
+    }
+  });
+});
+
+describe('收尾元指令不变式', () => {
+  it('收尾指令要求纯叙事、不再输出指令块', () => {
+    expect(NO_MORE_CHECKS_META).toContain('禁止再输出 aidle 指令块');
+    expect(NO_MORE_CHECKS_META).toContain('纯叙事');
+  });
+
+  it('每轮指令上限为 3（TDD §5.4）', () => {
+    expect(MAX_CHECKS_PER_TURN).toBe(3);
+  });
+});

@@ -49,11 +49,28 @@ export const MAX_CHECKS_PER_TURN = 3;
 export const NO_MORE_CHECKS_META =
   '【元指令】本轮指令请求已达上限，禁止再输出 aidle 指令块，请直接以纯叙事收尾。';
 
-/** 一级降级追加的少样本示例（TDD §5.4 降级链） */
+/**
+ * 一级降级追加的少样本示例（TDD §5.4 降级链）。
+ *
+ * 2026-10-27 实测修正：原示例只给了 `check` 一条，而模型最常见的错误恰恰是
+ * 把攻击写成 `{"op":"attack"}`（attack 是 check 的 kind，不是独立 op）——
+ * 示例里没有正确写法，降级一轮后模型仍然写错，直接触发二级降级停用协议。
+ * 这里按「最常错的三种」给示例：技能检定 / 攻击 / 伤害。
+ * 注意示例本身必须能过 CheckDirectiveSchema，否则等于教错。
+ */
 export const FEW_SHOT_EXAMPLES = [
-  '【指令块格式示例（严格 JSON，无注释、无尾逗号）】',
+  '【aidle 指令块格式示例（严格 JSON，无注释、无尾逗号；整块必须独占若干行）】',
+  '技能检定：',
   '```aidle',
-  '{"op": "check", "target": "pc:alice", "skill": "侦查", "difficulty": "normal", "label": "翻查书桌"}',
+  '{"op": "check", "target": "pc:alice", "skill": "察觉", "difficulty": "normal", "label": "翻查书桌"}',
+  '```',
+  '攻击——用 check 加 kind:attack，dc 填目标护甲（没有 op:"attack" 这种写法）：',
+  '```aidle',
+  '{"op": "check", "target": "pc:alice", "skill": "力量", "kind": "attack", "dc": 15, "label": "劈向地精"}',
+  '```',
+  '造成伤害——面值由服务端掷骰，不要自己写数值：',
+  '```aidle',
+  '{"op": "damage", "target": "pc:alice", "expr": "1d8+3", "label": "长剑"}',
   '```',
 ].join('\n');
 
