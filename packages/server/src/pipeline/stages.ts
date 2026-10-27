@@ -39,7 +39,8 @@ export const META_INSTRUCTION =
   '明显能做到或做不到的直接给结果。\n' +
   '玩家想跳过尚未解决的战斗、对话或线索时不要顺着叙述过去，先指出阻碍并要求检定。\n' +
   '场景真正变化时（换地点、时间推进、局面已改写）主动更新状态板：' +
-  '{"op":"narrative","scene":{"name":"新地点"},"facts":["刚发生的关键事实"]}——' +
+  '{"op":"narrative","scene":{"name":"新地点"},"facts":["刚发生的关键事实"],"beatId":"节点 id"}——' +
+  '推进到系统提示里的某个节点时带上它的 beatId（没有推进就不带）；' +
   '只能写地点/时间/公开描述/事实，**不得写任何数值或判定结论**。';
 
 /** 规则书速查（S1，随 KP 卡的 rulebook 扩展选择；coc7/5e 为固定文案，generic 按配置生成） */
@@ -253,20 +254,29 @@ export const s15Narrative: Stage = (ctx) => {
   const currentBeat =
     progress?.beatId != null ? guidance.beats.find((b) => b.id === progress.beatId) : undefined;
   if (currentBeat) {
-    lines.push(`【当前节点】${currentBeat.title}｜目标：${currentBeat.goal}`);
+    lines.push(
+      `【当前节点】${currentBeat.title}（id ${currentBeat.id}）｜目标：${currentBeat.goal}`,
+    );
     if (currentBeat.onEnterHint) lines.push(`提示：${currentBeat.onEnterHint}`);
     if (currentBeat.checkHints.length > 0) {
       lines.push(`本节点该考虑的检定：${currentBeat.checkHints.join('；')}`);
     }
-  } else if (currentAct) {
-    // 幕内但未进节点：把本幕尚未完成的节点摆出来，让 KP 知道有哪些可选跳
-    const inAct = guidance.beats.filter((b) => b.actId === currentAct.id);
-    const visitedSet = new Set(progress?.visited ?? []);
-    const pending = inAct.filter((b) => !visitedSet.has(b.id));
-    if (pending.length > 0) {
-      lines.push(
-        `【本幕可推进的节点】${pending.map((b) => `${b.title}（${b.goal}）`).join(' / ')}`,
-      );
+  } else {
+    // 幕内但未进节点（或会话尚未进幕）：把这一幕尚未完成的节点摆出来。
+    // 未进幕时要退到第一幕——否则开局提示里一个 beatId 都没有，KP 只能瞎猜，
+    // 实测表现就是「状态板在动但 narrativeProgress 永远是空」（2026-10-27 回归）。
+    const displayAct = currentAct ?? guidance.acts[0];
+    if (displayAct !== undefined) {
+      const inAct = guidance.beats.filter((b) => b.actId === displayAct.id);
+      const visitedSet = new Set(progress?.visited ?? []);
+      const pending = inAct.filter((b) => !visitedSet.has(b.id));
+      if (pending.length > 0) {
+        lines.push(
+          `【本幕可推进的节点】${pending
+            .map((b) => `${b.title}（id ${b.id}；${b.goal}）`)
+            .join(' / ')}` + '——推进到其中某个时，在本轮 narrative 指令里带上它的 beatId。',
+        );
+      }
     }
   }
 

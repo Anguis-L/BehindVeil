@@ -72,6 +72,10 @@ export const FEW_SHOT_EXAMPLES = [
   '```aidle',
   '{"op": "damage", "target": "pc:alice", "expr": "1d8+3", "label": "长剑"}',
   '```',
+  '场景变化时更新状态板（只写叙事性事实，且带上节点 id；不得写任何数值）：',
+  '```aidle',
+  '{"op": "narrative", "scene": {"name": "鸦爪巢穴·洞口"}, "facts": ["队伍找到了巢穴入口"], "beatId": "b-hideout"}',
+  '```',
 ].join('\n');
 
 /** 叙事状态写入的入参（已由 validate 过 schema；这里只取需要的字段） */

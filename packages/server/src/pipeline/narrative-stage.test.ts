@@ -204,6 +204,18 @@ describe('注入内容', () => {
     expect(system).toContain('不要总以选项清单收尾');
   });
 
+  it('会话尚未进幕时也要列出第一幕的节点 id（否则 KP 无从填 beatId）', () => {
+    // 2026-10-27 回归实测缺陷：未进幕时提示里没有任何 beatId，KP 只能让状态板
+    // 「瞎动」而 narrativeProgress 永远为空。
+    const system = buildPrompt(makeInput({ narrative: { guidance } }), tokenizer).messages[0]
+      ?.content;
+    expect(system).toContain('【本幕可推进的节点】');
+    expect(system).toContain('b1');
+    expect(system).toContain('b2');
+    // 第二幕的节点不该出现（避免一次铺全量）
+    expect(system).not.toContain('b3');
+  });
+
   it('反模板化约束只在命中时注入（T-M14-04）', () => {
     const constraint = '【避免复读】检测到：最近两段的收尾逐字相同。本轮不要逐字复用这些收尾句。';
     const withIt = buildPrompt(

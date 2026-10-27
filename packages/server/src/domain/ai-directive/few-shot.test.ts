@@ -30,9 +30,9 @@ function directivesOf(text: string): Array<Extract<DirectiveScanEvent, { kind: '
 }
 
 describe('FEW_SHOT_EXAMPLES 自检', () => {
-  it('示例里至少有三条指令（技能检定 / 攻击 / 伤害）', () => {
+  it('示例里有四类指令（技能检定 / 攻击 / 伤害 / 叙事状态）', () => {
     const blocks = directivesOf(FEW_SHOT_EXAMPLES);
-    expect(blocks.length).toBeGreaterThanOrEqual(3);
+    expect(blocks.length).toBeGreaterThanOrEqual(4);
   });
 
   it('示例中每个指令块都能被扫描器解出并通过 schema', () => {
@@ -55,6 +55,13 @@ describe('FEW_SHOT_EXAMPLES 自检', () => {
     expect(FEW_SHOT_EXAMPLES).not.toMatch(/"op"\s*:\s*"attack"/);
     // 但要显式告诉模型「没有 op:attack」这回事，避免它自己猜
     expect(FEW_SHOT_EXAMPLES).toContain('op:"attack"');
+  });
+
+  it('示例示教了 narrative 写法且带 beatId（否则进度永远推不动）', () => {
+    const directives = directivesOf(FEW_SHOT_EXAMPLES).map((e) => e.directive);
+    const narrative = directives.find((d) => d.op === 'narrative');
+    expect(narrative, '示例缺少 narrative 写法').toBeDefined();
+    expect(narrative && 'beatId' in narrative ? narrative.beatId : undefined).toBeTypeOf('string');
   });
 
   it('示例里伤害用骰式而非结果值（服务端权威）', () => {
