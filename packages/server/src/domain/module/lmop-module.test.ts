@@ -1,0 +1,162 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { createDataLayout } from '../../adapters/storage/layout.js';
+import { readAssetManifest, resolveAssetFile } from '../../domain/module/assets.js';
+import { listModules, loadModule } from '../../domain/module/library.js';
+
+/**
+ * 《凡达林的失落矿坑》模组包的落地校验。
+ *
+ * 这是「第一个实际可玩的 D&D 模组」的验收测试：不构造临时夹具，
+ * 直接读仓库自带的 `examples/modules/lost-mine-of-phandelver-5e`——
+ * 因为它同时是「一键装载内置示例剧本」的源目录，必须一直保持可装载。
+ */
+
+// 用与 library.ts 的 findSampleModulesDir 相同的上溯策略定位仓库根，
+// 避免写死层级（dist 与 src 两种运行位置都能命中）。
+const EXAMPLES = ((): string => {
+  let dir = import.meta.dirname;
+  for (let i = 0; i < 8; i += 1) {
+    const candidate = join(dir, 'examples', 'modules');
+    if (existsSync(candidate)) return join(dir, 'examples');
+    dir = join(dir, '..');
+  }
+  return join(import.meta.dirname, '..', '..', '..', '..', '..', 'examples');
+})();
+const MODULE_ID = 'lost-mine-of-phandelver-5e';
+
+describe('LMoP 模组包（examples/modules/lost-mine-of-phandelver-5e）', () => {
+  it('模组目录存在且四件套齐全', () => {
+    const dir = join(EXAMPLES, 'modules', MODULE_ID);
+    expect(existsSync(dir)).toBe(true);
+    for (const f of ['manifest.json', 'kp-card.json', 'worldbook.json', 'init-state.json']) {
+      expect(existsSync(join(dir, f)), `${f} 缺失`).toBe(true);
+    }
+  });
+
+  it('素材目录含地图与角色卡', () => {
+    const assets = join(EXAMPLES, 'modules', MODULE_ID, 'assets');
+    expect(existsSync(join(assets, 'assets.json'))).toBe(true);
+    expect(existsSync(join(assets, 'maps'))).toBe(true);
+    expect(existsSync(join(assets, 'characters'))).toBe(true);
+  });
+
+  it('素材索引结构合法', async () => {
+    // 直接读文件校验结构（不依赖 modulesDir 布局）
+    const { readFile } = await import('node:fs/promises');
+    const raw = await readFile(
+      join(EXAMPLES, 'modules', MODULE_ID, 'assets', 'assets.json'),
+      'utf8',
+    );
+    const parsed = JSON.parse(raw) as {
+      groups: Array<{ id: string; kind: string; items: Array<Record<string, unknown>> }>;
+    };
+    expect(Array.isArray(parsed.groups)).toBe(true);
+    const maps = parsed.groups.find((g) => g.kind === 'map');
+    const chars = parsed.groups.find((g) => g.kind === 'character');
+    expect(maps?.items.length, '地图应为 7 张').toBe(7);
+    expect(chars?.items.length, '预生成角色应为 5 个').toBe(5);
+    // 每张地图都要有 DM 与玩家两版
+    for (const item of maps?.items ?? []) {
+      expect(typeof item['dm'], `${String(item['id'])} 缺 dm`).toBe('string');
+      expect(typeof item['player'], `${String(item['id'])} 缺 player`).toBe('string');
+    }
+    // 每个角色两页
+    for (const item of chars?.items ?? []) {
+      expect((item['pages'] as string[]).length, `${String(item['id'])} 页数`).toBe(2);
+    }
+  });
+
+  it('素材索引引用的文件全部真实存在', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const assets = join(EXAMPLES, 'modules', MODULE_ID, 'assets');
+    const raw = await readFile(join(assets, 'assets.json'), 'utf8');
+    const parsed = JSON.parse(raw) as {
+      groups: Array<{ items: Array<Record<string, unknown>> }>;
+    };
+    const missing: string[] = [];
+    for (const g of parsed.groups) {
+      for (const item of g.items) {
+        const rels: string[] = [];
+        if (typeof item['dm'] === 'string') rels.push(item['dm']);
+        if (typeof item['player'] === 'string') rels.push(item['player']);
+        if (Array.isArray(item['pages'])) rels.push(...(item['pages'] as string[]));
+        for (const rel of rels) {
+          if (!existsSync(join(assets, rel))) missing.push(rel);
+        }
+      }
+    }
+    expect(missing, `缺失素材: ${missing.join(', ')}`).toEqual([]);
+  });
+
+  it('世界书含四幕关键条目与机制提示', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const raw = await readFile(join(EXAMPLES, 'modules', MODULE_ID, 'worldbook.json'), 'utf8');
+    const book = JSON.parse(raw) as {
+      entries: Array<{ content: string; extensions?: { kpOnly?: boolean } }>;
+    };
+    const all = book.entries.map((e) => e.content).join('\n');
+    for (const kw of ['鸦爪巢穴', '红标帮', '鸦爪堡', '潮音洞穴', '内兹纳', '检定', '升级']) {
+      expect(all.includes(kw), `世界书缺 ${kw}`).toBe(true);
+    }
+    const kpOnly = book.entries.filter((e) => e.extensions?.kpOnly === true).length;
+    expect(kpOnly, 'kpOnly 条目（不在玩家可见输出里泄露真相）').toBeGreaterThan(20);
+  });
+
+  it('init-state 有开场场景与引导', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const raw = await readFile(join(EXAMPLES, 'modules', MODULE_ID, 'init-state.json'), 'utf8');
+    const st = JSON.parse(raw) as {
+      scene: { name: string; publicDesc: string };
+      facts: string[];
+      opening: string;
+    };
+    expect(st.scene.name.length).toBeGreaterThan(0);
+    expect(st.scene.publicDesc.length).toBeGreaterThan(0);
+    expect(st.facts.length).toBeGreaterThanOrEqual(3);
+    expect(st.opening.length).toBeGreaterThan(50);
+  });
+
+  // 下面两个用真实域层：把 examples/modules 复制到临时布局的 modulesDir 再校验，
+  // 避免依赖仓库内 data/ 的实际状态（CI 上 data/ 可能不存在）。
+  it('能被 loadModule 接受（复制到临时布局）', async () => {
+    const { cp, mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const tmp = await mkdtemp(join(tmpdir(), 'bv-lmop-'));
+    try {
+      await cp(join(EXAMPLES, 'modules', MODULE_ID), join(tmp, 'modules', MODULE_ID), {
+        recursive: true,
+      });
+      const tmpLayout = createDataLayout(tmp);
+      expect(tmpLayout.modulesDir).toBeDefined();
+      const loaded = await loadModule(tmpLayout, MODULE_ID);
+      if (!loaded.ok) {
+        throw new Error(`loadModule 失败 (${loaded.reason}): ${loaded.message}`);
+      }
+      expect(loaded.module.manifest.rulebook).toBe('dnd5e');
+      expect(loaded.module.worldBook.entries.length).toBeGreaterThan(20);
+
+      const list = await listModules(tmpLayout);
+      expect(list.map((m) => m.id)).toContain(MODULE_ID);
+
+      const man = await readAssetManifest(tmpLayout, MODULE_ID);
+      expect(man.ok).toBe(true);
+
+      // 素材路径可解析 + 穿越被拒
+      const okRes = await resolveAssetFile(tmpLayout, MODULE_ID, 'maps/Phandalin.webp');
+      expect(okRes.ok).toBe(true);
+      for (const evil of ['../manifest.json', '../../package.json', '/etc/passwd']) {
+        const bad = await resolveAssetFile(tmpLayout, MODULE_ID, evil);
+        expect(bad.ok, `穿越应被拒: ${evil}`).toBe(false);
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // 仓库路径可定位（守卫上面所有用例的前提）
+  it('examples/modules 可定位', () => {
+    expect(existsSync(join(EXAMPLES, 'modules'))).toBe(true);
+  });
+});

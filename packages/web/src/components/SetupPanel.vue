@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useSessionStore } from '../stores/session';
 import LlmSettingsPanel from './LlmSettingsPanel.vue';
+import ModuleGallery from './ModuleGallery.vue';
 
 /**
  * 开局准备（2026-10-09 可用性改造）：把「选剧本 + 分配角色 + 开团」压进**一屏**，
@@ -195,6 +196,9 @@ watch(
       <p v-else-if="selectedModule" class="bv-setup__hint">
         {{ rulebookLabel(selectedModule.rulebook) }} · 新建角色默认用这套规则
       </p>
+
+      <!-- 模组图册：选了自带美术素材的剧本才出现（无素材则整块隐藏） -->
+      <ModuleGallery v-if="moduleId" :module-id="moduleId" />
     </div>
 
     <!-- ② 角色：点一下即选中，选中态就是反馈 -->

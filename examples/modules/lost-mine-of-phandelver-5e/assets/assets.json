@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "note": "模组美术素材索引。服务端只读暴露 assets/ 下的文件，前端据此渲染「模组图册」。",
+  "groups": [
+    {
+      "id": "maps",
+      "title": "地图集",
+      "desc": "本模组全部 7 张官方地图。每张提供 DM 版（含区域编号与隐藏地点）与玩家版（无剧透，可直接发给玩家）。",
+      "warn": "DM 版标注了玩家尚未发现的地点，请勿直接展示给玩家。",
+      "kind": "map",
+      "items": [
+        {
+          "id": "the-sword-coast",
+          "title": "剑湾区域图",
+          "en": "The Sword Coast",
+          "desc": "整个冒险区域的陆上地图，1 格 = 5 英里",
+          "dm": "maps/The Sword Coast.webp",
+          "player": "maps/The Sword Coast (Player).webp"
+        },
+        {
+          "id": "phandalin",
+          "title": "凡达林城镇图",
+          "en": "Phandalin",
+          "desc": "冒险枢纽，所有 NPC 与店铺所在地",
+          "dm": "maps/Phandalin.webp",
+          "player": "maps/Phandalin (Player).webp"
+        },
+        {
+          "id": "cragmaw-hideout",
+          "title": "鸦爪巢穴",
+          "en": "Cragmaw Hideout",
+          "desc": "第一幕：地精巢穴，含石坝放水陷阱",
+          "dm": "maps/Cragmaw Hideout.webp",
+          "player": "maps/Cragmaw Hideout (Player).webp"
+        },
+        {
+          "id": "redbrand-hideout",
+          "title": "红标帮巢穴",
+          "en": "Redbrand Hideout",
+          "desc": "第二幕：特雷森达庄园地下的帮派据点",
+          "dm": "maps/Redbrand Hideout.webp",
+          "player": "maps/Redbrand Hideout (Player).webp"
+        },
+        {
+          "id": "cragmaw-castle",
+          "title": "鸦爪堡",
+          "en": "Cragmaw Castle",
+          "desc": "第三幕：格罗尔王的要塞，关押着冈德伦",
+          "dm": "maps/Cragmaw Castle.webp",
+          "player": "maps/Cragmaw Castle (Player).webp"
+        },
+        {
+          "id": "ruins-of-thundertree",
+          "title": "雷树镇废墟",
+          "en": "Ruins of Thundertree",
+          "desc": "第三幕：被火山灰毁毁的村庄，青龙毒牙盘踞",
+          "dm": "maps/Ruins of Thundertree.webp",
+          "player": "maps/Ruins of Thundertree (Player).webp"
+        },
+        {
+          "id": "wave-echo-cave",
+          "title": "潮音洞穴",
+          "en": "Wave Echo Cave",
+          "desc": "第四幕：失落矿坑，1 格 = 10 尺，20 个区域",
+          "dm": "maps/Wave Echo Cave.webp",
+          "player": "maps/Wave Echo Cave (Player).webp"
+        }
+      ]
+    },
+    {
+      "id": "characters",
+      "title": "预生成角色",
+      "desc": "入门套装附带的 5 张官方角色卡。玩家可直接选用，也可把其中的背景作为自建角色的蓝本——这些背景都是为挂接本模组的钩子而写的。",
+      "warn": "每个角色 2 页：第 1 页是完整角色卡，第 2 页是种族/职业/背景与 2–5 级升级路线。",
+      "kind": "character",
+      "items": [
+        {
+          "id": "human-fighter-noble",
+          "title": "人类 · 战士（贵族）",
+          "en": "Human Fighter (Noble)",
+          "desc": "科林山伯爵之子，目标是把文明带回凡达林",
+          "pages": ["characters/char-01.webp", "characters/char-02.webp"]
+        },
+        {
+          "id": "dwarf-cleric-soldier",
+          "title": "矮人 · 牧师（士兵）",
+          "en": "Dwarf Cleric (Soldier)",
+          "desc": "战功赫赫的老兵，信仰与战锤并重",
+          "pages": ["characters/char-03.webp", "characters/char-04.webp"]
+        },
+        {
+          "id": "halfling-rogue-criminal",
+          "title": "半身人 · 盗贼（罪犯）",
+          "en": "Halfling Rogue (Criminal)",
+          "desc": "欠了盗贼公会人情的小个子，手比谁都快",
+          "pages": ["characters/char-05.webp", "characters/char-06.webp"]
+        },
+        {
+          "id": "elf-wizard-acolyte",
+          "title": "精灵 · 法师（侍僧）",
+          "en": "Elf Wizard (Acolyte)",
+          "desc": "为寻求神谕而离开神殿的高等精灵学者",
+          "pages": ["characters/char-07.webp", "characters/char-08.webp"]
+        },
+        {
+          "id": "human-fighter-folk-hero",
+          "title": "人类 · 战士（民间英雄）",
+          "en": "Human Fighter (Folk Hero)",
+          "desc": "平民出身，被乡亲视为英雄，务农兼习武",
+          "pages": ["characters/char-09.webp", "characters/char-10.webp"]
+        }
+      ]
+    }
+  ]
+}

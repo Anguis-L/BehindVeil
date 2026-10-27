@@ -1,0 +1,12 @@
+{
+  "id": "lost-mine-of-phandelver-5e",
+  "name": "凡达林的失落矿坑",
+  "version": "1.0.0",
+  "rulebook": "dnd5e",
+  "apiVersion": "1",
+  "entry": {
+    "kpCard": "kp-card.json",
+    "worldBook": "worldbook.json",
+    "initState": "init-state.json"
+  }
+}
