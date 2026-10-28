@@ -1,0 +1,12 @@
+{
+  "id": "hobgoblin-warlord",
+  "name": "大地精军阀",
+  "cr": "6",
+  "ac": 20,
+  "hpExpr": "15d8+45",
+  "attackBonus": 6,
+  "damageExpr": "2d6+4",
+  "notes": "先攻 +5",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

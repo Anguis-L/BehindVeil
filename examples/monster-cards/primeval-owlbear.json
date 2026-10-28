@@ -1,0 +1,12 @@
+{
+  "id": "primeval-owlbear",
+  "name": "原初枭熊",
+  "cr": "7",
+  "ac": 16,
+  "hpExpr": "12d12+48",
+  "attackBonus": 9,
+  "damageExpr": "2d8+6",
+  "notes": "先攻 +5",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

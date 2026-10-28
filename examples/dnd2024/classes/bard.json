@@ -1,0 +1,136 @@
+{
+  "id": "bard",
+  "name": "吟游诗人",
+  "primaryAbility": "魅力",
+  "hitDie": 8,
+  "savingThrows": "敏捷与魅力",
+  "skillProficiencies": "任选3项（见第一章）",
+  "armorTraining": "轻甲",
+  "weaponProficiencies": "简易武器",
+  "spellcasting": {
+    "ability": "力量"
+  },
+  "levels": [
+    {
+      "level": 1,
+      "pb": 2,
+      "features": ["吟游诗人激励", "施法", "D6"],
+      "resources": [2, 4, 2]
+    },
+    {
+      "level": 2,
+      "pb": 2,
+      "features": ["专精", "万事通", "D6"],
+      "resources": [2, 5, 3]
+    },
+    {
+      "level": 3,
+      "pb": 2,
+      "features": ["吟游诗人子职", "D6"],
+      "resources": [2, 6, 4, 2]
+    },
+    {
+      "level": 4,
+      "pb": 2,
+      "features": ["属性值提升", "D6"],
+      "resources": [3, 7, 4, 3]
+    },
+    {
+      "level": 5,
+      "pb": 3,
+      "features": ["激励之源", "D8"],
+      "resources": [3, 9, 4, 3, 2]
+    },
+    {
+      "level": 6,
+      "pb": 3,
+      "features": ["子职特性", "D8"],
+      "resources": [3, 10, 4, 3, 3]
+    },
+    {
+      "level": 7,
+      "pb": 3,
+      "features": ["反迷惑", "D8"],
+      "resources": [3, 11, 4, 3, 3, 1]
+    },
+    {
+      "level": 8,
+      "pb": 3,
+      "features": ["属性值提升", "D8"],
+      "resources": [3, 12, 4, 3, 3, 2]
+    },
+    {
+      "level": 9,
+      "pb": 4,
+      "features": ["专精", "D8"],
+      "resources": [3, 14, 4, 3, 3, 3, 1]
+    },
+    {
+      "level": 10,
+      "pb": 4,
+      "features": ["魔法奥秘", "D10"],
+      "resources": [4, 15, 4, 3, 3, 3, 2]
+    },
+    {
+      "level": 11,
+      "pb": 4,
+      "features": ["D10"],
+      "resources": [4, 16, 4, 3, 3, 3, 2, 1]
+    },
+    {
+      "level": 12,
+      "pb": 4,
+      "features": ["属性值提升", "D10"],
+      "resources": [4, 16, 4, 3, 3, 3, 2, 1]
+    },
+    {
+      "level": 13,
+      "pb": 5,
+      "features": ["D10"],
+      "resources": [4, 17, 4, 3, 3, 3, 2, 1, 1]
+    },
+    {
+      "level": 14,
+      "pb": 5,
+      "features": ["子职特性", "D10"],
+      "resources": [4, 17, 4, 3, 3, 3, 2, 1, 1]
+    },
+    {
+      "level": 15,
+      "pb": 5,
+      "features": ["D12"],
+      "resources": [4, 18, 4, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 16,
+      "pb": 5,
+      "features": ["属性值提升", "D12"],
+      "resources": [4, 18, 4, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 17,
+      "pb": 6,
+      "features": ["D12"],
+      "resources": [4, 19, 4, 3, 3, 3, 2, 1, 1, 1, 1]
+    },
+    {
+      "level": 18,
+      "pb": 6,
+      "features": ["先发激励", "D12"],
+      "resources": [4, 20, 4, 3, 3, 3, 3, 1, 1, 1, 1]
+    },
+    {
+      "level": 19,
+      "pb": 6,
+      "features": ["传奇恩惠", "D12"],
+      "resources": [4, 21, 4, 3, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 20,
+      "pb": 6,
+      "features": ["创生圣言", "D12"],
+      "resources": [4, 22, 4, 3, 3, 3, 3, 2, 2, 1, 1]
+    }
+  ],
+  "source": "5e 2024 玩家手册（数值与特性名）"
+}

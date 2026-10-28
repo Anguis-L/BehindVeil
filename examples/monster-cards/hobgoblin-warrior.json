@@ -1,0 +1,12 @@
+{
+  "id": "hobgoblin-warrior",
+  "name": "大地精武者",
+  "cr": "1/2",
+  "ac": 18,
+  "hpExpr": "2d8+2",
+  "attackBonus": 3,
+  "damageExpr": "2d10+1",
+  "notes": "先攻 +3",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

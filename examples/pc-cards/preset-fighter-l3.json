@@ -1,0 +1,30 @@
+{
+  "id": "preset-fighter-l3",
+  "name": "阿尔德里克·铁誓（3 级战士）",
+  "sheet": {
+    "rulebook": "dnd5e",
+    "playerName": "阿尔德里克·铁誓",
+    "occupation": "人类士兵 · 战士 3",
+    "abilities": {
+      "str": 16,
+      "dex": 12,
+      "con": 14,
+      "int": 10,
+      "wis": 13,
+      "cha": 8
+    },
+    "proficiencyBonus": 2,
+    "ac": 18,
+    "hp": { "max": 28, "current": 28 },
+    "proficientSkills": ["运动", "察觉", "威吓"],
+    "proficientSaves": ["str", "con"],
+    "classId": "fighter",
+    "level": 3,
+    "xp": 900,
+    "subclass": "勇士",
+    "feats": [],
+    "abilityScoreIncreases": {}
+  },
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "updatedAt": "2026-10-28T00:00:00.000Z"
+}

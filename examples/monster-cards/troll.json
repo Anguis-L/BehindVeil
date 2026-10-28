@@ -1,0 +1,12 @@
+{
+  "id": "troll",
+  "name": "巨魔",
+  "cr": "5",
+  "ac": 15,
+  "hpExpr": "9d10+45",
+  "attackBonus": 7,
+  "damageExpr": "2d6+4",
+  "notes": "先攻 +1",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

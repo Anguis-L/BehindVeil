@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { GenericRuleSchema, NAT20_RULES, RULEBOOK_IDS } from './dice.js';
 import { NarrativeGuidanceSchema, NarrativeProgressSchema } from './narrative.js';
 import { MonstersSchema } from './monster.js';
+import { ABILITY_KEYS, DND2024_CLASS_IDS } from './dnd2024.js';
 
 /**
  * 领域模型骨架（TDD §3.1 Room/Session、§3.3 角色卡、§3.4 世界书、§3.7 状态板）。
@@ -205,6 +206,23 @@ export const Dnd5eSheetSchema = z.object({
   proficientSkills: z.array(z.string()).default([]),
   /** 熟练豁免（六维键） */
   proficientSaves: z.array(z.enum(DND5E_ABILITIES)).default([]),
+  /**
+   * 职业身份（M16，全部可选：旧卡缺这些字段照常在 5e 规则下游玩）。
+   *
+   * 刻意与 `occupation`（自由文本）分开：occupation 只用于展示，
+   * 下面这些才是升级推荐与战斗建议要用的结构化数据。
+   */
+  classId: z.enum(DND2024_CLASS_IDS).optional(),
+  /** 等级 1–20；缺省按 1 级处理 */
+  level: z.number().int().min(1).max(20).optional(),
+  /** 累计经验值 */
+  xp: z.number().int().nonnegative().optional(),
+  /** 子职名（多数职业 3 级选） */
+  subclass: z.string().max(40).optional(),
+  /** 已选专长（可选：旧卡没有这个字段，输出类型必须保持可选才不会打断既有夹具） */
+  feats: z.array(z.string().max(60)).optional(),
+  /** 属性提升记录（升级推荐据此判断是否已投过点） */
+  abilityScoreIncreases: z.partialRecord(z.enum(ABILITY_KEYS), z.number().int()).optional(),
 });
 export type Dnd5eSheet = z.infer<typeof Dnd5eSheetSchema>;
 

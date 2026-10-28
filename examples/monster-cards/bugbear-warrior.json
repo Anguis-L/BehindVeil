@@ -1,0 +1,12 @@
+{
+  "id": "bugbear-warrior",
+  "name": "熊地精武者",
+  "cr": "1",
+  "ac": 14,
+  "hpExpr": "6d8+6",
+  "attackBonus": 4,
+  "damageExpr": "2d6+2",
+  "notes": "先攻 +2",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

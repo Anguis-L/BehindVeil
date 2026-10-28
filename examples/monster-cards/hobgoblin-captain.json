@@ -1,0 +1,12 @@
+{
+  "id": "hobgoblin-captain",
+  "name": "大地精长官",
+  "cr": "3",
+  "ac": 17,
+  "hpExpr": "9d8+18",
+  "attackBonus": 4,
+  "damageExpr": "2d6+2",
+  "notes": "先攻 +4",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

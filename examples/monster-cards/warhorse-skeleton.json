@@ -1,0 +1,12 @@
+{
+  "id": "warhorse-skeleton",
+  "name": "战马骷髅",
+  "cr": "1/2",
+  "ac": 13,
+  "hpExpr": "3d10+6",
+  "attackBonus": 6,
+  "damageExpr": "1d6+4",
+  "notes": "先攻 +1",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

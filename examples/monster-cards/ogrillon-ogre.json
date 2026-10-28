@@ -1,0 +1,12 @@
+{
+  "id": "ogrillon-ogre",
+  "name": "半食人魔",
+  "cr": "1",
+  "ac": 12,
+  "hpExpr": "7d10+14",
+  "attackBonus": 5,
+  "damageExpr": "1d8+3",
+  "notes": "先攻 +0",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

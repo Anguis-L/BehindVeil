@@ -1,0 +1,136 @@
+{
+  "id": "wizard",
+  "name": "法师",
+  "primaryAbility": "智力",
+  "hitDie": 6,
+  "savingThrows": "智力与感知",
+  "skillProficiencies": "选择2项：奥秘、历史、洞悉、调查、医疗、自然、宗教",
+  "armorTraining": "无",
+  "weaponProficiencies": "简易武器",
+  "spellcasting": {
+    "ability": "智力"
+  },
+  "levels": [
+    {
+      "level": 1,
+      "pb": 2,
+      "features": ["施法", "仪式学家", "奥术回想"],
+      "resources": [3, 4, 2]
+    },
+    {
+      "level": 2,
+      "pb": 2,
+      "features": ["学者"],
+      "resources": [3, 5, 3]
+    },
+    {
+      "level": 3,
+      "pb": 2,
+      "features": ["法师子职"],
+      "resources": [3, 6, 4, 2]
+    },
+    {
+      "level": 4,
+      "pb": 2,
+      "features": ["属性值提升"],
+      "resources": [4, 7, 4, 3]
+    },
+    {
+      "level": 5,
+      "pb": 3,
+      "features": ["记忆法术"],
+      "resources": [4, 9, 4, 3, 2]
+    },
+    {
+      "level": 6,
+      "pb": 3,
+      "features": ["子职特性"],
+      "resources": [4, 10, 4, 3, 3]
+    },
+    {
+      "level": 7,
+      "pb": 3,
+      "features": [],
+      "resources": [4, 11, 4, 3, 3, 1]
+    },
+    {
+      "level": 8,
+      "pb": 3,
+      "features": ["属性值提升"],
+      "resources": [4, 12, 4, 3, 3, 2]
+    },
+    {
+      "level": 9,
+      "pb": 4,
+      "features": [],
+      "resources": [4, 14, 4, 3, 3, 3, 1]
+    },
+    {
+      "level": 10,
+      "pb": 4,
+      "features": ["子职特性"],
+      "resources": [5, 15, 4, 3, 3, 3, 2]
+    },
+    {
+      "level": 11,
+      "pb": 4,
+      "features": [],
+      "resources": [5, 16, 4, 3, 3, 3, 2, 1]
+    },
+    {
+      "level": 12,
+      "pb": 4,
+      "features": ["属性值提升"],
+      "resources": [5, 16, 4, 3, 3, 3, 2, 1]
+    },
+    {
+      "level": 13,
+      "pb": 5,
+      "features": [],
+      "resources": [5, 17, 4, 3, 3, 3, 2, 1, 1]
+    },
+    {
+      "level": 14,
+      "pb": 5,
+      "features": ["子职特性"],
+      "resources": [5, 18, 4, 3, 3, 3, 2, 1, 1]
+    },
+    {
+      "level": 15,
+      "pb": 5,
+      "features": [],
+      "resources": [5, 19, 4, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 16,
+      "pb": 5,
+      "features": ["属性值提升"],
+      "resources": [5, 21, 4, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 17,
+      "pb": 6,
+      "features": [],
+      "resources": [5, 22, 4, 3, 3, 3, 2, 1, 1, 1, 1]
+    },
+    {
+      "level": 18,
+      "pb": 6,
+      "features": ["法术精通"],
+      "resources": [5, 23, 4, 3, 3, 3, 3, 1, 1, 1, 1]
+    },
+    {
+      "level": 19,
+      "pb": 6,
+      "features": ["传奇恩惠"],
+      "resources": [5, 24, 4, 3, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 20,
+      "pb": 6,
+      "features": ["招牌法术"],
+      "resources": [5, 25, 4, 3, 3, 3, 3, 2, 2, 1, 1]
+    }
+  ],
+  "source": "5e 2024 玩家手册（数值与特性名）"
+}

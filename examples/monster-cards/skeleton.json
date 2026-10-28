@@ -1,0 +1,12 @@
+{
+  "id": "skeleton",
+  "name": "骷髅",
+  "cr": "1/4",
+  "ac": 14,
+  "hpExpr": "2d8+4",
+  "attackBonus": 5,
+  "damageExpr": "1d6+3",
+  "notes": "先攻 +3",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

@@ -1,0 +1,12 @@
+{
+  "id": "ogre",
+  "name": "食人魔",
+  "cr": "2",
+  "ac": 11,
+  "hpExpr": "8d10+24",
+  "attackBonus": 6,
+  "damageExpr": "2d8+4",
+  "notes": "先攻 -1",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

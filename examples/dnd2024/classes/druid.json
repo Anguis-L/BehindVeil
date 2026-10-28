@@ -1,0 +1,136 @@
+{
+  "id": "druid",
+  "name": "德鲁伊",
+  "primaryAbility": "感知",
+  "hitDie": 8,
+  "savingThrows": "智力与感知",
+  "skillProficiencies": "选择2项：奥秘、驯兽、洞悉、医药、自然、察觉、宗教、求生",
+  "armorTraining": "轻甲和盾牌",
+  "weaponProficiencies": "简易武器",
+  "spellcasting": {
+    "ability": "智力"
+  },
+  "levels": [
+    {
+      "level": 1,
+      "pb": 2,
+      "features": ["德鲁伊语", "原初职能", "施法"],
+      "resources": [2, 4, 2]
+    },
+    {
+      "level": 2,
+      "pb": 2,
+      "features": ["荒野变形", "荒野伙伴"],
+      "resources": [2, 2, 5, 3]
+    },
+    {
+      "level": 3,
+      "pb": 2,
+      "features": ["德鲁伊子职"],
+      "resources": [2, 2, 6, 4, 2]
+    },
+    {
+      "level": 4,
+      "pb": 2,
+      "features": ["属性值提升"],
+      "resources": [2, 3, 7, 4, 3]
+    },
+    {
+      "level": 5,
+      "pb": 3,
+      "features": ["荒野复苏"],
+      "resources": [2, 3, 9, 4, 3, 2]
+    },
+    {
+      "level": 6,
+      "pb": 3,
+      "features": ["子职特性"],
+      "resources": [3, 3, 10, 4, 3, 3]
+    },
+    {
+      "level": 7,
+      "pb": 3,
+      "features": ["元素之怒"],
+      "resources": [3, 3, 11, 4, 3, 3, 1]
+    },
+    {
+      "level": 8,
+      "pb": 3,
+      "features": ["属性值提升"],
+      "resources": [3, 3, 12, 4, 3, 3, 2]
+    },
+    {
+      "level": 9,
+      "pb": 4,
+      "features": [],
+      "resources": [3, 3, 14, 4, 3, 3, 3, 1]
+    },
+    {
+      "level": 10,
+      "pb": 4,
+      "features": ["子职特性"],
+      "resources": [3, 4, 15, 4, 3, 3, 3, 2]
+    },
+    {
+      "level": 11,
+      "pb": 4,
+      "features": [],
+      "resources": [3, 4, 16, 4, 3, 3, 3, 2, 1]
+    },
+    {
+      "level": 12,
+      "pb": 4,
+      "features": ["属性值提升"],
+      "resources": [3, 4, 16, 4, 3, 3, 3, 2, 1]
+    },
+    {
+      "level": 13,
+      "pb": 5,
+      "features": [],
+      "resources": [3, 4, 17, 4, 3, 3, 3, 2, 1, 1]
+    },
+    {
+      "level": 14,
+      "pb": 5,
+      "features": ["子职特性"],
+      "resources": [3, 4, 17, 4, 3, 3, 3, 2, 1, 1]
+    },
+    {
+      "level": 15,
+      "pb": 5,
+      "features": ["元素狂怒"],
+      "resources": [3, 4, 18, 4, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 16,
+      "pb": 5,
+      "features": ["属性值提升"],
+      "resources": [3, 4, 18, 4, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 17,
+      "pb": 6,
+      "features": [],
+      "resources": [4, 4, 19, 4, 3, 3, 3, 2, 1, 1, 1, 1]
+    },
+    {
+      "level": 18,
+      "pb": 6,
+      "features": ["兽形施法"],
+      "resources": [4, 4, 20, 4, 3, 3, 3, 3, 1, 1, 1, 1]
+    },
+    {
+      "level": 19,
+      "pb": 6,
+      "features": ["传奇恩惠"],
+      "resources": [4, 4, 21, 4, 3, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 20,
+      "pb": 6,
+      "features": ["大德鲁伊"],
+      "resources": [4, 4, 22, 4, 3, 3, 3, 3, 2, 2, 1, 1]
+    }
+  ],
+  "source": "5e 2024 玩家手册（数值与特性名）"
+}

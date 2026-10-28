@@ -1,0 +1,136 @@
+{
+  "id": "paladin",
+  "name": "圣武士",
+  "primaryAbility": "力量与魅力",
+  "hitDie": 10,
+  "savingThrows": "感知与魅力",
+  "skillProficiencies": "选择2项：运动、洞悉、威吓、医疗、游说、宗教",
+  "armorTraining": "轻甲、中甲、重甲和盾牌",
+  "weaponProficiencies": "简易和军用武器",
+  "spellcasting": {
+    "ability": "魅力"
+  },
+  "levels": [
+    {
+      "level": 1,
+      "pb": 2,
+      "features": ["圣疗", "施法", "武器精通"],
+      "resources": [2, 2]
+    },
+    {
+      "level": 2,
+      "pb": 2,
+      "features": ["战斗风格", "圣武斩"],
+      "resources": [3, 2]
+    },
+    {
+      "level": 3,
+      "pb": 2,
+      "features": ["引导神力", "圣武士子职"],
+      "resources": [2, 4, 3]
+    },
+    {
+      "level": 4,
+      "pb": 2,
+      "features": ["属性值提升"],
+      "resources": [2, 5, 3]
+    },
+    {
+      "level": 5,
+      "pb": 3,
+      "features": ["额外攻击", "信实坐骑"],
+      "resources": [2, 6, 4, 2]
+    },
+    {
+      "level": 6,
+      "pb": 3,
+      "features": ["守护灵光"],
+      "resources": [2, 6, 4, 2]
+    },
+    {
+      "level": 7,
+      "pb": 3,
+      "features": ["子职特性"],
+      "resources": [2, 7, 4, 3]
+    },
+    {
+      "level": 8,
+      "pb": 3,
+      "features": ["属性值提升"],
+      "resources": [2, 7, 4, 3]
+    },
+    {
+      "level": 9,
+      "pb": 4,
+      "features": ["弃绝众敌"],
+      "resources": [2, 9, 4, 3, 2]
+    },
+    {
+      "level": 10,
+      "pb": 4,
+      "features": ["勇气灵光"],
+      "resources": [2, 9, 4, 3, 2]
+    },
+    {
+      "level": 11,
+      "pb": 4,
+      "features": ["光耀打击"],
+      "resources": [3, 10, 4, 3, 3]
+    },
+    {
+      "level": 12,
+      "pb": 4,
+      "features": ["属性值提升"],
+      "resources": [3, 10, 4, 3, 3]
+    },
+    {
+      "level": 13,
+      "pb": 5,
+      "features": [],
+      "resources": [3, 11, 4, 3, 3, 1]
+    },
+    {
+      "level": 14,
+      "pb": 5,
+      "features": ["复原之触"],
+      "resources": [3, 11, 4, 3, 3, 1]
+    },
+    {
+      "level": 15,
+      "pb": 5,
+      "features": ["子职特性"],
+      "resources": [3, 12, 4, 3, 3, 2]
+    },
+    {
+      "level": 16,
+      "pb": 5,
+      "features": ["属性值提升"],
+      "resources": [3, 12, 4, 3, 3, 2]
+    },
+    {
+      "level": 17,
+      "pb": 6,
+      "features": [],
+      "resources": [3, 14, 4, 3, 3, 3, 1]
+    },
+    {
+      "level": 18,
+      "pb": 6,
+      "features": ["灵光增效"],
+      "resources": [3, 14, 4, 3, 3, 3, 1]
+    },
+    {
+      "level": 19,
+      "pb": 6,
+      "features": ["传奇恩惠"],
+      "resources": [3, 15, 4, 3, 3, 3, 2]
+    },
+    {
+      "level": 20,
+      "pb": 6,
+      "features": ["子职特性"],
+      "resources": [3, 15, 4, 3, 3, 3, 2]
+    }
+  ],
+  "source": "5e 2024 玩家手册（数值与特性名）"
+}

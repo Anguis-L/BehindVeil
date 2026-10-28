@@ -1,0 +1,12 @@
+{
+  "id": "goblin-hexer",
+  "name": "地精咒术师",
+  "cr": "3",
+  "ac": 13,
+  "hpExpr": "10d6+10",
+  "attackBonus": 5,
+  "damageExpr": "2d8+3",
+  "notes": "先攻 +3",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

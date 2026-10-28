@@ -32,6 +32,12 @@ const ALLOWLIST: Record<string, string> = {
     "5e 检定种类 'initiative'（先攻骰判定，非看板推进）",
   'packages/server/src/domain/ai-directive/schema.ts': "check 指令 kind 白名单含 'initiative'",
   'packages/server/src/pipeline/stages.ts': 'S2 状态注入（只读渲染先攻单行，无写入）',
+  'packages/shared/src/dnd2024.ts':
+    'M16 契约：战斗建议的输出 schema 含 inInitiative 布尔（只描述状态，不含看板字段）',
+  'packages/server/src/domain/dnd2024/combat-advisor.ts':
+    'M16 战斗建议：只读判断「是否在先攻中」以决定建议措辞，不写看板',
+  'packages/server/src/gateway/http/dnd2024.ts':
+    'M16 规则接口：把 inInitiative 传给战斗建议引擎（只读），不写看板',
   'packages/web/src/dice-card.ts': '先攻骰卡展示标签',
   'packages/web/src/components/MessageCard.vue':
     '骰子卡「加入先攻」：玩家发起 → 密语 Host（不经看板写入）',

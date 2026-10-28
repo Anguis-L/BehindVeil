@@ -5,8 +5,8 @@
   "ac": 12,
   "hpExpr": "5d8",
   "attackBonus": 4,
-  "damageExpr": "2d4+2",
-  "notes": "爪击带麻痹，专挑落单的目标",
-  "source": "SRD 5.1 / 5e 图鉴数值",
+  "damageExpr": "1d6+2",
+  "notes": "先攻 +2",
+  "source": "5e 2024 怪物图鉴（数值）",
   "createdAt": "2026-10-28T00:00:00.000Z"
 }

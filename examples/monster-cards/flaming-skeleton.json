@@ -1,0 +1,12 @@
+{
+  "id": "flaming-skeleton",
+  "name": "燃火骷髅",
+  "cr": "3",
+  "ac": 15,
+  "hpExpr": "10d8+20",
+  "attackBonus": 4,
+  "damageExpr": "1d6+2",
+  "notes": "先攻 +2",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}
