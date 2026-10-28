@@ -8,6 +8,7 @@ import {
   type ProgressionTable,
 } from '@behindveil/shared';
 import { abilityModifier, planLevelUp } from './progression.js';
+import { suggestSpells, type ClassSpellList } from './spells.js';
 
 /**
  * 升级推荐（M16）。
@@ -114,6 +115,11 @@ export interface RecommendInput {
   build: CharacterBuild;
   /** 当前六维（含种族与已加点） */
   abilities: Record<AbilityKey, number>;
+  /**
+   * 该职业的法术表（可选）：给了就能推荐**具体法术名**而不是「选个控制法术」。
+   * 数据来自 data/dnd2024/spells/<classId>.json。
+   */
+  spells?: ClassSpellList;
 }
 
 /**
@@ -217,24 +223,36 @@ export function recommendLevelUp(input: RecommendInput): LevelUpAdvice {
     });
   }
 
-  // ---- 施法者：法术建议 ----
+  // ---- 施法者：法术建议（有法术表就给具体名字）----
   if (cls.spellcasting) {
-    const flavor =
-      cls.id === 'wizard'
-        ? '抄写法术要花钱，优先补缺的控制/防护，而不是重复已有伤害'
-        : cls.id === 'bard'
-          ? '诗人的法术位有限，优先选能影响整场遭遇的控制与增益'
-          : cls.id === 'druid'
-            ? '德鲁伊的专注位最值钱，选会让敌人持续掉队的法术'
-            : cls.id === 'sorcerer'
-              ? '术士术法点可换法术位，优先选能反复影响战场的法术'
-              : '圣武士的法术位更该留给救命与增益，而不是伤害';
-    suggestions.push({
-      kind: 'spell',
-      title: '新法术：优先控制与保命',
-      reason: flavor,
-      priority: 'low',
-    });
+    const picked = input.spells ? suggestSpells(input.spells, plan.toLevel) : [];
+    if (picked.length > 0) {
+      for (const s of picked) {
+        suggestions.push({
+          kind: 'spell',
+          title: `法术：${s.name}（${s.level} 环 · ${s.school}）`,
+          reason: `${s.role}用途 —— ${s.why}`,
+          priority: s.role === '控制' || s.role === '保命' ? 'normal' : 'low',
+        });
+      }
+    } else {
+      const flavor =
+        cls.id === 'wizard'
+          ? '抄写法术要花钱，优先补缺的控制/防护，而不是重复已有伤害'
+          : cls.id === 'bard'
+            ? '诗人的法术位有限，优先选能影响整场遭遇的控制与增益'
+            : cls.id === 'druid'
+              ? '德鲁伊的专注位最值钱，选会让敌人持续掉队的法术'
+              : cls.id === 'sorcerer'
+                ? '术士术法点可换法术位，优先选能反复影响战场的法术'
+                : '圣武士的法术位更该留给救命与增益，而不是伤害';
+      suggestions.push({
+        kind: 'spell',
+        title: '新法术：优先控制与保命',
+        reason: flavor,
+        priority: 'low',
+      });
+    }
   }
 
   const primaryLabel = primary.map((k) => LABEL[k]).join('/') || '主属性';

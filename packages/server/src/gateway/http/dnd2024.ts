@@ -19,6 +19,7 @@ import {
   xpForLevel,
 } from '../../domain/dnd2024/progression.js';
 import { adviseCombat } from '../../domain/dnd2024/combat-advisor.js';
+import { loadClassSpells, maxSpellLevelFor } from '../../domain/dnd2024/spells.js';
 import { readRoomFile } from '../../domain/session/rooms.js';
 import { readStateBoard } from '../../domain/stateboard/board.js';
 import { readRoomRoster } from '../../domain/stateboard/declare.js';
@@ -120,6 +121,33 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
     return data.progression;
   });
 
+  /** 某职业的法术表（只含名称与结构：环阶/学派/专注/仪式） */
+  app.get('/dnd2024/classes/:classId/spells', { preHandler: requireAdmin }, async (req, reply) => {
+    const { classId } = req.params as { classId: string };
+    if (!DND2024_CLASS_IDS.includes(classId as Dnd2024ClassId)) {
+      return reply.code(404).send({ code: 'E-RULE-01', message: `未知职业：${classId}` });
+    }
+    const data = await loadDnd2024Data(layout);
+    const cls = data.classes.get(classId as Dnd2024ClassId);
+    if (!cls?.spellcasting) {
+      return reply.code(404).send({ code: 'E-RULE-01', message: '该职业不是施法者' });
+    }
+    const list = await loadClassSpells(layout, classId as Dnd2024ClassId);
+    if (!list) {
+      return reply.code(404).send({ code: 'E-RULE-01', message: '法术表未装载' });
+    }
+    return {
+      classId: list.classId,
+      name: list.name,
+      total: list.spells.length,
+      byLevel: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((lv) => ({
+        level: lv,
+        count: list.spells.filter((s) => s.level === lv).length,
+      })),
+      spells: list.spells,
+    };
+  });
+
   /**
    * 升级建议：给确定值（生命值/熟练加值/新特性）+ 推荐（含理由）。
    *
@@ -142,6 +170,10 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
       return reply.code(400).send({ code: 'E-RULE-01', message: '已满级（20），无更高等级' });
     }
     const abilities = parsed.data.abilities as Record<AbilityKey, number>;
+    // 有法术表就推荐具体法术名（施法者才有），没有就退回方向性提示
+    const spellList = cls.spellcasting
+      ? await loadClassSpells(layout, parsed.data.build.classId)
+      : null;
     const advice = recommendLevelUp({
       cls,
       table: data.progression,
@@ -151,6 +183,7 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
         feats: parsed.data.build.feats ?? [],
       } as CharacterBuild,
       abilities,
+      ...(spellList ? { spells: spellList } : {}),
     });
     // 附带「升完级后的确定性数值」——前端直接展示，不需要自己算
     const conMod = abilityModifier(abilities.con);
@@ -163,6 +196,9 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
         pb: proficiencyBonus(nextLevel, data.progression),
         maxHp: maxHpAtLevel(cls, data.progression, nextLevel, conMod),
         progress: xpProgress(parsed.data.build.xp ?? 0, data.progression),
+        maxSpellLevel: cls.spellcasting
+          ? maxSpellLevelFor(parsed.data.build.classId, nextLevel)
+          : 0,
       },
     };
   });

@@ -43,6 +43,15 @@ async function seedData(root: string): Promise<void> {
     if (f.endsWith('.json')) await copyFile(join(classDir, f), join(target, 'classes', f));
   }
   await copyFile(join(EX_DIR, 'progression.json'), join(target, 'progression.json'));
+  const spellDir = join(EX_DIR, 'spells');
+  try {
+    await mkdir(join(target, 'spells'), { recursive: true });
+    for (const f of await readdir(spellDir)) {
+      if (f.endsWith('.json')) await copyFile(join(spellDir, f), join(target, 'spells', f));
+    }
+  } catch {
+    // 没有法术表也不该让其它用例失败
+  }
 }
 
 beforeEach(async () => {
@@ -263,5 +272,73 @@ describe('战斗建议的名册兜底（中途加入的玩家）', () => {
     expect(body.assessment.focusTarget).toBe('goblin-1');
     expect(body.suggestions.length).toBeGreaterThan(0);
     expect((await readRoomRoster(layout, room.id)).pcs['m-late']).toBeDefined();
+  });
+});
+
+describe('法术表与法术推荐', () => {
+  it('法师法术表返回 213 个法术与环阶分布', async () => {
+    const res = await app.inject({ method: 'GET', url: '/dnd2024/classes/wizard/spells' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      total: number;
+      byLevel: Array<{ level: number; count: number }>;
+      spells: Array<{ level: number; name: string; school: string }>;
+    };
+    expect(body.total).toBe(213);
+    const lv1 = body.byLevel.find((b) => b.level === 1);
+    expect(lv1?.count).toBeGreaterThan(20);
+    // 抽取一条确认字段完整
+    const sample = body.spells.find((s) => s.level === 0);
+    expect(sample?.name.length).toBeGreaterThan(0);
+    expect(sample?.school.length).toBeGreaterThan(0);
+  });
+
+  it('战系职业查法术表 404（不是施法者）', async () => {
+    const res = await app.inject({ method: 'GET', url: '/dnd2024/classes/fighter/spells' });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('法师升级建议里出现具体法术名与理由', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/dnd2024/level-up/advice',
+      payload: {
+        build: { classId: 'wizard', level: 2, xp: 300 },
+        abilities: { str: 8, dex: 14, con: 12, int: 16, wis: 12, cha: 10 },
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      suggestions: Array<{ kind: string; title: string; reason: string }>;
+      derived: { maxSpellLevel: number };
+    };
+    const spells = body.suggestions.filter((s) => s.kind === 'spell');
+    expect(spells.length).toBeGreaterThan(0);
+    expect(spells[0]?.title).toContain('环');
+    expect(spells[0]?.reason.length).toBeGreaterThan(8);
+    expect(body.derived.maxSpellLevel).toBe(2); // 3 级法师解锁 2 环
+  });
+
+  it('圣武士 1 级不推法术，2 级开始推', async () => {
+    const lv1 = await app.inject({
+      method: 'POST',
+      url: '/dnd2024/level-up/advice',
+      payload: {
+        build: { classId: 'paladin', level: 1, xp: 0 },
+        abilities: { str: 16, dex: 10, con: 14, int: 8, wis: 12, cha: 16 },
+      },
+    });
+    const b1 = lv1.json() as { derived: { maxSpellLevel: number } };
+    expect(b1.derived.maxSpellLevel).toBe(1); // 升到 2 级才有一环
+    const lv2 = await app.inject({
+      method: 'POST',
+      url: '/dnd2024/level-up/advice',
+      payload: {
+        build: { classId: 'paladin', level: 2, xp: 300 },
+        abilities: { str: 16, dex: 10, con: 14, int: 8, wis: 12, cha: 16 },
+      },
+    });
+    const b2 = lv2.json() as { suggestions: Array<{ kind: string }> };
+    expect(b2.suggestions.some((s) => s.kind === 'spell')).toBe(true);
   });
 });

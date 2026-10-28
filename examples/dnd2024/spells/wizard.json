@@ -1,0 +1,1924 @@
+{
+  "classId": "wizard",
+  "name": "法师",
+  "source": "5e 2024 玩家手册（法术名与结构）",
+  "spells": [
+    {
+      "level": 0,
+      "name": "酸液飞溅",
+      "enName": "Acid Splash",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "剑刃防护",
+      "enName": "Blade Ward",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "颤栗之触",
+      "enName": "Chill Touch",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "舞光术",
+      "enName": "Dancing Lights",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "四象法门",
+      "enName": "Elementalism",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "火焰箭",
+      "enName": "Fire Bolt",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "交友术",
+      "enName": "Friends",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "光亮术",
+      "enName": "Light",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "法师之手",
+      "enName": "Mage Hand",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "修复术",
+      "enName": "Mending",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "传讯术",
+      "enName": "Message",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "心灵之楔",
+      "enName": "Mind Sliver",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "次级幻象",
+      "enName": "Minor Illusion",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "毒气喷涌",
+      "enName": "Poison Spray",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "魔法伎俩",
+      "enName": "Prestidigitation",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "冷冻射线",
+      "enName": "Ray of Frost",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "电爪",
+      "enName": "Shocking Grasp",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "鸣雷破",
+      "enName": "Thunderclap",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "亡者丧钟",
+      "enName": "Toll the Dead",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "克敌先击",
+      "enName": "True Strike",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "警报术",
+      "enName": "Alarm",
+      "school": "防护",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "燃烧之手",
+      "enName": "Burning Hands",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "魅惑类人",
+      "enName": "Charm Person",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "繁彩球",
+      "enName": "Chromatic Orb",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 1,
+      "name": "七彩喷射",
+      "enName": "Color Spray",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "通晓语言",
+      "enName": "Comprehend Languages",
+      "school": "预言",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "易容术",
+      "enName": "Disguise Self",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "脚底抹油",
+      "enName": "Expeditious Retreat",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "虚假生命",
+      "enName": "False Life",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "羽落术",
+      "enName": "Feather Fall",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "云雾术",
+      "enName": "Fog Cloud",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "油腻术",
+      "enName": "Grease",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "冰刃",
+      "enName": "Ice Knife",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "跳跃术",
+      "enName": "Jump",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "大步奔行",
+      "enName": "Longstrider",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "法师护甲",
+      "enName": "Mage Armor",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "魔法飞弹",
+      "enName": "Magic Missile",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "致病射线",
+      "enName": "Ray of Sickness",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "护盾术",
+      "enName": "Shield",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "无声幻影",
+      "enName": "Silent Image",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "睡眠术",
+      "enName": "Sleep",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "塔莎狂笑术",
+      "enName": "Tasha's Hideous Laughter",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "谭森浮碟术",
+      "enName": "Tenser's Floating Disk",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "雷鸣波",
+      "enName": "Thunderwave",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "隐形仆役",
+      "enName": "Unseen Servant",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "巫术箭",
+      "enName": "Witch Bolt",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "变身术",
+      "enName": "Alter Self",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "秘法锁",
+      "enName": "Arcane Lock",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 2,
+      "name": "复苏秘法",
+      "enName": "Arcane Vigor",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "朦胧术",
+      "enName": "Blur",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "匕首之云",
+      "enName": "Cloud of Daggers",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "不灭明焰",
+      "enName": "Continuous Flame",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 2,
+      "name": "疯狂冠冕",
+      "enName": "Crown of Madness",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "黑暗术",
+      "enName": "Darkness",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "黑暗视觉",
+      "enName": "Darkvision",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "侦测思想",
+      "enName": "Detect Thoughts",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "龙息术",
+      "enName": "Dragon's Breath",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "强化属性",
+      "enName": "Enhance Ability",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "炽焰法球",
+      "enName": "Flaming Sphere",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "造风术",
+      "enName": "Gust of Wind",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "定身类人",
+      "enName": "Hold Person",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "隐形术",
+      "enName": "Invisibility",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "敲击术",
+      "enName": "Knock",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "浮空术",
+      "enName": "Levitate",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "物件定位术",
+      "enName": "Locate Object",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "魔化武器",
+      "enName": "Magic Weapon",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "马友夫强酸箭",
+      "enName": "Melf's Acid Arrow",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "心灵尖刺",
+      "enName": "Mind Spike",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "镜影术",
+      "enName": "Mirror Image",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "迷踪步",
+      "enName": "Misty Step",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "涅斯图魔法灵光",
+      "enName": "Nystul's Magic Aura",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "魅影之力",
+      "enName": "Phantasmal Force",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "衰弱射线",
+      "enName": "Ray of Enfeeblement",
+      "school": "死灵",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "魔绳术",
+      "enName": "Rope Trick",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "灼热射线",
+      "enName": "Scorching Ray",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "识破隐形",
+      "enName": "See Invisibility",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "粉碎音波",
+      "enName": "Shatter",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "蛛行术",
+      "enName": "Spider Climb",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "暗示术",
+      "enName": "Suggestion",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "蛛网术",
+      "enName": "Web",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "活化死尸",
+      "enName": "Animate Dead",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "降咒",
+      "enName": "Bestow Curse",
+      "school": "死灵",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "闪现术",
+      "enName": "Blink",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "法术反制",
+      "enName": "Counterspell",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "解除魔法",
+      "enName": "Dispel Magic",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "恐惧术",
+      "enName": "Fear",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "假死术",
+      "enName": "Feign Death",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "火球术",
+      "enName": "Fireball",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "飞行术",
+      "enName": "Fly",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "气化形体",
+      "enName": "Gaseous Form",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "守卫刻纹",
+      "enName": "Glyph of Warding",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 3,
+      "name": "加速术",
+      "enName": "Haste",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "催眠图纹",
+      "enName": "Hypnotic Pattern",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "李欧蒙小屋",
+      "enName": "Leomund's Tiny Hut",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "闪电束",
+      "enName": "Lightning Bolt",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "防护法阵",
+      "enName": "Magic Circle",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 3,
+      "name": "高级幻影",
+      "enName": "Major Image",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "回避侦测",
+      "enName": "Nondetection",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 3,
+      "name": "魅影驹",
+      "enName": "Phantom Steed",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "防护能量",
+      "enName": "Protection from Energy",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "移除诅咒",
+      "enName": "Remove Curse",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "短讯术",
+      "enName": "Sending",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "雪雨暴",
+      "enName": "Sleet Storm",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "缓慢术",
+      "enName": "Slow",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "死者交谈",
+      "enName": "Speak with Dead",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "臭云术",
+      "enName": "Stinking Cloud",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "巧言术",
+      "enName": "Tongues",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "汲血之触",
+      "enName": "Vampiric Touch",
+      "school": "死灵",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "水中呼吸",
+      "enName": "Water Breathing",
+      "school": "变化",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "秘法眼",
+      "enName": "Arcane Eye",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "放逐术",
+      "enName": "Banishment",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "枯萎术",
+      "enName": "Blight",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "魅惑怪物",
+      "enName": "Charm Monster",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "困惑术",
+      "enName": "Confusion",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "咒唤微元素群",
+      "enName": "Conjure Minor Elementals",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "操纵水体",
+      "enName": "Control Water",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "任意门",
+      "enName": "Dimension Door",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "艾伐黑触手",
+      "enName": "Evard's Black Tentacles",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "鬼斧神工",
+      "enName": "Fabricate",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "火焰护盾",
+      "enName": "Fire Shield",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "高等隐形术",
+      "enName": "Greater Invisibility",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "幻景",
+      "enName": "Hallucinatory Terrain",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "冰风暴",
+      "enName": "Ice Storm",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "李欧蒙秘藏箱",
+      "enName": "Leomund's Secret Chest",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 4,
+      "name": "生物定位术",
+      "enName": "Locate Creature",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "魔邓肯忠犬",
+      "enName": "Mordenkainen's Faithful Hound",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "魔邓肯私人密室",
+      "enName": "Mordenkainen's Private Sanctum",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "欧提路克弹力法球",
+      "enName": "Otilluke's Resilient Sphere",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "魅影杀手",
+      "enName": "Phantasmal Killer",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "变形术",
+      "enName": "Polymorph",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "塑石术",
+      "enName": "Stone Shape",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "浓酸球",
+      "enName": "Vitriolic Sphere",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "火墙术",
+      "enName": "Wall of Fire",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "活化物件",
+      "enName": "Animate Objects",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "毕格比之手",
+      "enName": "Bigby's Hand",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "原力法阵",
+      "enName": "Circle of Power",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "死云术",
+      "enName": "Cloudkill",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "寒冰锥",
+      "enName": "Cone of Cold",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "咒唤元素",
+      "enName": "Conjure Elemental",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "异界探知",
+      "enName": "Contact Other Plane",
+      "school": "预言",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "造物术",
+      "enName": "Creation",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "支配类人",
+      "enName": "Dominate Person",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "托梦术",
+      "enName": "Dream",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "指使术",
+      "enName": "Geas",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "定身怪物",
+      "enName": "Hold Monster",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "通晓传奇",
+      "enName": "Legend Lore",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 5,
+      "name": "假象术",
+      "enName": "Mislead",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "篡改记忆",
+      "enName": "Modify Memory",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "穿墙术",
+      "enName": "Passwall",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "异界誓缚",
+      "enName": "Planar Binding",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 5,
+      "name": "拉瑞心灵连接",
+      "enName": "Rary's Telepathic Bond",
+      "school": "预言",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "伪装术",
+      "enName": "Seeming",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "钢风斩",
+      "enName": "Steel Wind Strike",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 5,
+      "name": "突触静止",
+      "enName": "Synaptic Static",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "心灵遥控",
+      "enName": "Telekinesis",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "传送法阵",
+      "enName": "Teleportation Circle",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 5,
+      "name": "力场墙",
+      "enName": "Wall of Force",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "石墙术",
+      "enName": "Wall of Stone",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "悠兰德王者威仪",
+      "enName": "Yolande's Regal Presence",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "秘法门",
+      "enName": "Arcane Gate",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "连锁闪电",
+      "enName": "Chain Lightning",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "死亡法阵",
+      "enName": "Circle of Death",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "触发术",
+      "enName": "Contingency",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "唤起亡灵",
+      "enName": "Create Undead",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "解离术",
+      "enName": "Disintegrate",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "摄心目光",
+      "enName": "Eyebite",
+      "school": "死灵",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "石化术",
+      "enName": "Flesh to Stone",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "法术无效结界",
+      "enName": "Globe of Invulnerability",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "铜墙铁壁",
+      "enName": "Guards and Wards",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "魔魂壶",
+      "enName": "Magic Jar",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "群体暗示术",
+      "enName": "Mass Suggestion",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "地动术",
+      "enName": "Move Earth",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "欧提路克冰封法球",
+      "enName": "Otilluke's Freezing Sphere",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "奥图迷舞",
+      "enName": "Otto's Irresistible Dance",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "预置幻影",
+      "enName": "Programmed Illusion",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "阳炎射线",
+      "enName": "Sunbeam",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "塔莎泡泡坩埚",
+      "enName": "Tasha's Bubbling Cauldron",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "真知术",
+      "enName": "True Seeing",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "冰墙术",
+      "enName": "Wall of Ice",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "延迟爆裂火球",
+      "enName": "Delayed Blast Fireball",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "以太化",
+      "enName": "Etherealness",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "死亡一指",
+      "enName": "Finger of Death",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "海市蜃楼",
+      "enName": "Mirage Arcane",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "魔邓肯豪宅",
+      "enName": "Mordenkainen's Magnificent Mansion",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 7,
+      "name": "位面转移",
+      "enName": "Plane Shift",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 7,
+      "name": "虹光喷射",
+      "enName": "Prismatic Spray",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "反转重力",
+      "enName": "Reverse Gravity",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "隔离术",
+      "enName": "Sequester",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 7,
+      "name": "拟像术",
+      "enName": "Simulacrum",
+      "school": "幻术",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 7,
+      "name": "徽记术",
+      "enName": "Symbol",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 7,
+      "name": "传送术",
+      "enName": "Teleport",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "反魔法场",
+      "enName": "Antimagic Field",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "摧心术",
+      "enName": "Befuddlement",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "克隆术",
+      "enName": "Clone",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 8,
+      "name": "操控天气",
+      "enName": "Control Weather",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "半位面",
+      "enName": "Demiplane",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "支配怪物",
+      "enName": "Dominate Monster",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "焚云术",
+      "enName": "Incendiary Cloud",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "迷宫术",
+      "enName": "Maze",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "心灵屏障",
+      "enName": "Mind Blank",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "律令震慑",
+      "enName": "Power Word Stun",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "阳炎爆",
+      "enName": "Sunburst",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "心灵感应",
+      "enName": "Telepathy",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "星界投影",
+      "enName": "Astral Projection",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 9,
+      "name": "预见术",
+      "enName": "Foresight",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "禁锢术",
+      "enName": "Imprisonment",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 9,
+      "name": "流星爆",
+      "enName": "Meteor Swarm",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "律令死亡",
+      "enName": "Power Word Kill",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "虹光法墙",
+      "enName": "Prismatic Wall",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "时间停止",
+      "enName": "Time Stop",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "完全变形术",
+      "enName": "True Polymorph",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "怪影杀手",
+      "enName": "Weird",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "祈愿术",
+      "enName": "Wish",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    }
+  ]
+}
