@@ -9,6 +9,12 @@ import {
   StateBoardSchema,
 } from './domain.js';
 import { MonstersSchema } from './monster.js';
+import {
+  BattleMapStateSchema,
+  MapHazardSchema,
+  MapPoiSchema,
+  MoveTokenSchema,
+} from './battlemap.js';
 
 /**
  * Socket.IO 事件契约（T-M1-04，TDD §4.1/§4.2 + docs/socketio-asyncapi.yaml）。
@@ -84,6 +90,8 @@ export const StatePatchSchema = z.object({
    * 与 pcs 的按键合并不同，怪物数量少且常一次性换场，整表更好理解。
    */
   monsters: MonstersSchema.optional(),
+  /** 战术地图（M17）：整表替换（建图/移动/揭示都走这里） */
+  map: BattleMapStateSchema.optional(),
 });
 export type StatePatch = z.infer<typeof StatePatchSchema>;
 
@@ -106,6 +114,43 @@ export type StateSnapshotPayload = z.infer<typeof StateSnapshotSchema>;
  */
 export const NarrativeRevertSchema = z.object({});
 export type NarrativeRevertPayload = z.infer<typeof NarrativeRevertSchema>;
+
+/**
+ * 创建/替换战术地图（M17）。Host only。
+ *
+ * 令牌不在这里传：服务端按当前状态板自动摆位（PC 左侧、怪物右侧），
+ * 客户端只决定底图与格数——避免「前端自己算位置」的两份真相。
+ */
+export const MapCreateSchema = z.object({
+  name: z.string().min(1).max(80),
+  /** 模组内资源路径（经 GET /modules/:id/assets/* 取图） */
+  asset: z.string().min(1).max(200),
+  cols: z.number().int().min(4).max(80),
+  rows: z.number().int().min(4).max(60),
+  /** 一格多少尺，缺省 5 */
+  ftPerCell: z.number().int().min(1).max(20).optional(),
+  hazards: z.array(MapHazardSchema).max(60).optional(),
+  pois: z.array(MapPoiSchema).max(40).optional(),
+});
+export type MapCreatePayload = z.infer<typeof MapCreateSchema>;
+
+/** 揭示/隐藏危险物（Host only） */
+export const MapRevealSchema = z.object({
+  hazardId: z.string().min(1).max(40),
+  revealed: z.boolean().default(true),
+});
+export type MapRevealPayload = z.infer<typeof MapRevealSchema>;
+
+/**
+ * 前往地图上的兴趣点（M17 城镇交互）。
+ *
+ * Host only：城镇/地点切换会改场景（会影响所有人看到的当前场景与 KP 上下文），
+ * 属于主持职责。玩家想过去就用棋子移动，到了之后由 Host 点「前往」切场景。
+ */
+export const MapTravelSchema = z.object({
+  poiId: z.string().min(1).max(40),
+});
+export type MapTravelPayload = z.infer<typeof MapTravelSchema>;
 
 export const KpPreviewPromptSchema = z.object({
   /** 指定历史 seq 的预览（TC-FR-13-002）；缺省取当前状态 */
@@ -262,6 +307,10 @@ export const CLIENT_EVENTS = [
   'state:update',
   'state:snapshot',
   'narrative:revert',
+  'map:create',
+  'map:move',
+  'map:reveal',
+  'map:travel',
   'kp:previewPrompt',
   'kp:metrics',
   'synopsis:confirm',
@@ -292,6 +341,10 @@ export const CLIENT_EVENT_SCHEMAS = {
   'state:update': StateUpdateSchema,
   'state:snapshot': StateSnapshotSchema,
   'narrative:revert': NarrativeRevertSchema,
+  'map:create': MapCreateSchema,
+  'map:move': MoveTokenSchema,
+  'map:reveal': MapRevealSchema,
+  'map:travel': MapTravelSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,
   'synopsis:confirm': SynopsisConfirmSchema,

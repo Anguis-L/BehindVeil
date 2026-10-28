@@ -38,6 +38,22 @@ import { DirectiveSuccessTracker } from '../domain/ai-directive/degrade.js';
 import type { DirectiveScanEvent } from '../domain/ai-directive/scan.js';
 import { runAiTurn, type NarrativeEffectOutcome } from '../domain/ai-directive/loop.js';
 import { narrativeGuidanceOf } from '../domain/narrative/input.js';
+import type {
+  MapCreatePayload,
+  MapRevealPayload,
+  MapTravelPayload,
+  MoveTokenPayload,
+} from '@behindveil/shared';
+import {
+  hazardAt,
+  initMap,
+  moveToken,
+  revealHazard,
+  spendHazard,
+  syncTokens,
+  tokenIdOfPc,
+} from '../domain/battlemap/map.js';
+import { abilityModifier } from '../domain/dnd2024/progression.js';
 import type { LlmAdapter } from '../domain/llm.js';
 import { applyStatePatch, readStateBoard, saveStateBoard } from '../domain/stateboard/board.js';
 import {
@@ -341,6 +357,18 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'narrative:revert':
         await handleNarrativeRevert(socket);
+        return;
+      case 'map:create':
+        await handleMapCreate(socket, payload as MapCreatePayload, ack);
+        return;
+      case 'map:move':
+        await handleMapMove(socket, payload as MoveTokenPayload, ack);
+        return;
+      case 'map:reveal':
+        await handleMapReveal(socket, payload as MapRevealPayload, ack);
+        return;
+      case 'map:travel':
+        await handleMapTravel(socket, payload as MapTravelPayload, ack);
         return;
       case 'synopsis:confirm':
         await handleSynopsisConfirm(socket, payload as SynopsisConfirmPayload, ack);
@@ -958,6 +986,304 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
    * 只回滚一步（操作级撤销，非存档版本历史）；Host/副 Host 可用，回滚后
    * 广播 state:broadcast 并落一条 system 提示，玩家能看到「Host 撤销了一次推进」。
    */
+  /**
+   * 建图（M17）：Host only。
+   *
+   * 令牌不由客户端传——服务端按当前状态板自动摆位（PC 左、怪物右），
+   * 免得「前端算一套位置、服务端算一套」。
+   */
+  async function handleMapCreate(socket: Socket, data: MapCreatePayload, ack: Ack): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      emitError(socket, 'E-ROOM-01', '尚未加入房间');
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      emitError(socket, 'E-ROOM-01', '仅 Host/副 Host 可建图');
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '仅 Host/副 Host 可建图' });
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      emitError(socket, 'E-ROOM-01', '尚未开团，无法建图');
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团，无法建图' });
+      return;
+    }
+
+    const mapSession = await readSession(layout, me.roomId, sessionId);
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      const map = initMap({
+        name: data.name,
+        asset: data.asset,
+        grid: {
+          cols: data.cols,
+          rows: data.rows,
+          ftPerCell: data.ftPerCell ?? 5,
+        },
+        pcs: Object.keys(board.pcs).map((id) => ({ id })),
+        monsters: Object.values(board.monsters ?? {}).map((m) => ({
+          id: m.id,
+          ...(m.speedFt !== undefined ? { speedFt: m.speedFt } : {}),
+        })),
+        hazards: data.hazards ?? [],
+        pois: data.pois ?? [],
+      });
+      // 记住所属模组：前端要用它拼资源地址
+      const mapWithModule = {
+        ...map,
+        ...(mapSession ? { moduleId: mapSession.moduleRef } : {}),
+      };
+      const lock = applyStatePatch(board, { map: mapWithModule }, board.version);
+      if (!lock.ok) {
+        emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.current });
+        return;
+      }
+      stateBoards.set(sessionId, lock.next);
+      await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+      emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.next });
+    });
+    ack?.({ ok: true });
+  }
+
+  /**
+   * 移动令牌（M17）。
+   *
+   * 权限：玩家只能挪自己的棋子（pc:<自己的 memberId>），Host/副 Host 可挪任意。
+   * 校验（出界/占位/预算）在域层做，这里只负责权限与落盘广播。
+   *
+   * 陷阱：落到危险格时服务端**自己掷豁免**并结算伤害——不走 LLM。
+   */
+  async function handleMapMove(socket: Socket, data: MoveTokenPayload, ack: Ack): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      emitError(socket, 'E-ROOM-01', '尚未加入房间');
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      emitError(socket, 'E-ROOM-01', '尚未开团');
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    const isHost = me.role === 'host' || me.memberId === room.coHostMemberId;
+    if (!isHost && data.tokenId !== tokenIdOfPc(me.memberId)) {
+      emitError(socket, 'E-ROOM-01', '只能移动自己的棋子');
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '只能移动自己的棋子' });
+      return;
+    }
+
+    const trapSession = await readSession(layout, me.roomId, sessionId);
+    const trapRulebook = sessionRuleBook(trapSession);
+    let failure: { message: string } | null = null;
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      if (!board.map) {
+        failure = { message: '当前没有地图' };
+        return;
+      }
+      // 先把状态板的 PC/怪物与地图令牌对齐（新加入的玩家要有棋子）
+      const synced = syncTokens(
+        board.map,
+        Object.keys(board.pcs).map((id) => ({ id })),
+        Object.values(board.monsters ?? {}).map((m) => ({
+          id: m.id,
+          ...(m.speedFt !== undefined ? { speedFt: m.speedFt } : {}),
+        })),
+      );
+      const moved = moveToken(synced, data.tokenId, data.to, {
+        ...(isHost && data.force === true ? { force: true } : {}),
+      });
+      if (!moved.ok) {
+        failure = { message: moved.message };
+        return;
+      }
+
+      // 陷阱：落到危险格 → 揭示 + 消耗。
+      // **顺序很重要**：先落盘地图（位置与陷阱状态），再结算豁免与伤害——
+      // 否则「豁免成功（无伤害）」时棋子位置不会保存（实测踩过）。
+      let next = moved.map;
+      const trap = hazardAt(next, data.to);
+      const noticeParts: string[] = [];
+      if (trap) {
+        next = revealHazard(next, trap.id, true);
+        next = spendHazard(next, trap.id);
+        noticeParts.push(`触发「${trap.name}」`);
+      }
+
+      const mapLock = applyStatePatch(board, { map: next }, board.version);
+      if (!mapLock.ok) {
+        emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
+          stateBoard: mapLock.current,
+        });
+        return;
+      }
+      stateBoards.set(sessionId, mapLock.next);
+      await saveStateBoard(layout, me.roomId, sessionId, mapLock.next);
+      emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: mapLock.next });
+
+      // 陷阱结算：豁免由服务端掷（与玩家掷骰同一条审计通道），伤害同理
+      if (trap && trap.dc !== undefined && trap.saveAbility !== undefined) {
+        const key = data.tokenId.startsWith('pc:') ? data.tokenId.slice('pc:'.length) : '';
+        const sheet = key !== '' ? mapLock.next.pcs[key]?.sheet : undefined;
+        const mod =
+          sheet !== undefined && sheet.rulebook === 'dnd5e'
+            ? abilityModifier(sheet.abilities[trap.saveAbility]) +
+              (sheet.proficientSaves.includes(trap.saveAbility) ? sheet.proficiencyBonus : 0)
+            : 0;
+        const savedRoll = rollDice(`1d20${mod >= 0 ? `+${mod}` : mod}>=${trap.dc}`, {
+          random,
+          rulebook: trapRulebook,
+          kind: 'save',
+        });
+        const savedDice = await recordDice(me.roomId, sessionId, savedRoll, { hidden: false });
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'dice',
+          roll: savedDice,
+          hidden: false,
+        });
+        const passed = savedRoll.check?.outcome === 'success';
+        noticeParts.push(
+          passed
+            ? `豁免成功 ${savedRoll.total}≥${trap.dc}`
+            : `豁免失败 ${savedRoll.total}<${trap.dc}`,
+        );
+        if (!passed && trap.damageExpr !== undefined && key !== '') {
+          const dmg = rollDice(trap.damageExpr, { random, rulebook: trapRulebook });
+          const dmgDice = await recordDice(me.roomId, sessionId, dmg, { hidden: false });
+          await persistAndDeliver(me.roomId, sessionId, {
+            type: 'dice',
+            roll: dmgDice,
+            hidden: false,
+          });
+          const pc = mapLock.next.pcs[key];
+          if (pc !== undefined && pc.sheet.rulebook === 'dnd5e') {
+            const patched = hpPatch(mapLock.next, key, 'damage', dmg);
+            if (patched.ok) {
+              const damageLock = applyStatePatch(mapLock.next, patched.patch, mapLock.next.version);
+              if (damageLock.ok) {
+                stateBoards.set(sessionId, damageLock.next);
+                await saveStateBoard(layout, me.roomId, sessionId, damageLock.next);
+                emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
+                  stateBoard: damageLock.next,
+                });
+                noticeParts.push(`受到 ${dmg.total} 点伤害`);
+              }
+            }
+          }
+        }
+      }
+
+      if (noticeParts.length > 0) {
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'system',
+          subtype: 'notice',
+          content: `地图：${noticeParts.join('，')}`,
+        });
+      }
+    });
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true });
+  }
+
+  /** 揭示/隐藏危险物（M17）：Host only */
+  /**
+   * 前往兴趣点（M17 城镇交互）：Host only。
+   *
+   * 切场景 + 记一条事实（去重）。城镇里的「逛街/打听消息」仍走正常对话与检定，
+   * 这里只负责「到了哪」——避免把地点交互变成一堆点击式 UI。
+   */
+  async function handleMapTravel(socket: Socket, data: MapTravelPayload, ack: Ack): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '仅 Host/副 Host 可切换地点' });
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    let failure: { message: string } | null = null;
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      const poi = board.map?.pois.find((p) => p.id === data.poiId);
+      if (!poi) {
+        failure = { message: '地图上没有这个地点' };
+        return;
+      }
+      const sceneName = poi.sceneName ?? poi.name;
+      const fact = `队伍前往${poi.name}`;
+      const facts = board.facts.includes(fact) ? board.facts : [...board.facts, fact];
+      const lock = applyStatePatch(
+        board,
+        { scene: { ...board.scene, name: sceneName }, facts },
+        board.version,
+      );
+      if (!lock.ok) {
+        emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.current });
+        return;
+      }
+      stateBoards.set(sessionId, lock.next);
+      await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+      emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.next });
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: `队伍前往「${poi.name}」${poi.hint !== undefined ? `——${poi.hint}` : ''}`,
+      });
+    });
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      return;
+    }
+    ack?.({ ok: true });
+  }
+
+  async function handleMapReveal(socket: Socket, data: MapRevealPayload, ack: Ack): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '仅 Host/副 Host 可揭示陷阱' });
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      if (!board.map) return;
+      const next = revealHazard(board.map, data.hazardId, data.revealed);
+      const lock = applyStatePatch(board, { map: next }, board.version);
+      if (!lock.ok) return;
+      stateBoards.set(sessionId, lock.next);
+      await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+      emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.next });
+    });
+    ack?.({ ok: true });
+  }
+
   async function handleNarrativeRevert(socket: Socket): Promise<void> {
     const me = presence.get(socket.id);
     if (!me) {

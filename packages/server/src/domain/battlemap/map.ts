@@ -1,0 +1,288 @@
+import {
+  cellInBounds,
+  cellsOverlap,
+  distanceFt,
+  type BattleMapState,
+  type Cell,
+  type Grid,
+  type MapHazard,
+  type MapPoi,
+  type Monster,
+  type TokenState,
+} from '@behindveil/shared';
+
+/**
+ * 战术地图域逻辑（M17）。
+ *
+ * 全部是**纯函数**：输入当前地图状态，输出新的地图状态或拒绝理由。
+ * 路由/网关负责读写状态板与广播，这里不做 IO、不掷骰——掷骰由调用方
+ * 用既有 CSPRNG 通道做（陷阱判定走 check 链路）。
+ *
+ * 边界（ADR-2026-10-28）：只到「格」这一级，不做格内偏移、不做寻路、
+ * 不做视线遮挡。移动只校验三件事：出界、占位、移动预算。
+ */
+
+export const DEFAULT_SPEED_FT = 30;
+
+/** 令牌 id 规范化：pc:<memberId> / mon:<monsterId> */
+export function tokenIdOfPc(memberId: string): string {
+  return `pc:${memberId}`;
+}
+export function tokenIdOfMonster(monsterId: string): string {
+  return `mon:${monsterId}`;
+}
+
+export type MapMoveResult =
+  | { ok: true; map: BattleMapState; token: TokenState; movedFt: number }
+  | {
+      ok: false;
+      reason: 'token-not-found' | 'out-of-bounds' | 'occupied' | 'over-budget' | 'no-map';
+      message: string;
+    };
+
+/** 在地图里找令牌 */
+export function tokenOf(map: BattleMapState, tokenId: string): TokenState | undefined {
+  return map.tokens.find((t) => t.id === tokenId);
+}
+
+/**
+ * 初始化地图：把 PC 与怪物摆到默认阵位。
+ *
+ * 默认阵位刻意可预测：PC 从左边缘竖排，怪物从右边缘竖排，双方相距一格以上——
+ * 开局就有「两军对峙」的空间关系，Host/KP 不必手动摆一遍。
+ */
+export function initMap(input: {
+  name: string;
+  asset: string;
+  grid: Grid;
+  pcs: Array<{ id: string; speedFt?: number }>;
+  monsters: Array<{ id: string; speedFt?: number }>;
+  hazards?: MapHazard[];
+  pois?: MapPoi[];
+  playerVisible?: boolean;
+}): BattleMapState {
+  const { grid } = input;
+  const tokens: TokenState[] = [];
+  const pcCol = Math.min(1, grid.cols - 1);
+  const monCol = Math.max(0, grid.cols - 2);
+  const used = new Set<string>();
+
+  const place = (id: string, startCol: number, speedFt: number | undefined): void => {
+    for (let row = 0; row < grid.rows; row += 1) {
+      const key = `${startCol},${row}`;
+      if (used.has(key)) continue;
+      used.add(key);
+      tokens.push({
+        id,
+        cell: { col: startCol, row },
+        size: 1,
+        speedFt: speedFt ?? DEFAULT_SPEED_FT,
+        movedFt: 0,
+      });
+      return;
+    }
+  };
+
+  for (const pc of input.pcs) place(tokenIdOfPc(pc.id), pcCol, pc.speedFt);
+  for (const mon of input.monsters) place(tokenIdOfMonster(mon.id), monCol, mon.speedFt);
+
+  return {
+    name: input.name,
+    asset: input.asset,
+    grid,
+    tokens,
+    hazards: input.hazards ?? [],
+    pois: input.pois ?? [],
+    playerVisible: input.playerVisible ?? true,
+  };
+}
+
+/**
+ * 移动令牌。
+ *
+ * 校验顺序刻意固定：先「有没有」再「能不能站」最后「够不够走」——
+ * 这样错误信息对玩家最有用（先告诉他这只棋子不存在，而不是先报移动力不足）。
+ *
+ * `force` 只用于 Host 临场裁决（抬开规则），仍会校验出界与占位——
+ * 让棋子叠在一起或飘到图外没有任何正当理由。
+ */
+export function moveToken(
+  map: BattleMapState,
+  tokenId: string,
+  to: Cell,
+  opts: { force?: boolean } = {},
+): MapMoveResult {
+  const token = tokenOf(map, tokenId);
+  if (!token) {
+    return { ok: false, reason: 'token-not-found', message: `地图上没有这个棋子：${tokenId}` };
+  }
+  if (!cellInBounds(to, map.grid, token.size)) {
+    return { ok: false, reason: 'out-of-bounds', message: '目标格超出地图范围' };
+  }
+  const blocked = map.tokens.some(
+    (t) => t.id !== tokenId && cellsOverlap({ cell: to, size: token.size }, t),
+  );
+  if (blocked) {
+    return { ok: false, reason: 'occupied', message: '目标格已被其他棋子占据' };
+  }
+
+  const ft = distanceFt(token.cell, to, map.grid.ftPerCell);
+  const remaining = Math.max(0, token.speedFt - token.movedFt);
+  if (!opts.force && ft > remaining) {
+    return {
+      ok: false,
+      reason: 'over-budget',
+      message: `移动超预算：这一步 ${ft} 尺，本回合只剩 ${remaining} 尺`,
+    };
+  }
+
+  const moved: TokenState = {
+    ...token,
+    cell: to,
+    movedFt: token.movedFt + ft,
+  };
+  return {
+    ok: true,
+    map: { ...map, tokens: map.tokens.map((t) => (t.id === tokenId ? moved : t)) },
+    token: moved,
+    movedFt: ft,
+  };
+}
+
+/** 放置/覆盖令牌位置（Host 摆位；不校验预算，仍校验范围与占位） */
+export function placeToken(
+  map: BattleMapState,
+  tokenId: string,
+  cell: Cell,
+  opts: { size?: number; speedFt?: number } = {},
+): MapMoveResult {
+  const size = opts.size ?? tokenOf(map, tokenId)?.size ?? 1;
+  if (!cellInBounds(cell, map.grid, size)) {
+    return { ok: false, reason: 'out-of-bounds', message: '目标格超出地图范围' };
+  }
+  const blocked = map.tokens.some((t) => t.id !== tokenId && cellsOverlap({ cell, size }, t));
+  if (blocked) {
+    return { ok: false, reason: 'occupied', message: '目标格已被其他棋子占据' };
+  }
+  const existing = tokenOf(map, tokenId);
+  const token: TokenState = {
+    id: tokenId,
+    cell,
+    size,
+    speedFt: opts.speedFt ?? existing?.speedFt ?? DEFAULT_SPEED_FT,
+    movedFt: 0,
+  };
+  const tokens = existing
+    ? map.tokens.map((t) => (t.id === tokenId ? token : t))
+    : [...map.tokens, token];
+  return { ok: true, map: { ...map, tokens }, token, movedFt: 0 };
+}
+
+/** 从状态板同步令牌：新增角色补位、删除已离场的 */
+export function syncTokens(
+  map: BattleMapState,
+  pcs: Array<{ id: string }>,
+  monsters: Array<{ id: string; speedFt?: number }>,
+): BattleMapState {
+  const want = new Set<string>([
+    ...pcs.map((p) => tokenIdOfPc(p.id)),
+    ...monsters.map((m) => tokenIdOfMonster(m.id)),
+  ]);
+  let next: BattleMapState = { ...map, tokens: map.tokens.filter((t) => want.has(t.id)) };
+  const present = new Set(next.tokens.map((t) => t.id));
+  for (const pc of pcs) {
+    const id = tokenIdOfPc(pc.id);
+    if (present.has(id)) continue;
+    const placed = placeToken(next, id, firstFreeCell(next));
+    if (placed.ok) next = placed.map;
+  }
+  for (const mon of monsters) {
+    const id = tokenIdOfMonster(mon.id);
+    if (present.has(id)) continue;
+    const placed = placeToken(next, id, firstFreeCell(next, 'right'), {
+      ...(mon.speedFt !== undefined ? { speedFt: mon.speedFt } : {}),
+    });
+    if (placed.ok) next = placed.map;
+  }
+  return next;
+}
+
+/** 找第一个空格（默认从左上，`right` 时从右上） */
+export function firstFreeCell(map: BattleMapState, from: 'left' | 'right' = 'left'): Cell {
+  const cols = [...Array(map.grid.cols).keys()];
+  const order = from === 'left' ? cols : cols.reverse();
+  for (const col of order) {
+    for (let row = 0; row < map.grid.rows; row += 1) {
+      const cell = { col, row };
+      if (!map.tokens.some((t) => cellsOverlap({ cell, size: 1 }, t))) return cell;
+    }
+  }
+  return { col: 0, row: 0 };
+}
+
+/** 该格上的（未失效）危险物 */
+export function hazardAt(map: BattleMapState, cell: Cell): MapHazard | undefined {
+  return map.hazards.find((h) => !h.spent && h.cell.col === cell.col && h.cell.row === cell.row);
+}
+
+/** 标记陷阱已触发（一次性） */
+export function spendHazard(map: BattleMapState, hazardId: string): BattleMapState {
+  return {
+    ...map,
+    hazards: map.hazards.map((h) => (h.id === hazardId ? { ...h, spent: true } : h)),
+  };
+}
+
+/** 揭示/隐藏危险（Host 控制玩家可见性） */
+export function revealHazard(
+  map: BattleMapState,
+  hazardId: string,
+  revealed = true,
+): BattleMapState {
+  return {
+    ...map,
+    hazards: map.hazards.map((h) => (h.id === hazardId ? { ...h, revealed } : h)),
+  };
+}
+
+/** 新回合：清空所有令牌的已移动量 */
+export function resetMovement(map: BattleMapState): BattleMapState {
+  return { ...map, tokens: map.tokens.map((t) => ({ ...t, movedFt: 0 })) };
+}
+
+export interface DistanceInfo {
+  tokenId: string;
+  name: string;
+  ft: number;
+  band: string;
+}
+
+/**
+ * 计算某令牌到其它所有令牌的距离（界面「距离读数」用）。
+ *
+ * 只给**活着的怪物与 PC** 的 id，名字由调用方补——本函数保持纯粹。
+ */
+export function distancesFrom(
+  map: BattleMapState,
+  tokenId: string,
+): Array<{ tokenId: string; ft: number; squares: number }> {
+  const from = tokenOf(map, tokenId);
+  if (!from) return [];
+  return map.tokens
+    .filter((t) => t.id !== tokenId)
+    .map((t) => {
+      const ft = distanceFt(from.cell, t.cell, map.grid.ftPerCell);
+      return { tokenId: t.id, ft, squares: ft / map.grid.ftPerCell };
+    })
+    .sort((a, b) => a.ft - b.ft);
+}
+
+/** 玩家可见的危险物（未揭示的藏起来——但不能藏已触发的，否则「炸了却看不见」） */
+export function visibleHazards(map: BattleMapState): MapHazard[] {
+  return map.hazards.filter((h) => h.revealed || h.spent);
+}
+
+/** 把怪物卡的速度带进地图（缺省 30） */
+export function monsterSpeed(monster: Monster): number {
+  return monster.speedFt ?? DEFAULT_SPEED_FT;
+}

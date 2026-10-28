@@ -71,6 +71,8 @@ export function applyStatePatch(
     facts: patch.facts ?? board.facts,
     // 怪物集合（M15）：整表替换语义（Host 增删改都走这里）
     monsters: patch.monsters ?? board.monsters,
+    // 战术地图（M17）：整表替换（建图/移动/揭示都走这里）
+    map: patch.map ?? board.map,
     updatedAt: new Date().toISOString(),
   });
   return { ok: true, next };

@@ -171,6 +171,60 @@ export const s2State: Stage = (ctx) => {
     }
   }
 
+  // 战术地图（M17）：位置 / 剩余移动 / 关键距离 / 陷阱 / 地点。
+  // KP 没有这些就无法回答「我离它多远、冲过去会不会吃借机」。
+  const map = stateBoard.map;
+  if (map !== undefined) {
+    const ft = map.grid.ftPerCell;
+    lines.push(`【战术地图】${map.name}｜${map.grid.cols}×${map.grid.rows} 格（每格 ${ft} 尺）`);
+    const nameOf = (id: string): string => {
+      if (id.startsWith('pc:')) {
+        const key = id.slice('pc:'.length);
+        const sheet = stateBoard.pcs[key]?.sheet;
+        return sheet === undefined ? key : (sheet.playerName ?? key);
+      }
+      const monId = id.slice('mon:'.length);
+      return stateBoard.monsters?.[monId]?.name ?? monId;
+    };
+    for (const token of map.tokens) {
+      const remain = Math.max(0, token.speedFt - token.movedFt);
+      lines.push(
+        `- [${token.id}] ${nameOf(token.id)} 位于 (${token.cell.col},${token.cell.row})｜本回合可再移动 ${remain} 尺`,
+      );
+    }
+    // 关键距离：取最近的一对（PC→怪物），避免把 N×M 条全铺进 prompt
+    const pcs = map.tokens.filter((tk) => tk.id.startsWith('pc:'));
+    const mons = map.tokens.filter((tk) => tk.id.startsWith('mon:'));
+    let closest: { from: string; to: string; ft: number } | null = null;
+    for (const a of pcs) {
+      for (const b of mons) {
+        const dx = Math.abs(a.cell.col - b.cell.col);
+        const dy = Math.abs(a.cell.row - b.cell.row);
+        const d = Math.max(dx, dy) * ft;
+        if (closest === null || d < closest.ft) {
+          closest = { from: nameOf(a.id), to: nameOf(b.id), ft: d };
+        }
+      }
+    }
+    if (closest !== null) {
+      const band = closest.ft <= 5 ? '近身' : closest.ft <= 30 ? '中距' : '远距离';
+      lines.push(`最近的一对：${closest.from} → ${closest.to} ${closest.ft} 尺（${band}）`);
+    }
+    const activeHazards = map.hazards.filter((h) => !h.spent);
+    if (activeHazards.length > 0) {
+      // KP 看得到全部（含未揭示的）：它要据此暗示危险存在，但不能直接说破
+      const names = activeHazards
+        .map((h) => `${h.name}(${h.cell.col},${h.cell.row})${h.revealed ? '' : '未揭示'}`)
+        .join('、');
+      lines.push(`【地图危险】${names}——未揭示的只可暗示，不要直接点名`);
+    }
+    if (map.pois.length > 0) {
+      lines.push(
+        `【可前往地点】${map.pois.map((poi) => `${poi.name}(${poi.cell.col},${poi.cell.row})`).join('、')}`,
+      );
+    }
+  }
+
   if (stateBoard.facts.length > 0) {
     lines.push('【已确立事实】');
     for (const fact of stateBoard.facts) lines.push(`- ${fact}`);

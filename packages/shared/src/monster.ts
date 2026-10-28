@@ -35,6 +35,8 @@ export const MonsterSchema = z.object({
   damageExpr: z.string().max(40).optional(),
   /** 特性/状态备注（注入 prompt，帮助 KP 演得像） */
   notes: z.string().max(300).optional(),
+  /** 移动速度（尺/回合，M17 地图移动预算；缺省 30） */
+  speedFt: z.number().int().min(0).max(200).optional(),
   /** 来源怪物卡 id（从卡库放入桌时带上，便于追溯） */
   cardId: z.string().max(80).optional(),
 });

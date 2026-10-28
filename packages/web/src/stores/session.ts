@@ -101,6 +101,20 @@ interface SessionStartAck {
 interface ClientToServerEvents {
   'room:join': (payload: RoomJoinPayload, ack: (resp: JoinAck) => void) => void;
   'msg:send': (payload: MsgSendPayload) => void;
+  /** 战术地图（M17）：建图（Host）/ 移动棋子 / 揭示陷阱 */
+  'map:create': (
+    payload: { name: string; asset: string; cols: number; rows: number; ftPerCell?: number },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
+  'map:move': (
+    payload: { tokenId: string; to: { col: number; row: number }; force?: boolean },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
+  'map:reveal': (payload: { hazardId: string; revealed: boolean }) => void;
+  'map:travel': (
+    payload: { poiId: string },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
   /** 玩家骰（T-M4-02，FR-06/14）：暗骰结果仅 Host 与自己可见（D-10） */
   'dice:roll': (payload: { expr: string; hidden?: boolean }) => void;
   'session:start': (
@@ -384,6 +398,36 @@ export const useSessionStore = defineStore('session', {
           }
         },
       );
+    },
+
+    /** 建图（M17，Host） */
+    createMap(
+      payload: { name: string; asset: string; cols: number; rows: number; ftPerCell?: number },
+      cb?: (resp: { ok?: boolean; message?: string }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('map:create', payload, cb);
+    },
+
+    /** 移动棋子（M17）：玩家只能挪自己的，服务端裁决 */
+    moveToken(
+      payload: { tokenId: string; to: { col: number; row: number }; force?: boolean },
+      cb?: (resp: { ok?: boolean; message?: string }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('map:move', payload, cb);
+    },
+
+    /** 揭示/隐藏陷阱（M17，Host） */
+    revealHazard(hazardId: string, revealed: boolean): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('map:reveal', { hazardId, revealed });
+    },
+
+    /** 前往地图上的地点（M17，Host）：切场景 + 记一条事实 */
+    travelTo(poiId: string, cb?: (resp: { ok?: boolean; message?: string }) => void): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('map:travel', { poiId }, cb);
     },
 
     requestPreview(): void {

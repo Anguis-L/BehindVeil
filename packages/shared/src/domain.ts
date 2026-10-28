@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { GenericRuleSchema, NAT20_RULES, RULEBOOK_IDS } from './dice.js';
 import { NarrativeGuidanceSchema, NarrativeProgressSchema } from './narrative.js';
 import { MonstersSchema } from './monster.js';
+import { BattleMapStateSchema } from './battlemap.js';
 import { ABILITY_KEYS, DND2024_CLASS_IDS } from './dnd2024.js';
 
 /**
@@ -329,6 +330,11 @@ export const StateBoardSchema = z.object({
    * 消费侧按空集合处理（与 genericRule / resources 同口径，不改写旧存档结构）。
    */
   monsters: MonstersSchema.optional(),
+  /**
+   * 战术地图（M17）：静态底图 + 方格 + 令牌 + 陷阱 + 兴趣点。
+   * 可选——没有地图的会话（纯叙事）照常运行。
+   */
+  map: BattleMapStateSchema.optional(),
   updatedAt: z.string(),
 });
 export type StateBoard = z.infer<typeof StateBoardSchema>;

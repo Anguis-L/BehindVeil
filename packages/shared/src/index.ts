@@ -16,6 +16,7 @@ export * from './dice.js';
 export * from './domain.js';
 export * from './narrative.js';
 export * from './monster.js';
+export * from './battlemap.js';
 export * from './dnd2024.js';
 export * from './character.js';
 export * from './module.js';
