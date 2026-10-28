@@ -255,6 +255,19 @@ describe('子职建议（M16 续作）', () => {
     expect(feat?.title).toContain('额外战斗风格');
   });
 
+  it('给了具体候选后不再重复泛泛的「子职」提示', () => {
+    // 法师 3 级特性名就叫「法师子职」，若不抑制会出现两条几乎一样的建议
+    const advice = recommendLevelUp({
+      cls: makeClass(),
+      table,
+      build: { classId: 'fighter', level: 2, xp: 300, feats: [] },
+      abilities: ABIL,
+      subclasses: SUBS,
+    });
+    const subclassish = advice.suggestions.filter((s) => s.title.includes('子职'));
+    expect(subclassish.length).toBe(1);
+  });
+
   it('没有子职数据时不产生子职建议', () => {
     const advice = recommendLevelUp({
       cls: makeClass(),

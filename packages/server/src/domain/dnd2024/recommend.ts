@@ -211,7 +211,10 @@ export function recommendLevelUp(input: RecommendInput): LevelUpAdvice {
   }
 
   // ---- 职业特性提示 ----
+  // 若本等级已经给了「选子职」的具体候选，就不再重复一条泛泛的「子职」提示
+  const hasSubclassPick = suggestions.some((s) => s.title.includes('选子职'));
   for (const f of plan.features) {
+    if (hasSubclassPick && f.includes('子职')) continue;
     const tip = tipFor(f);
     if (tip !== null) {
       suggestions.push({ kind: 'feature', title: f, reason: tip, priority: 'normal' });
