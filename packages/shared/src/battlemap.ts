@@ -114,6 +114,11 @@ export const MoveTokenSchema = z.object({
   to: CellSchema,
   /** Host 可越过移动预算（临场裁决） */
   force: z.boolean().optional(),
+  /**
+   * 撤离（Disengage，M17）：本次移动不触发借机攻击。
+   * 5e 里这是一个动作；这里不追踪动作经济，由玩家声明、服务端按声明处理。
+   */
+  disengage: z.boolean().optional(),
 });
 export type MoveTokenPayload = z.infer<typeof MoveTokenSchema>;
 

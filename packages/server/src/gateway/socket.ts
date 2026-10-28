@@ -54,6 +54,11 @@ import {
   tokenIdOfPc,
 } from '../domain/battlemap/map.js';
 import { abilityModifier } from '../domain/dnd2024/progression.js';
+import {
+  armorClassOf,
+  opportunityAttackers,
+  type OpportunityAttacker,
+} from '../domain/battlemap/opportunity.js';
 import type { LlmAdapter } from '../domain/llm.js';
 import { applyStatePatch, readStateBoard, saveStateBoard } from '../domain/stateboard/board.js';
 import {
@@ -1102,6 +1107,16 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         failure = { message: moved.message };
         return;
       }
+      // 借机攻击：先按「起点/终点」判定谁会打，落盘之后再结算（顺序不能反，
+      // 否则结算时读到的还是旧位置）
+      const opportunity = opportunityAttackers({
+        map: synced,
+        board,
+        moverId: data.tokenId,
+        from: synced.tokens.find((tk) => tk.id === data.tokenId)!.cell,
+        to: data.to,
+        ...(data.disengage === true ? { disengage: true } : {}),
+      });
 
       // 陷阱：落到危险格 → 揭示 + 消耗。
       // **顺序很重要**：先落盘地图（位置与陷阱状态），再结算豁免与伤害——
@@ -1125,6 +1140,25 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       stateBoards.set(sessionId, mapLock.next);
       await saveStateBoard(layout, me.roomId, sessionId, mapLock.next);
       emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: mapLock.next });
+
+      // 借机攻击结算（掷骰 + 扣血），结果进同一条提示
+      if (opportunity.length > 0) {
+        const oaNotes = await resolveOpportunityAttacks(
+          me.roomId,
+          sessionId,
+          mapLock.next,
+          opportunity,
+          data.tokenId,
+          trapRulebook,
+        );
+        if (oaNotes.length > 0) {
+          await persistAndDeliver(me.roomId, sessionId, {
+            type: 'system',
+            subtype: 'notice',
+            content: `借机攻击：${oaNotes.join('；')}`,
+          });
+        }
+      }
 
       // 陷阱结算：豁免由服务端掷（与玩家掷骰同一条审计通道），伤害同理
       if (trap && trap.dc !== undefined && trap.saveAbility !== undefined) {
@@ -1253,6 +1287,104 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       return;
     }
     ack?.({ ok: true });
+  }
+
+  /**
+   * 结算借机攻击（M17）。
+   *
+   * 攻击与伤害都由服务端掷（与玩家掷骰同一条审计通道）。已倒下的敌人不再出手；
+   * 命中后按目标类型分别走 hpPatch / monsterHpPatch 扣血。
+   */
+  async function resolveOpportunityAttacks(
+    roomId: string,
+    sessionId: string,
+    board: StateBoard,
+    attackers: OpportunityAttacker[],
+    moverId: string,
+    rulebook: ReturnType<typeof sessionRuleBook>,
+  ): Promise<string[]> {
+    const notes: string[] = [];
+    let current = board;
+    const defenderAc = armorClassOf(current, moverId);
+    const defenderDown = ((): boolean => {
+      if (moverId.startsWith('mon:')) {
+        return (current.monsters?.[moverId.slice('mon:'.length)]?.hp.current ?? 1) <= 0;
+      }
+      const sheet = current.pcs[moverId.slice('pc:'.length)]?.sheet;
+      if (sheet === undefined || sheet.rulebook !== 'dnd5e') return false;
+      return sheet.hp.current <= 0;
+    })();
+
+    for (const attacker of attackers) {
+      // 倒下的敌人不再出手
+      if (attacker.tokenId.startsWith('mon:')) {
+        const mon = current.monsters?.[attacker.tokenId.slice('mon:'.length)];
+        if (mon !== undefined && mon.hp.current <= 0) continue;
+      }
+      const attack = rollDice(
+        `1d20${attacker.attackBonus >= 0 ? `+${attacker.attackBonus}` : attacker.attackBonus}>=${defenderAc}`,
+        {
+          random,
+          rulebook,
+          kind: 'attack',
+        },
+      );
+      const attackDice = await recordDice(roomId, sessionId, attack, { hidden: false });
+      await persistAndDeliver(roomId, sessionId, {
+        type: 'dice',
+        roll: attackDice,
+        hidden: false,
+      });
+      const hit = attack.check?.outcome === 'success' || attack.check?.outcome === 'critical';
+      const verb = attack.check?.outcome === 'critical' ? '重击命中' : hit ? '命中' : '未命中';
+      notes.push(`${attacker.name} 借机攻击 ${verb}（${attack.total} vs AC ${defenderAc}）`);
+      if (!hit || attacker.damageExpr === undefined || defenderDown) continue;
+
+      const dmg = rollDice(attacker.damageExpr, { random, rulebook });
+      const dmgDice = await recordDice(roomId, sessionId, dmg, { hidden: false });
+      await persistAndDeliver(roomId, sessionId, {
+        type: 'dice',
+        roll: dmgDice,
+        hidden: false,
+      });
+
+      if (moverId.startsWith('mon:')) {
+        const monId = moverId.slice('mon:'.length);
+        const patched = monsterHpPatch(current, `mon:${monId}`, 'damage', dmg);
+        if (patched.ok) {
+          const lock = applyStatePatch(current, patched.patch, current.version);
+          if (lock.ok) {
+            current = lock.next;
+            notes.push(`受到 ${dmg.total} 点伤害（${patched.before}→${patched.after}）`);
+          }
+        }
+      } else {
+        const key = moverId.slice('pc:'.length);
+        const pc = current.pcs[key];
+        if (pc !== undefined && pc.sheet.rulebook === 'dnd5e') {
+          const patched = hpPatch(current, key, 'damage', dmg);
+          if (patched.ok) {
+            const lock = applyStatePatch(current, patched.patch, current.version);
+            if (lock.ok) {
+              const sheetAfter = lock.next.pcs[key]?.sheet;
+              const hpLeft =
+                sheetAfter !== undefined && sheetAfter.rulebook === 'dnd5e'
+                  ? sheetAfter.hp.current
+                  : 0;
+              current = lock.next;
+              notes.push(`受到 ${patched.applied} 点伤害（剩余 ${hpLeft}）`);
+            }
+          }
+        }
+      }
+    }
+
+    if (current !== board && notes.length > 0) {
+      stateBoards.set(sessionId, current);
+      await saveStateBoard(layout, roomId, sessionId, current);
+      emitChecked(io.to(`room:${roomId}`), 'state:broadcast', { stateBoard: current });
+    }
+    return notes;
   }
 
   async function handleMapReveal(socket: Socket, data: MapRevealPayload, ack: Ack): Promise<void> {
