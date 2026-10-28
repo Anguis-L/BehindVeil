@@ -182,3 +182,86 @@ describe('数据缺失时的降级', () => {
     clearDnd2024Cache();
   });
 });
+
+describe('战斗建议的名册兜底（中途加入的玩家）', () => {
+  it('状态板里没有该 PC、但房间名册有声明时，仍能给出建议', async () => {
+    const { createRoom } = await import('../../domain/session/rooms.js');
+    const { declarePc, readRoomRoster } = await import('../../domain/stateboard/declare.js');
+    const { saveStateBoard } = await import('../../domain/stateboard/board.js');
+    const { createSession } = await import('../../domain/session/sessions.js');
+    const layout = createDataLayout(dir);
+
+    const room = await createRoom(layout, {
+      name: '名册兜底',
+      memberLimit: 4,
+      hostName: 'Host',
+      defaultSessionSettings: undefined,
+    } as never);
+    const session = await createSession(layout, room.id, {
+      moduleId: 'lost-mine-of-phandelver-5e',
+      settings: {
+        provider: 'openai-compat',
+        model: 'x',
+        temperature: 0.7,
+        maxHistoryMessages: 40,
+        worldBookBudgetTokens: 2000,
+        scanDepth: 4,
+        contextWindowTokens: 32768,
+        outputReserveTokens: 2048,
+      },
+      initState: undefined,
+      rulebook: 'dnd5e',
+    } as never);
+    await saveStateBoard(layout, room.id, session.id, {
+      version: 1,
+      pcs: {},
+      scene: { name: '小路', time: '', publicDesc: '' },
+      facts: [],
+      monsters: {
+        'goblin-1': {
+          id: 'goblin-1',
+          name: '地精',
+          ac: 15,
+          hp: { max: 7, current: 3 },
+          attackBonus: 4,
+        },
+      },
+      updatedAt: '2026-10-28T00:00:00.000Z',
+    });
+    // 只写名册，不写状态板
+    await declarePc(layout, room.id, 'm-late', {
+      sheet: {
+        rulebook: 'dnd5e',
+        playerName: '迟到者',
+        occupation: '',
+        abilities: { str: 16, dex: 12, con: 14, int: 10, wis: 13, cha: 8 },
+        proficiencyBonus: 2,
+        ac: 16,
+        hp: { max: 28, current: 20 },
+        proficientSkills: [],
+        proficientSaves: [],
+        classId: 'fighter',
+        level: 3,
+      },
+      source: 'manual',
+    });
+    // 房间要指向当前会话
+    const { readRoomFile, saveRoomFile } = await import('../../domain/session/rooms.js');
+    const rf = await readRoomFile(layout, room.id);
+    await saveRoomFile(layout, { ...rf!, activeSessionId: session.id });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/rooms/' + room.id + '/combat/advice',
+      payload: { pcKey: 'm-late' },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      assessment: { danger: string; focusTarget: string | null };
+      suggestions: unknown[];
+    };
+    expect(body.assessment.focusTarget).toBe('goblin-1');
+    expect(body.suggestions.length).toBeGreaterThan(0);
+    expect((await readRoomRoster(layout, room.id)).pcs['m-late']).toBeDefined();
+  });
+});

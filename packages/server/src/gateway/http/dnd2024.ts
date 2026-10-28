@@ -21,6 +21,7 @@ import {
 import { adviseCombat } from '../../domain/dnd2024/combat-advisor.js';
 import { readRoomFile } from '../../domain/session/rooms.js';
 import { readStateBoard } from '../../domain/stateboard/board.js';
+import { readRoomRoster } from '../../domain/stateboard/declare.js';
 
 /**
  * D&D 2024 规则接口（M16）。
@@ -203,9 +204,23 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
       return reply.code(400).send({ code: 'E-ROOM-01', message: '尚未开团，没有可分析的状态板' });
     }
     const board = await readStateBoard(layout, roomId, room.activeSessionId);
-    const pc = board.pcs[parsed.data.pcKey];
+    let pc = board.pcs[parsed.data.pcKey];
+    // 会话开始后才声明/载入的角色只进房间名册、还没进状态板：
+    // 这时也要能给建议，否则「中途加入的玩家」永远拿不到战斗辅助。
+    let effectiveBoard = board;
     if (!pc) {
-      return reply.code(404).send({ code: 'E-RULE-01', message: '该成员尚未声明角色' });
+      const roster = await readRoomRoster(layout, roomId);
+      const declared = roster.pcs[parsed.data.pcKey];
+      if (!declared) {
+        return reply.code(404).send({ code: 'E-RULE-01', message: '该成员尚未声明角色' });
+      }
+      const synthesized = {
+        sheet: declared.sheet,
+        conditions: [],
+        resources: [],
+      } as (typeof board.pcs)[string];
+      pc = synthesized;
+      effectiveBoard = { ...board, pcs: { ...board.pcs, [parsed.data.pcKey]: synthesized } };
     }
     const data = await loadDnd2024Data(layout);
     const sheet = pc.sheet;
@@ -214,7 +229,7 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
         ? data.classes.get(sheet.classId)
         : undefined;
     return adviseCombat({
-      board,
+      board: effectiveBoard,
       pcKey: parsed.data.pcKey,
       ...(cls ? { cls } : {}),
       inInitiative: (board.scene.initiative?.order.length ?? 0) > 0,
