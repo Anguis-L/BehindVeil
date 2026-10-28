@@ -1,0 +1,32 @@
+{
+  "id": "champion",
+  "classId": "fighter",
+  "name": "勇士",
+  "features": [
+    {
+      "level": 3,
+      "name": "精通重击"
+    },
+    {
+      "level": 3,
+      "name": "运动健将"
+    },
+    {
+      "level": 7,
+      "name": "额外战斗风格"
+    },
+    {
+      "level": 10,
+      "name": "勇战英豪"
+    },
+    {
+      "level": 15,
+      "name": "高效重击"
+    },
+    {
+      "level": 18,
+      "name": "百折不挠"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

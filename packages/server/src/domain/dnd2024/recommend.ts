@@ -9,6 +9,7 @@ import {
 } from '@behindveil/shared';
 import { abilityModifier, planLevelUp } from './progression.js';
 import { suggestSpells, type ClassSpellList } from './spells.js';
+import { subclassFeaturesAt, subclassLevelOf, type Subclass } from './subclasses.js';
 
 /**
  * 升级推荐（M16）。
@@ -120,6 +121,8 @@ export interface RecommendInput {
    * 数据来自 data/dnd2024/spells/<classId>.json。
    */
   spells?: ClassSpellList;
+  /** 该职业的子职列表（可选）：用于「3 级选哪个」与子职特性提示 */
+  subclasses?: Subclass[];
 }
 
 /**
@@ -221,6 +224,44 @@ export function recommendLevelUp(input: RecommendInput): LevelUpAdvice {
       reason: '本等级获得的新特性，升级后记得在战斗中真的用起来',
       priority: 'low',
     });
+  }
+
+  // ---- 子职：选子职 / 子职特性 ----
+  const subs = input.subclasses ?? [];
+  if (subs.length > 0) {
+    const pickLevel = subclassLevelOf(subs);
+    if (pickLevel !== null && plan.toLevel === pickLevel && build.subclass === undefined) {
+      // 第一次能选子职：把候选摆出来（新玩家最容易卡住的一步）
+      const preview = subs
+        .map((s) => {
+          const first = s.features
+            .filter((f) => f.level === pickLevel)
+            .map((f) => f.name)
+            .join('、');
+          return `${s.name}${first === '' ? '' : `（${first}）`}`;
+        })
+        .join('；');
+      suggestions.push({
+        kind: 'feature',
+        title: `选子职（${pickLevel} 级）：${subs.map((s) => s.name).join(' / ')}`,
+        reason: `子职决定后面十几级的玩法方向，重点看这一级各给什么：${preview}`,
+        priority: 'high',
+      });
+    } else if (build.subclass !== undefined) {
+      const gained = subclassFeaturesAt(subs, build.subclass, plan.toLevel);
+      if (gained.length > 0) {
+        // 显示名优先用中文：卡上可能存的是 id，'champion：…' 读起来很别扭
+        const subName =
+          subs.find((s) => s.id === build.subclass || s.name === build.subclass)?.name ??
+          build.subclass;
+        suggestions.push({
+          kind: 'feature',
+          title: `${subName}：${gained.join('、')}`,
+          reason: '本等级的子职特性，升级后记得在战斗里用起来',
+          priority: 'normal',
+        });
+      }
+    }
   }
 
   // ---- 施法者：法术建议（有法术表就给具体名字）----

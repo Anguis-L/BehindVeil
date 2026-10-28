@@ -1,0 +1,24 @@
+{
+  "id": "sub2",
+  "classId": "bard",
+  "name": "魅心学院",
+  "features": [
+    {
+      "level": 3,
+      "name": "惑心魔法"
+    },
+    {
+      "level": 3,
+      "name": "灵感织衣"
+    },
+    {
+      "level": 6,
+      "name": "威仪作锦"
+    },
+    {
+      "level": 14,
+      "name": "不破威仪"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

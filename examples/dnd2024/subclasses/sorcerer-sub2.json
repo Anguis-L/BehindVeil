@@ -1,0 +1,32 @@
+{
+  "id": "sub2",
+  "classId": "sorcerer",
+  "name": "畸变术法",
+  "features": [
+    {
+      "level": 3,
+      "name": "灵能法术"
+    },
+    {
+      "level": 3,
+      "name": "传心谈话"
+    },
+    {
+      "level": 6,
+      "name": "灵能术法"
+    },
+    {
+      "level": 6,
+      "name": "心灵防御"
+    },
+    {
+      "level": 14,
+      "name": "血肉启示"
+    },
+    {
+      "level": 18,
+      "name": "扭曲内爆"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

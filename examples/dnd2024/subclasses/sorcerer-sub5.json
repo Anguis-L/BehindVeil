@@ -1,0 +1,28 @@
+{
+  "id": "sub5",
+  "classId": "sorcerer",
+  "name": "狂野术法",
+  "features": [
+    {
+      "level": 3,
+      "name": "狂野魔法浪涌"
+    },
+    {
+      "level": 3,
+      "name": "混乱之潮"
+    },
+    {
+      "level": 6,
+      "name": "扭曲幸运"
+    },
+    {
+      "level": 14,
+      "name": "受控混沌"
+    },
+    {
+      "level": 18,
+      "name": "驯服浪涌"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

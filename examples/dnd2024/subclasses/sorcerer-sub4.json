@@ -1,0 +1,28 @@
+{
+  "id": "sub4",
+  "classId": "sorcerer",
+  "name": "龙族术法",
+  "features": [
+    {
+      "level": 3,
+      "name": "龙族体魄"
+    },
+    {
+      "level": 3,
+      "name": "龙族法术"
+    },
+    {
+      "level": 6,
+      "name": "元素亲和"
+    },
+    {
+      "level": 14,
+      "name": "龙翼"
+    },
+    {
+      "level": 18,
+      "name": "龙族伙伴"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

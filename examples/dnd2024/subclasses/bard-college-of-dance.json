@@ -1,0 +1,24 @@
+{
+  "id": "college-of-dance",
+  "classId": "bard",
+  "name": "舞蹈学院",
+  "features": [
+    {
+      "level": 3,
+      "name": "炫目舞步"
+    },
+    {
+      "level": 6,
+      "name": "鼓舞之移"
+    },
+    {
+      "level": 6,
+      "name": "协同舞步"
+    },
+    {
+      "level": 14,
+      "name": "引导闪避"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

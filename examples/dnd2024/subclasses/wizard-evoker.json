@@ -1,0 +1,28 @@
+{
+  "id": "evoker",
+  "classId": "wizard",
+  "name": "塑能师",
+  "features": [
+    {
+      "level": 3,
+      "name": "塑能学者"
+    },
+    {
+      "level": 3,
+      "name": "强力戏法"
+    },
+    {
+      "level": 6,
+      "name": "法术塑形"
+    },
+    {
+      "level": 10,
+      "name": "强效塑能"
+    },
+    {
+      "level": 14,
+      "name": "超限导能"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

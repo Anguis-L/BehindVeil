@@ -1,0 +1,28 @@
+{
+  "id": "circle-of-the-stars",
+  "classId": "druid",
+  "name": "星辰结社",
+  "features": [
+    {
+      "level": 3,
+      "name": "星图"
+    },
+    {
+      "level": 3,
+      "name": "星耀形态"
+    },
+    {
+      "level": 6,
+      "name": "宇宙预兆"
+    },
+    {
+      "level": 10,
+      "name": "闪烁星座"
+    },
+    {
+      "level": 14,
+      "name": "灿若繁星"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

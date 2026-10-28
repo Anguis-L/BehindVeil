@@ -1,0 +1,28 @@
+{
+  "id": "illusionist",
+  "classId": "wizard",
+  "name": "幻术师",
+  "features": [
+    {
+      "level": 3,
+      "name": "幻术学者"
+    },
+    {
+      "level": 3,
+      "name": "强化幻术"
+    },
+    {
+      "level": 6,
+      "name": "魅影生灵"
+    },
+    {
+      "level": 10,
+      "name": "幻影化形"
+    },
+    {
+      "level": 14,
+      "name": "亦真亦幻"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

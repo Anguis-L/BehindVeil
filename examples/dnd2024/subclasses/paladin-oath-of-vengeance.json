@@ -1,0 +1,28 @@
+{
+  "id": "oath-of-vengeance",
+  "classId": "paladin",
+  "name": "复仇之誓",
+  "features": [
+    {
+      "level": 3,
+      "name": "复仇之誓法术"
+    },
+    {
+      "level": 3,
+      "name": "仇敌誓言"
+    },
+    {
+      "level": 7,
+      "name": "无情复仇"
+    },
+    {
+      "level": 15,
+      "name": "复仇之魂"
+    },
+    {
+      "level": 20,
+      "name": "复仇天使"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

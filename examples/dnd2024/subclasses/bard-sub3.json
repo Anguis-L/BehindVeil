@@ -1,0 +1,24 @@
+{
+  "id": "sub3",
+  "classId": "bard",
+  "name": "逸闻学院",
+  "features": [
+    {
+      "level": 3,
+      "name": "附赠熟练"
+    },
+    {
+      "level": 3,
+      "name": "语出惊人"
+    },
+    {
+      "level": 6,
+      "name": "魔法探秘"
+    },
+    {
+      "level": 14,
+      "name": "超凡技艺"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

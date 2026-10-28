@@ -1,0 +1,32 @@
+{
+  "id": "battle-master",
+  "classId": "fighter",
+  "name": "战斗大师",
+  "features": [
+    {
+      "level": 3,
+      "name": "卓越战技"
+    },
+    {
+      "level": 3,
+      "name": "战争学者"
+    },
+    {
+      "level": 7,
+      "name": "料敌机先"
+    },
+    {
+      "level": 10,
+      "name": "精通战技"
+    },
+    {
+      "level": 15,
+      "name": "坚韧"
+    },
+    {
+      "level": 18,
+      "name": "究极战技"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

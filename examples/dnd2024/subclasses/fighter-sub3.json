@@ -1,0 +1,32 @@
+{
+  "id": "sub3",
+  "classId": "fighter",
+  "name": "奥法骑士",
+  "features": [
+    {
+      "level": 3,
+      "name": "施法"
+    },
+    {
+      "level": 3,
+      "name": "战争联结"
+    },
+    {
+      "level": 7,
+      "name": "战争魔法"
+    },
+    {
+      "level": 10,
+      "name": "奥法打击"
+    },
+    {
+      "level": 15,
+      "name": "奥能冲锋"
+    },
+    {
+      "level": 18,
+      "name": "精通战争魔法"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

@@ -20,6 +20,7 @@ import {
 } from '../../domain/dnd2024/progression.js';
 import { adviseCombat } from '../../domain/dnd2024/combat-advisor.js';
 import { loadClassSpells, maxSpellLevelFor } from '../../domain/dnd2024/spells.js';
+import { loadSubclasses, subclassLevelOf } from '../../domain/dnd2024/subclasses.js';
 import { readRoomFile } from '../../domain/session/rooms.js';
 import { readStateBoard } from '../../domain/stateboard/board.js';
 import { readRoomRoster } from '../../domain/stateboard/declare.js';
@@ -121,6 +122,33 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
     return data.progression;
   });
 
+  /** 某职业的子职列表（只含特性名与等级） */
+  app.get(
+    '/dnd2024/classes/:classId/subclasses',
+    { preHandler: requireAdmin },
+    async (req, reply) => {
+      const { classId } = req.params as { classId: string };
+      if (!DND2024_CLASS_IDS.includes(classId as Dnd2024ClassId)) {
+        return reply.code(404).send({ code: 'E-RULE-01', message: `未知职业：${classId}` });
+      }
+      const subs = await loadSubclasses(layout, classId as Dnd2024ClassId);
+      if (subs.length === 0) {
+        return reply.code(404).send({ code: 'E-RULE-01', message: '子职数据未装载' });
+      }
+      return {
+        classId,
+        subclassLevel: subclassLevelOf(subs),
+        total: subs.length,
+        subclasses: subs.map((s) => ({
+          id: s.id,
+          name: s.name,
+          featureLevels: [...new Set(s.features.map((f) => f.level))].sort((a, b) => a - b),
+          features: s.features,
+        })),
+      };
+    },
+  );
+
   /** 某职业的法术表（只含名称与结构：环阶/学派/专注/仪式） */
   app.get('/dnd2024/classes/:classId/spells', { preHandler: requireAdmin }, async (req, reply) => {
     const { classId } = req.params as { classId: string };
@@ -174,6 +202,7 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
     const spellList = cls.spellcasting
       ? await loadClassSpells(layout, parsed.data.build.classId)
       : null;
+    const subclasses = await loadSubclasses(layout, parsed.data.build.classId);
     const advice = recommendLevelUp({
       cls,
       table: data.progression,
@@ -184,6 +213,7 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
       } as CharacterBuild,
       abilities,
       ...(spellList ? { spells: spellList } : {}),
+      ...(subclasses.length > 0 ? { subclasses } : {}),
     });
     // 附带「升完级后的确定性数值」——前端直接展示，不需要自己算
     const conMod = abilityModifier(abilities.con);
@@ -199,6 +229,7 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
         maxSpellLevel: cls.spellcasting
           ? maxSpellLevelFor(parsed.data.build.classId, nextLevel)
           : 0,
+        subclassLevel: subclasses.length > 0 ? subclassLevelOf(subclasses) : null,
       },
     };
   });

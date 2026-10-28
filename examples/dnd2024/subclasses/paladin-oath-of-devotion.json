@@ -1,0 +1,28 @@
+{
+  "id": "oath-of-devotion",
+  "classId": "paladin",
+  "name": "奉献之誓",
+  "features": [
+    {
+      "level": 3,
+      "name": "奉献之誓法术"
+    },
+    {
+      "level": 3,
+      "name": "圣洁武器"
+    },
+    {
+      "level": 7,
+      "name": "奉献灵光"
+    },
+    {
+      "level": 15,
+      "name": "卫护斩"
+    },
+    {
+      "level": 20,
+      "name": "至圣光轮"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

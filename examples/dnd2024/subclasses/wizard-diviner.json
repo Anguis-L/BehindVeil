@@ -1,0 +1,28 @@
+{
+  "id": "diviner",
+  "classId": "wizard",
+  "name": "预言师",
+  "features": [
+    {
+      "level": 3,
+      "name": "预言学者"
+    },
+    {
+      "level": 3,
+      "name": "预兆"
+    },
+    {
+      "level": 6,
+      "name": "专业预言"
+    },
+    {
+      "level": 10,
+      "name": "天眼通"
+    },
+    {
+      "level": 14,
+      "name": "高等预兆"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

@@ -1,0 +1,32 @@
+{
+  "id": "oath-of-glory",
+  "classId": "paladin",
+  "name": "荣耀之誓",
+  "features": [
+    {
+      "level": 3,
+      "name": "鼓舞斩"
+    },
+    {
+      "level": 3,
+      "name": "荣耀之誓法术"
+    },
+    {
+      "level": 3,
+      "name": "绝伦健将"
+    },
+    {
+      "level": 7,
+      "name": "迅捷灵光"
+    },
+    {
+      "level": 15,
+      "name": "辉煌防御"
+    },
+    {
+      "level": 20,
+      "name": "现世传说"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

@@ -1,0 +1,28 @@
+{
+  "id": "abjurer",
+  "classId": "wizard",
+  "name": "防护师",
+  "features": [
+    {
+      "level": 3,
+      "name": "防护学者"
+    },
+    {
+      "level": 3,
+      "name": "奥术守御"
+    },
+    {
+      "level": 6,
+      "name": "投射守御"
+    },
+    {
+      "level": 10,
+      "name": "破法者"
+    },
+    {
+      "level": 14,
+      "name": "法术抗性"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

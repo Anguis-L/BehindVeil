@@ -200,3 +200,68 @@ describe('xpProgress', () => {
     expect(xpProgress(400000, table).needed).toBeNull();
   });
 });
+
+describe('子职建议（M16 续作）', () => {
+  const SUBS = [
+    {
+      id: 'champion',
+      classId: 'fighter' as const,
+      name: '勇士',
+      features: [
+        { level: 3, name: '精通重击' },
+        { level: 7, name: '额外战斗风格' },
+      ],
+      source: 'test',
+    },
+    {
+      id: 'battle-master',
+      classId: 'fighter' as const,
+      name: '战斗大师',
+      features: [
+        { level: 3, name: '战技' },
+        { level: 7, name: '知己知彼' },
+      ],
+      source: 'test',
+    },
+  ];
+
+  it('3 级还没选子职：给出候选清单（high 优先级）', () => {
+    const advice = recommendLevelUp({
+      cls: makeClass(),
+      table,
+      build: { classId: 'fighter', level: 2, xp: 300, feats: [] },
+      abilities: ABIL,
+      subclasses: SUBS,
+    });
+    // makeClass 的 3 级特性为空，所以这里用 2→3 验证「到 3 级该选」
+    const pick = advice.suggestions.find((s) => s.title.includes('选子职'));
+    expect(pick).toBeDefined();
+    expect(pick?.priority).toBe('high');
+    expect(pick?.reason).toContain('勇士');
+    expect(pick?.reason).toContain('战斗大师');
+  });
+
+  it('已选子职：给该等级子职特性而不是催选', () => {
+    const advice = recommendLevelUp({
+      cls: makeClass(),
+      table,
+      build: { classId: 'fighter', level: 6, xp: 14000, feats: [], subclass: 'champion' },
+      abilities: ABIL,
+      subclasses: SUBS,
+    });
+    expect(advice.suggestions.some((s) => s.title.includes('选子职'))).toBe(false);
+    const feat = advice.suggestions.find((s) => s.title.includes('勇士'));
+    expect(feat).toBeDefined();
+    expect(feat?.title).toContain('额外战斗风格');
+  });
+
+  it('没有子职数据时不产生子职建议', () => {
+    const advice = recommendLevelUp({
+      cls: makeClass(),
+      table,
+      build: { classId: 'fighter', level: 2, xp: 300, feats: [] },
+      abilities: ABIL,
+    });
+    expect(advice.suggestions.some((s) => s.title.includes('选子职'))).toBe(false);
+  });
+});

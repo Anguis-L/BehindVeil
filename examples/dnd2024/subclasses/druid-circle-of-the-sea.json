@@ -1,0 +1,28 @@
+{
+  "id": "circle-of-the-sea",
+  "classId": "druid",
+  "name": "海洋结社",
+  "features": [
+    {
+      "level": 3,
+      "name": "海洋结社法术"
+    },
+    {
+      "level": 3,
+      "name": "瀚海之怒"
+    },
+    {
+      "level": 6,
+      "name": "水生亲和"
+    },
+    {
+      "level": 10,
+      "name": "风暴降生"
+    },
+    {
+      "level": 14,
+      "name": "大洋慨赠"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

@@ -1,0 +1,28 @@
+{
+  "id": "sub4",
+  "classId": "fighter",
+  "name": "灵能武士",
+  "features": [
+    {
+      "level": 3,
+      "name": "灵能力量"
+    },
+    {
+      "level": 7,
+      "name": "念力精通"
+    },
+    {
+      "level": 10,
+      "name": "意念守护"
+    },
+    {
+      "level": 15,
+      "name": "力场壁垒"
+    },
+    {
+      "level": 18,
+      "name": "念力宗师"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

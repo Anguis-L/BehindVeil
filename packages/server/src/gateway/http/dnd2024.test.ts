@@ -43,6 +43,15 @@ async function seedData(root: string): Promise<void> {
     if (f.endsWith('.json')) await copyFile(join(classDir, f), join(target, 'classes', f));
   }
   await copyFile(join(EX_DIR, 'progression.json'), join(target, 'progression.json'));
+  const subDir = join(EX_DIR, 'subclasses');
+  try {
+    await mkdir(join(target, 'subclasses'), { recursive: true });
+    for (const f of await readdir(subDir)) {
+      if (f.endsWith('.json')) await copyFile(join(subDir, f), join(target, 'subclasses', f));
+    }
+  } catch {
+    // 没有子职数据也不该让其它用例失败
+  }
   const spellDir = join(EX_DIR, 'spells');
   try {
     await mkdir(join(target, 'spells'), { recursive: true });
@@ -340,5 +349,60 @@ describe('法术表与法术推荐', () => {
     });
     const b2 = lv2.json() as { suggestions: Array<{ kind: string }> };
     expect(b2.suggestions.some((s) => s.kind === 'spell')).toBe(true);
+  });
+});
+
+describe('子职数据与选子职建议', () => {
+  it('战士子职列表含 3 级选与各子职特性', async () => {
+    const res = await app.inject({ method: 'GET', url: '/dnd2024/classes/fighter/subclasses' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      subclassLevel: number;
+      total: number;
+      subclasses: Array<{
+        id: string;
+        name: string;
+        features: Array<{ level: number; name: string }>;
+      }>;
+    };
+    expect(body.subclassLevel).toBe(3);
+    expect(body.total).toBeGreaterThanOrEqual(4);
+    const champ = body.subclasses.find((s) => s.name === '勇士');
+    expect(champ).toBeDefined();
+    expect(champ!.features.some((f) => f.level === 3)).toBe(true);
+  });
+
+  it('升级到 3 级时给出子职候选（含各子职特性预览）', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/dnd2024/level-up/advice',
+      payload: {
+        build: { classId: 'fighter', level: 2, xp: 300 },
+        abilities: { str: 16, dex: 12, con: 14, int: 10, wis: 13, cha: 8 },
+      },
+    });
+    const body = res.json() as {
+      suggestions: Array<{ title: string; reason: string; priority: string }>;
+      derived: { subclassLevel: number };
+    };
+    expect(body.derived.subclassLevel).toBe(3);
+    const pick = body.suggestions.find((s) => s.title.includes('选子职'));
+    expect(pick).toBeDefined();
+    expect(pick?.priority).toBe('high');
+    expect(pick?.reason.length).toBeGreaterThan(20);
+  });
+
+  it('已选子职后不再催选，改为提示该级子职特性', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/dnd2024/level-up/advice',
+      payload: {
+        build: { classId: 'fighter', level: 6, xp: 14000, subclass: 'champion' },
+        abilities: { str: 16, dex: 12, con: 14, int: 10, wis: 13, cha: 8 },
+      },
+    });
+    const body = res.json() as { suggestions: Array<{ title: string }> };
+    expect(body.suggestions.some((s) => s.title.includes('选子职'))).toBe(false);
+    expect(body.suggestions.some((s) => s.title.includes('勇士'))).toBe(true);
   });
 });

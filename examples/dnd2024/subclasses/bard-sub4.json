@@ -1,0 +1,24 @@
+{
+  "id": "sub4",
+  "classId": "bard",
+  "name": "勇气学院",
+  "features": [
+    {
+      "level": 3,
+      "name": "战斗激励"
+    },
+    {
+      "level": 3,
+      "name": "战争训练"
+    },
+    {
+      "level": 6,
+      "name": "额外攻击"
+    },
+    {
+      "level": 14,
+      "name": "战斗魔法"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}

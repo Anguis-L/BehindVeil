@@ -1,0 +1,28 @@
+{
+  "id": "circle-of-the-land",
+  "classId": "druid",
+  "name": "大地结社",
+  "features": [
+    {
+      "level": 3,
+      "name": "大地结社法术"
+    },
+    {
+      "level": 3,
+      "name": "大地之援"
+    },
+    {
+      "level": 6,
+      "name": "自然恢复"
+    },
+    {
+      "level": 10,
+      "name": "自然守御"
+    },
+    {
+      "level": 14,
+      "name": "自然庇护"
+    }
+  ],
+  "source": "5e 2024 玩家手册（子职特性名与等级）"
+}
