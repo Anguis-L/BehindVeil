@@ -156,6 +156,8 @@ describe('5e 名册取值分流（T-M8-02，修正值服务端现算）', () => 
       found: true,
       value: 5,
       name: '艾恩',
+      // M14：名册同时返回熟练加值，攻击检定（kind=attack）要用它
+      proficiencyBonus: 2,
     });
   });
 
@@ -171,6 +173,7 @@ describe('5e 名册取值分流（T-M8-02，修正值服务端现算）', () => 
       found: true,
       value: 2, // str(10)=+0 + 熟练 2
       name: '艾恩',
+      proficiencyBonus: 2,
     });
   });
 

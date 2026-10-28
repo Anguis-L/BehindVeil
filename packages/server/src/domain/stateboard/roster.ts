@@ -29,7 +29,14 @@ export function createStateBoardRoster(board: StateBoard | undefined): PcRoster 
       if (sheet.rulebook === 'dnd5e') {
         const modifier = dnd5eSkillModifier(sheet, skill);
         if (modifier === null) return { found: false, reason: 'skill-not-found' };
-        return { found: true, value: modifier, name: sheet.playerName };
+        // M14：把熟练加值一并给出——攻击检定（kind=attack）要额外加它。
+        // 注意 value 不含 PB，攻击侧的加法由执行器负责（避免技能检定被重复加成）。
+        return {
+          found: true,
+          value: modifier,
+          name: sheet.playerName,
+          proficiencyBonus: sheet.proficiencyBonus,
+        };
       }
 
       const value = sheet.skills[skill];

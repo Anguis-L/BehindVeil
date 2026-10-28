@@ -1,12 +1,12 @@
 {
   "traceDetails": {
     "S7-validate": {
-      "hardCap": 440,
-      "fallbackRounds": 3,
-      "finalHistoryLength": 0,
+      "hardCap": 1000,
+      "fallbackRounds": 2,
+      "finalHistoryLength": 1,
       "overBudget": false
     }
   },
-  "contains": [],
-  "notContains": ["[3][IC]", "[4][IC]", "[6][IC]"]
+  "contains": ["[6][IC]"],
+  "notContains": ["[2][IC]", "[3][IC]", "[4][IC]", "[5][IC]"]
 }

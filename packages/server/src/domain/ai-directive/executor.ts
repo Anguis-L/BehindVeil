@@ -16,7 +16,20 @@ import type {
 
 /** 名册查询产物：found=false 区分查无人/查无技能（KP 告警文案需要） */
 export type RosterLookup =
-  | { found: true; value: number; name: string }
+  | {
+      found: true;
+      value: number;
+      name: string;
+      /**
+       * 5e 卡的熟练加值（M14 战斗修正，可选）：**攻击检定**要额外加它。
+       *
+       * 名册的 value 是「属性修正（+ 技能熟练时再加 PB）」，而 kind='attack'
+       * 传进来的 skill 是属性名（力量/敏捷），永远不会出现在 proficientSkills 里，
+       * 因此攻击骰此前一直少算 +2 —— 命中率被系统性压低（2026-10-28 实测：
+       * 一章 6 次攻击只中 1 次，且 20 轮里零伤害）。
+       */
+      proficiencyBonus?: number;
+    }
   | { found: false; reason: 'pc-not-found' | 'skill-not-found' };
 
 /**
@@ -25,7 +38,6 @@ export type RosterLookup =
  * M5 T-M5-04 真实名册落地后按本端口结构化替换。
  */
 export interface PcRoster {
-  /** target 为指令块原样的 `pc:<标识>` 串；标识语义归名册解析 */
   skillValue(target: string, skill: string): RosterLookup;
 }
 
@@ -93,7 +105,11 @@ export function executeCheck(directive: CheckDirective, deps: CheckExecutorDeps)
         ? directive.kind
         : (config.kinds[0] ?? 'check');
   } else if (rulebook.id === 'dnd5e') {
-    expr = d20CheckExpr(lookup.value, directive.dc ?? DND5E_DEFAULT_DC[directive.difficulty]);
+    // 攻击检定额外加熟练加值（5e：攻击掷 d20 + 属性修正 + 熟练加值）。
+    // 名册的 value 只含属性修正（attack 传的是属性名，不在 proficientSkills 里），
+    // 所以这里补上 PB；豁免/属性/技能检定的口径不变。
+    const pb = directive.kind === 'attack' ? (lookup.proficiencyBonus ?? 0) : 0;
+    expr = d20CheckExpr(lookup.value + pb, directive.dc ?? DND5E_DEFAULT_DC[directive.difficulty]);
     kind = directive.kind ?? 'ability';
   } else {
     expr = `1d100<=${lookup.value}`;

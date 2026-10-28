@@ -193,6 +193,45 @@ describe('generic 规则书检定（v3 FR-40：骰型/方向全配置化）', ()
   });
 });
 
+const dnd5eBook = createRuleBook('dnd5e');
+
+describe('5e 攻击检定加熟练加值（M14 战斗修正）', () => {
+  const dnd5eDeps = (proficiencyBonus: number | undefined) =>
+    deps({
+      roster: {
+        skillValue: () => ({ found: true, value: 3, name: '阿尔德里克', proficiencyBonus }),
+      },
+      rulebook: dnd5eBook,
+      random: fixed(10),
+    });
+
+  it('attack 加 PB：属性修正 3 + 熟练 2 → 1d20+5', () => {
+    const r = executeCheck(directive({ dc: 15, kind: 'attack', skill: '力量' }), dnd5eDeps(2));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.roll.expr).toBe('1d20+5>=15');
+  });
+
+  it('技能/属性/豁免不加 PB（避免重复加成）', () => {
+    for (const kind of ['ability', 'save'] as const) {
+      const r = executeCheck(directive({ dc: 15, kind, skill: '力量' }), dnd5eDeps(2));
+      expect(r.ok && r.roll.expr, kind).toBe('1d20+3>=15');
+    }
+    const noKind = executeCheck(directive({ dc: 15, skill: '力量' }), dnd5eDeps(2));
+    expect(noKind.ok && noKind.roll.expr).toBe('1d20+3>=15');
+  });
+
+  it('名册没给 PB 时攻击不加（向后兼容旧名册实现）', () => {
+    const r = executeCheck(directive({ dc: 15, kind: 'attack' }), dnd5eDeps(undefined));
+    expect(r.ok && r.roll.expr).toBe('1d20+3>=15');
+  });
+
+  it('COC7/generic 不受影响（PB 只在 5e 攻击分支用）', () => {
+    const r = executeCheck(directive(), deps({ roster: rosterOf(60) }));
+    expect(r.ok && r.roll.expr).toBe('1d100<=60');
+  });
+});
+
 describe('默认依赖装配', () => {
   it('缺省即真实名册（状态板实现）+ CSPRNG + COC7：产物形状完整（不校验具体骰值）', () => {
     const board: StateBoard = {
