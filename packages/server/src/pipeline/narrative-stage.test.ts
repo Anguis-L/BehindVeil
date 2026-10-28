@@ -71,9 +71,30 @@ const guidance = {
     { id: 'a2', title: '凡达林', goal: '查清红标帮' },
   ],
   beats: [
-    { id: 'b1', actId: 'a1', title: '伏击', goal: '发现死马', checkHints: ['察觉埋伏'] },
-    { id: 'b2', actId: 'a1', title: '巢穴', goal: '救出俘虏' },
-    { id: 'b3', actId: 'a2', title: '进镇', goal: '打听消息' },
+    {
+      id: 'b1',
+      actId: 'a1',
+      title: '伏击',
+      goal: '发现死马',
+      checkHints: ['察觉埋伏'],
+      triggerHints: [],
+    },
+    {
+      id: 'b2',
+      actId: 'a1',
+      title: '巢穴',
+      goal: '救出俘虏',
+      checkHints: [],
+      triggerHints: [],
+    },
+    {
+      id: 'b3',
+      actId: 'a2',
+      title: '进镇',
+      goal: '打听消息',
+      checkHints: [],
+      triggerHints: [],
+    },
   ],
   opening: '从高路开始，先让玩家看到两匹死马。',
 } as unknown as NarrativeInput['guidance'];
@@ -246,7 +267,10 @@ describe('注入内容', () => {
     expect(after).not.toContain('【开场引导】');
   });
 
-  it('只注入当前幕与节点，不把全部 acts/beats 铺进 prompt', () => {
+  it('只注入当前幕与下一幕，不把全部 acts/beats 铺进 prompt', () => {
+    // 夹具：a1 当前、a2 是下一幕。会注入 a1 的幕信息 + a1 的节点 + a2 的一行提示。
+    // 为什么要有「下一幕」：跨幕时 KP 必须知道下一幕的 id 才能声明推进——
+    // 2026-10-28 实测里只列当前幕，导致玩家跳到镇上后 KP 改了 scene 却发不出 actId。
     const trace = buildPrompt(
       makeInput({
         narrative: {
@@ -257,10 +281,24 @@ describe('注入内容', () => {
       tokenizer,
     );
     const system = trace.messages[0]?.content ?? '';
-    // 第二幕的**目标**不该出现（还没走到）。注意不能用幕标题判断：
-    // 第一幕的 exitCriteria「抵达凡达林」本身就含「凡达林」三个字。
-    expect(system).not.toContain('查清红标帮');
+    // 下一幕出现（一行，只带 id 与目标）
+    expect(system).toContain('【下一幕】');
+    expect(system).toContain('a2');
+    // 但不会把下一幕的**节点**也铺出来
     expect(system).not.toContain('进镇');
+  });
+
+  it('已在最后一幕时不注入「下一幕」', () => {
+    const system = buildPrompt(
+      makeInput({
+        narrative: {
+          guidance,
+          progress: { actId: 'a2', beatId: 'b3', visited: [], updatedBy: 'kp' },
+        },
+      }),
+      tokenizer,
+    ).messages[0]?.content;
+    expect(system).not.toContain('【下一幕】');
   });
 });
 

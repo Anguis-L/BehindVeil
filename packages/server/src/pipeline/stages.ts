@@ -250,12 +250,22 @@ export const s15Narrative: Stage = (ctx) => {
     lines.push(`【当前幕】尚未进入剧情｜即将开始：${first.title}｜目标：${first.goal}`);
   }
 
+  // ---- 下一幕（M14 修正）：跨幕时 KP 需要知道下一幕的 id 才能声明推进 ----
+  // 2026-10-28 实测：只列当前幕的节点时，玩家直接跳到下一幕的地点，
+  // KP 改了 scene 但发不出 beatId/actId——因为它手里没有可用 id。
+  const actIndex = currentAct ? guidance.acts.findIndex((a) => a.id === currentAct.id) : -1;
+  const nextAct = actIndex >= 0 ? guidance.acts[actIndex + 1] : undefined;
+  if (nextAct !== undefined) {
+    lines.push(`【下一幕】${nextAct.title}（id ${nextAct.id}；${nextAct.goal}）`);
+  }
+
   // ---- 当前节点 ----
   const currentBeat =
     progress?.beatId != null ? guidance.beats.find((b) => b.id === progress.beatId) : undefined;
   if (currentBeat) {
     lines.push(
-      `【当前节点】${currentBeat.title}（id ${currentBeat.id}）｜目标：${currentBeat.goal}`,
+      `【当前节点】${currentBeat.title}（id ${currentBeat.id}）｜目标：${currentBeat.goal}` +
+        '——局面已经推进到别的节点时，用新的 beatId 更新（旧节点会自动记为已完成）。',
     );
     if (currentBeat.onEnterHint) lines.push(`提示：${currentBeat.onEnterHint}`);
     if (currentBeat.checkHints.length > 0) {
