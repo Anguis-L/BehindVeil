@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "source": "Lost Mine of Phandelver 官方地图（格数按 1800px 宽 = 18 格折算，每格 5 尺）",
+  "maps": [
+    {
+      "id": "cragmaw-hideout",
+      "name": "鸦爪巢穴",
+      "asset": "maps/Cragmaw Hideout (Player).webp",
+      "cols": 18,
+      "rows": 12,
+      "ftPerCell": 5,
+      "hint": "地精巢穴：从西侧溪流入口往东一路推进，水坝可以放水冲走守卫"
+    },
+    {
+      "id": "phandalin",
+      "name": "凡达林镇",
+      "asset": "maps/Phandalin (Player).webp",
+      "cols": 18,
+      "rows": 12,
+      "ftPerCell": 5,
+      "hint": "城镇图：适合点选地点（石山旅店、巴瑟恩货栈、镇政厅）而不是逐格走动"
+    },
+    {
+      "id": "redbrand-hideout",
+      "name": "红标帮地下巢穴",
+      "asset": "maps/Redbrand Hideout (Player).webp",
+      "cols": 18,
+      "rows": 12,
+      "ftPerCell": 5,
+      "hint": "地城图：房间之间有密门与陷阱，适合标记危险格"
+    },
+    {
+      "id": "cragmaw-castle",
+      "name": "鸦爪堡",
+      "asset": "maps/Cragmaw Castle (Player).webp",
+      "cols": 18,
+      "rows": 12,
+      "ftPerCell": 5,
+      "hint": "废墟要塞：多入口，适合从侧面潜入的战术布置"
+    },
+    {
+      "id": "thundertree",
+      "name": "雷树镇废墟",
+      "asset": "maps/Ruins of Thundertree (Player).webp",
+      "cols": 18,
+      "rows": 12,
+      "ftPerCell": 5,
+      "hint": "户外废墟：建筑之间是开阔地，远程与掩体差别明显"
+    },
+    {
+      "id": "wave-echo-cave",
+      "name": "潮音洞穴",
+      "asset": "maps/Wave Echo Cave (Player).webp",
+      "cols": 18,
+      "rows": 24,
+      "ftPerCell": 5,
+      "hint": "大型地城：纵深感强，适合分区域推进（矿道 → 神殿 → 熔炉）"
+    },
+    {
+      "id": "sword-coast",
+      "name": "剑湾区域图",
+      "asset": "maps/The Sword Coast (Player).webp",
+      "cols": 18,
+      "rows": 24,
+      "ftPerCell": 5,
+      "hint": "区域图：用于展示旅行路线与地点选择，不适合战术移动"
+    }
+  ]
+}

@@ -19,6 +19,7 @@ import {
 import {
   listSessions,
   endSession,
+  readSession,
   setActiveSession,
   updateSessionSettings,
 } from '../../domain/session/sessions.js';
@@ -168,11 +169,17 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RestDeps): void {
     const { roomId } = req.params as { roomId: string };
     const room = await readRoomFile(layout, roomId);
     if (!room) return reply.code(404).send({ code: 'E-ROOM-01', message: '房间不存在' });
+    // moduleRef 供前端拼模组资源地址（地图底图、地图预设）——不是敏感信息，
+    // 消息流里本来就能看到模组名。
+    const session = room.activeSessionId
+      ? await readSession(layout, roomId, room.activeSessionId)
+      : null;
     return {
       id: room.id,
       name: room.name,
       memberLimit: room.memberLimit,
       activeSessionId: room.activeSessionId,
+      moduleRef: session?.moduleRef ?? null,
     };
   });
 

@@ -103,7 +103,14 @@ interface ClientToServerEvents {
   'msg:send': (payload: MsgSendPayload) => void;
   /** 战术地图（M17）：建图（Host）/ 移动棋子 / 揭示陷阱 */
   'map:create': (
-    payload: { name: string; asset: string; cols: number; rows: number; ftPerCell?: number },
+    payload: {
+      presetId?: string;
+      name?: string;
+      asset?: string;
+      cols?: number;
+      rows?: number;
+      ftPerCell?: number;
+    },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
   ) => void;
   'map:move': (
@@ -113,6 +120,19 @@ interface ClientToServerEvents {
   'map:reveal': (payload: { hazardId: string; revealed: boolean }) => void;
   'map:travel': (
     payload: { poiId: string },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
+  'map:add-mark': (
+    payload: {
+      kind: 'poi' | 'hazard';
+      name: string;
+      cell: { col: number; row: number };
+      dc?: number;
+      saveAbility?: 'str' | 'dex' | 'con' | 'int' | 'wis' | 'cha';
+      damageExpr?: string;
+      sceneName?: string;
+      hint?: string;
+    },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
   ) => void;
   /** 玩家骰（T-M4-02，FR-06/14）：暗骰结果仅 Host 与自己可见（D-10） */
@@ -402,7 +422,14 @@ export const useSessionStore = defineStore('session', {
 
     /** 建图（M17，Host） */
     createMap(
-      payload: { name: string; asset: string; cols: number; rows: number; ftPerCell?: number },
+      payload: {
+        presetId?: string;
+        name?: string;
+        asset?: string;
+        cols?: number;
+        rows?: number;
+        ftPerCell?: number;
+      },
       cb?: (resp: { ok?: boolean; message?: string }) => void,
     ): void {
       if (!this.activeSessionId) return;
@@ -422,6 +449,24 @@ export const useSessionStore = defineStore('session', {
     revealHazard(hazardId: string, revealed: boolean): void {
       if (!this.activeSessionId) return;
       getSocket().emit('map:reveal', { hazardId, revealed });
+    },
+
+    /** 在地图上加标记（M17，Host）：kind='hazard' 加陷阱、'poi' 加地点 */
+    addMapMark(
+      payload: {
+        kind: 'poi' | 'hazard';
+        name: string;
+        cell: { col: number; row: number };
+        dc?: number;
+        saveAbility?: 'str' | 'dex' | 'con' | 'int' | 'wis' | 'cha';
+        damageExpr?: string;
+        sceneName?: string;
+        hint?: string;
+      },
+      cb?: (resp: { ok?: boolean; message?: string }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('map:add-mark', payload, cb);
     },
 
     /** 前往地图上的地点（M17，Host）：切场景 + 记一条事实 */

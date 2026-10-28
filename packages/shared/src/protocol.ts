@@ -9,6 +9,7 @@ import {
   StateBoardSchema,
 } from './domain.js';
 import { MonstersSchema } from './monster.js';
+import { AddMapMarkSchema } from './battlemap-preset.js';
 import {
   BattleMapStateSchema,
   MapHazardSchema,
@@ -121,17 +122,29 @@ export type NarrativeRevertPayload = z.infer<typeof NarrativeRevertSchema>;
  * 令牌不在这里传：服务端按当前状态板自动摆位（PC 左侧、怪物右侧），
  * 客户端只决定底图与格数——避免「前端自己算位置」的两份真相。
  */
-export const MapCreateSchema = z.object({
-  name: z.string().min(1).max(80),
-  /** 模组内资源路径（经 GET /modules/:id/assets/* 取图） */
-  asset: z.string().min(1).max(200),
-  cols: z.number().int().min(4).max(80),
-  rows: z.number().int().min(4).max(60),
-  /** 一格多少尺，缺省 5 */
-  ftPerCell: z.number().int().min(1).max(20).optional(),
-  hazards: z.array(MapHazardSchema).max(60).optional(),
-  pois: z.array(MapPoiSchema).max(40).optional(),
-});
+export const MapCreateSchema = z
+  .object({
+    /** 用模组预设时给 id（其余网格参数可省） */
+    presetId: z.string().min(1).max(40).optional(),
+    name: z.string().min(1).max(80).optional(),
+    /** 模组内资源路径（经 GET /modules/:id/assets/* 取图） */
+    asset: z.string().min(1).max(200).optional(),
+    cols: z.number().int().min(4).max(80).optional(),
+    rows: z.number().int().min(4).max(60).optional(),
+    /** 一格多少尺，缺省 5 */
+    ftPerCell: z.number().int().min(1).max(20).optional(),
+    hazards: z.array(MapHazardSchema).max(60).optional(),
+    pois: z.array(MapPoiSchema).max(40).optional(),
+  })
+  // 二选一：要么用预设，要么自己给底图与格数
+  .refine(
+    (v) =>
+      v.presetId !== undefined ||
+      (v.asset !== undefined && v.cols !== undefined && v.rows !== undefined),
+    {
+      message: '要么给 presetId，要么同时给 asset/cols/rows',
+    },
+  );
 export type MapCreatePayload = z.infer<typeof MapCreateSchema>;
 
 /** 揭示/隐藏危险物（Host only） */
@@ -311,6 +324,7 @@ export const CLIENT_EVENTS = [
   'map:move',
   'map:reveal',
   'map:travel',
+  'map:add-mark',
   'kp:previewPrompt',
   'kp:metrics',
   'synopsis:confirm',
@@ -345,6 +359,7 @@ export const CLIENT_EVENT_SCHEMAS = {
   'map:move': MoveTokenSchema,
   'map:reveal': MapRevealSchema,
   'map:travel': MapTravelSchema,
+  'map:add-mark': AddMapMarkSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,
   'synopsis:confirm': SynopsisConfirmSchema,

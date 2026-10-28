@@ -1,3 +1,4 @@
+import { BattleMapPresetFileSchema, type BattleMapPreset } from '@behindveil/shared';
 import {
   CharacterCardV3Schema,
   InitStateSchema,
@@ -299,4 +300,27 @@ export async function unloadModule(
   }
   await rm(dir, { recursive: true, force: true });
   return { ok: true };
+}
+
+/**
+ * 载入模组自带的地图预设（M17 续作）。
+ *
+ * `battlemaps.json` 是可选文件：没有就当该模组没预置地图，不影响装载，
+ * 也不需要 bump MODULE_API_VERSION（与 genericRule 同口径）。
+ */
+export async function loadBattleMapPresets(
+  layout: DataLayout,
+  moduleId: string,
+): Promise<BattleMapPreset[]> {
+  const dirName = sanitizeDirName(moduleId);
+  if (dirName === null) return [];
+  const file = join(layout.modulesDir, dirName, 'battlemaps.json');
+  const raw = await readJsonFile(file).catch(() => null);
+  if (raw === null) return [];
+  const parsed = BattleMapPresetFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    console.warn('[module] battlemaps.json 不合法，已忽略：' + moduleId);
+    return [];
+  }
+  return parsed.data.maps;
 }

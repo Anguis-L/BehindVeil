@@ -32,6 +32,15 @@ const error = ref('');
 const creating = ref(false);
 const assetOptions = ref<Array<{ label: string; path: string }>>([]);
 const chosenAsset = ref('');
+/** 模组自带地图预设（有的话优先用，省得手录格数） */
+const presets = ref<Array<{ id: string; name: string; cols: number; rows: number; hint?: string }>>(
+  [],
+);
+const chosenPreset = ref('');
+/** 标记模式：none=正常操作；hazard/poi=点格子录入 */
+const markMode = ref<'none' | 'hazard' | 'poi'>('none');
+const markName = ref('');
+const markDc = ref(13);
 const cols = ref(12);
 const rows = ref(8);
 const mapName = ref('遭遇战');
@@ -77,6 +86,11 @@ function onCellClick(ev: MouseEvent): void {
     map.value.grid,
   );
   if (cell === null) return;
+  // 标记模式：Host 点哪里就在哪里加陷阱/地点
+  if (markMode.value !== 'none' && isHost.value) {
+    addMarkAt(cell);
+    return;
+  }
   const occupant = tokens.value.find(
     (t) =>
       cell.col >= t.cell.col &&
@@ -112,8 +126,34 @@ function onCellClick(ev: MouseEvent): void {
 
 /** 载入当前模组的地图素材（Host 建图时选底图） */
 async function loadAssets(): Promise<void> {
-  const moduleId = map.value?.moduleId;
+  // 预设在建图前就要拿到，所以模组 id 走 public 接口（地图还不存在时也有）
+  let moduleId = map.value?.moduleId;
+  if (moduleId === undefined) {
+    try {
+      const res = await fetch('/rooms/' + encodeURIComponent(store.roomId) + '/public');
+      if (res.ok) {
+        const data = (await res.json()) as { moduleRef?: string | null };
+        moduleId = data.moduleRef ?? undefined;
+      }
+    } catch {
+      return;
+    }
+  }
   if (moduleId === undefined) return;
+  try {
+    const res = await fetch('/modules/' + encodeURIComponent(moduleId) + '/battlemaps');
+    if (res.ok) {
+      const data = (await res.json()) as {
+        maps?: Array<{ id: string; name: string; cols: number; rows: number; hint?: string }>;
+      };
+      presets.value = data.maps ?? [];
+      if (presets.value.length > 0 && chosenPreset.value === '') {
+        chosenPreset.value = presets.value[0]!.id;
+      }
+    }
+  } catch {
+    // 没预置不影响手动建图
+  }
   try {
     const res = await fetch(`/modules/${encodeURIComponent(moduleId)}/assets`);
     if (!res.ok) return;
@@ -138,12 +178,22 @@ onMounted(() => {
 });
 
 function createMap(): void {
-  if (chosenAsset.value === '') {
-    error.value = '先选一张底图';
-    return;
-  }
   creating.value = true;
   error.value = '';
+  const done = (resp: { ok?: boolean; message?: string } | undefined): void => {
+    creating.value = false;
+    if (resp?.ok === false) error.value = resp.message ?? '建图失败';
+  };
+  if (chosenPreset.value !== '') {
+    // 预设建图：格数与底图都来自模组，Host 不用手录
+    store.createMap({ presetId: chosenPreset.value }, done);
+    return;
+  }
+  if (chosenAsset.value === '') {
+    creating.value = false;
+    error.value = '先选一张底图或一个预设';
+    return;
+  }
   store.createMap(
     {
       name: mapName.value,
@@ -151,9 +201,33 @@ function createMap(): void {
       cols: cols.value,
       rows: rows.value,
     },
+    done,
+  );
+}
+
+/** 点格子加标记（陷阱/地点） */
+function addMarkAt(cell: { col: number; row: number }): void {
+  const name = markName.value.trim();
+  if (name === '') {
+    error.value = '先填标记名称';
+    return;
+  }
+  error.value = '';
+  store.addMapMark(
+    {
+      kind: markMode.value === 'hazard' ? 'hazard' : 'poi',
+      name,
+      cell,
+      ...(markMode.value === 'hazard'
+        ? { dc: markDc.value, saveAbility: 'dex' as const, damageExpr: '1d6' }
+        : {}),
+    },
     (resp) => {
-      creating.value = false;
-      if (resp?.ok === false) error.value = resp.message ?? '建图失败';
+      if (resp?.ok === false) {
+        error.value = resp.message ?? '添加失败';
+        return;
+      }
+      markName.value = '';
     },
   );
 }
@@ -191,7 +265,16 @@ function travel(poiId: string): void {
 
     <!-- Host 建图 -->
     <form v-if="!map && isHost" class="bv-map__form" @submit.prevent="createMap">
-      <label>
+      <label v-if="presets.length > 0">
+        <span>模组地图</span>
+        <select v-model="chosenPreset">
+          <option value="">（手动指定底图）</option>
+          <option v-for="p in presets" :key="p.id" :value="p.id">
+            {{ p.name }} · {{ p.cols }}×{{ p.rows }}
+          </option>
+        </select>
+      </label>
+      <label v-if="chosenPreset === ''">
         <span>底图</span>
         <select v-model="chosenAsset">
           <option v-if="assetOptions.length === 0" value="">（当前模组没有可选素材）</option>
@@ -200,11 +283,20 @@ function travel(poiId: string): void {
           </option>
         </select>
       </label>
-      <label><span>名称</span><input v-model="mapName" type="text" /></label>
-      <label><span>列</span><input v-model.number="cols" type="number" min="4" max="80" /></label>
-      <label><span>行</span><input v-model.number="rows" type="number" min="4" max="60" /></label>
+      <label v-if="chosenPreset === ''"
+        ><span>名称</span><input v-model="mapName" type="text"
+      /></label>
+      <label v-if="chosenPreset === ''">
+        <span>列</span><input v-model.number="cols" type="number" min="4" max="80" />
+      </label>
+      <label v-if="chosenPreset === ''">
+        <span>行</span><input v-model.number="rows" type="number" min="4" max="60" />
+      </label>
       <button type="submit" :disabled="creating">{{ creating ? '建图中…' : '开始地图' }}</button>
     </form>
+    <p v-if="!map && isHost && chosenPreset !== ''" class="bv-map__hint">
+      {{ presets.find((p) => p.id === chosenPreset)?.hint ?? '' }}
+    </p>
 
     <p v-if="error !== ''" class="bv-map__error">{{ error }}</p>
 
@@ -279,6 +371,29 @@ function travel(poiId: string): void {
           </li>
         </ul>
         <p v-if="distances.length === 0" class="bv-map__hint">先点一个棋子。</p>
+
+        <template v-if="isHost">
+          <h3 class="bv-map__sub">添加标记（Host，点地图落点）</h3>
+          <div class="bv-map__mark">
+            <select v-model="markMode">
+              <option value="none">关闭</option>
+              <option value="hazard">陷阱</option>
+              <option value="poi">地点</option>
+            </select>
+            <input v-model="markName" type="text" placeholder="名称" />
+            <input
+              v-if="markMode === 'hazard'"
+              v-model.number="markDc"
+              type="number"
+              min="1"
+              max="30"
+              title="豁免 DC"
+            />
+          </div>
+          <p v-if="markMode !== 'none'" class="bv-map__hint">
+            点地图上的格子即可添加；添加后自动关闭不关闭由你决定。
+          </p>
+        </template>
 
         <template v-if="isHost && hazards.length > 0">
           <h3 class="bv-map__sub">陷阱（Host）</h3>
@@ -460,6 +575,23 @@ function travel(poiId: string): void {
   font-size: 12px;
   color: var(--bv-text-secondary, #666);
   margin: 4px 0 0;
+}
+.bv-map__mark {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.bv-map__mark select,
+.bv-map__mark input {
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--bv-border-subtle, #d0d0d0);
+  background: var(--bv-bg-raised, #fff);
+  color: inherit;
+  font-size: 12px;
+}
+.bv-map__mark input {
+  width: 80px;
 }
 .bv-map__distances,
 .bv-map__hazards {

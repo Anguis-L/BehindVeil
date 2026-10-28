@@ -5,6 +5,7 @@ import type { DataLayout } from '../../adapters/storage/layout.js';
 import {
   findSampleModulesDir,
   installSampleModules,
+  loadBattleMapPresets,
   loadModule,
   listModules,
   unloadModule,
@@ -61,6 +62,22 @@ export function registerModuleRoutes(app: FastifyInstance, deps: ModuleRouteDeps
    * 内置示例剧本（2026-10-08 可用性改造）：`GET /modules` 空态时页面给一键装载，
    * 免得用户为「从哪弄一个剧本」去翻文档。幂等；示例源缺失时回 404 并给明话。
    */
+  /**
+   * 模组自带的地图预设（M17 续作）：只读。
+   *
+   * 供 Host 在「战术地图」面板里一键建图——省掉手录格数与底图路径。
+   * 没有 battlemaps.json 的模组返回空数组（不是错误）。
+   */
+  app.get('/modules/:moduleId/battlemaps', { preHandler: requireAdmin }, async (req, reply) => {
+    const { moduleId } = req.params as { moduleId: string };
+    const loaded = await loadModule(layout, moduleId);
+    if (!loaded.ok) {
+      return reply.code(404).send({ code: 'E-MOD-01', message: `模组无法装载：${loaded.message}` });
+    }
+    const maps = await loadBattleMapPresets(layout, moduleId);
+    return { moduleId, total: maps.length, maps };
+  });
+
   app.get('/modules/samples', { preHandler: requireAdmin }, async (_req, reply) => {
     if (findSampleModulesDir() === undefined) {
       return reply.code(404).send({ code: 'E-MOD-01', message: '本机没有内置示例剧本' });

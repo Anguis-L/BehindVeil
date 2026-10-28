@@ -12,6 +12,7 @@ import { readRoomFile } from '../../domain/session/rooms.js';
 import { readSession } from '../../domain/session/sessions.js';
 import { readStateBoard, saveStateBoard, applyStatePatch } from '../../domain/stateboard/board.js';
 import { createCsprngRandom } from '../../domain/dice/random.js';
+import { syncTokens } from '../../domain/battlemap/map.js';
 import type { z } from 'zod';
 
 /** 取第一条校验错误的人话（与 cards.ts / llm-config.ts 同口径，本文件私有） */
@@ -105,7 +106,24 @@ export function registerMonsterRoutes(app: FastifyInstance, deps: MonsterRouteDe
       board.monsters,
       createCsprngRandom(),
     );
-    const lock = applyStatePatch(board, { monsters }, board.version);
+    // 地图已存在时顺手把新怪物的棋子摆上去——否则要等下一次移动才出现
+    // （实测：放完怪物看地图是空的，玩家会以为没放上）
+    const syncedMap =
+      board.map === undefined
+        ? undefined
+        : syncTokens(
+            board.map,
+            Object.keys(board.pcs).map((id) => ({ id })),
+            Object.values(monsters).map((m) => ({
+              id: m.id,
+              ...(m.speedFt !== undefined ? { speedFt: m.speedFt } : {}),
+            })),
+          );
+    const lock = applyStatePatch(
+      board,
+      syncedMap === undefined ? { monsters } : { monsters, map: syncedMap },
+      board.version,
+    );
     if (!lock.ok) {
       return reply.code(409).send({ code: 'E-ST-01', message: '状态板版本冲突，请重试' });
     }

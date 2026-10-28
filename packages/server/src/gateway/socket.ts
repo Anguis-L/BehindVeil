@@ -39,6 +39,7 @@ import type { DirectiveScanEvent } from '../domain/ai-directive/scan.js';
 import { runAiTurn, type NarrativeEffectOutcome } from '../domain/ai-directive/loop.js';
 import { narrativeGuidanceOf } from '../domain/narrative/input.js';
 import type {
+  AddMapMarkPayload,
   MapCreatePayload,
   MapRevealPayload,
   MapTravelPayload,
@@ -69,7 +70,7 @@ import {
   sanityLossPatch,
 } from '../domain/stateboard/engine-writes.js';
 import { createStateBoardRoster } from '../domain/stateboard/roster.js';
-import { loadModule } from '../domain/module/library.js';
+import { loadBattleMapPresets, loadModule } from '../domain/module/library.js';
 import { appendMessage, readMessagesAfter } from '../domain/session/messages.js';
 import { addMember, readMembers, updateMemberRole } from '../domain/session/members.js';
 import { generateHostToken } from '../domain/session/ids.js';
@@ -375,6 +376,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       case 'map:travel':
         await handleMapTravel(socket, payload as MapTravelPayload, ack);
         return;
+      case 'map:add-mark':
+        await handleMapAddMark(socket, payload as AddMapMarkPayload, ack);
+        return;
       case 'synopsis:confirm':
         await handleSynopsisConfirm(socket, payload as SynopsisConfirmPayload, ack);
         return;
@@ -456,12 +460,19 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
   }
 
   /** 状态板内存态懒加载（T-M5-06）；须在房间队列内调用以与写路径串行 */
+  /**
+   * 取状态板（写路径用）：**每次都从盘上读**。
+   *
+   * 2026-10-29 修复：这里原本优先用内存缓存，但 HTTP 管理面（放怪物、载入角色卡）
+   * 直接写盘、不经过网关，缓存会落后于盘——实测表现为「放完怪物地图上没有棋子」
+   * （地图层按缓存里的 monsters 同步令牌，看不到磁盘上新加的怪物）。
+   *
+   * 状态板是小 JSON，读盘成本远低于「缓存与磁盘不一致」的代价；写完成后照旧
+   * 回填 stateBoards，供只读路径（getBoard）使用。
+   */
   async function boardFor(roomId: string, sessionId: string): Promise<StateBoard> {
-    let board = stateBoards.get(sessionId);
-    if (!board) {
-      board = await readStateBoard(layout, roomId, sessionId);
-      stateBoards.set(sessionId, board);
-    }
+    const board = await readStateBoard(layout, roomId, sessionId);
+    stateBoards.set(sessionId, board);
     return board;
   }
 
@@ -1018,23 +1029,67 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     }
 
     const mapSession = await readSession(layout, me.roomId, sessionId);
+    if (!mapSession) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '会话不存在' });
+      return;
+    }
+
+    // 解析地图参数：预设优先，否则要求手动三件（Schema 已保证二选一）
+    let spec: {
+      name: string;
+      asset: string;
+      cols: number;
+      rows: number;
+      ftPerCell: number;
+      hazards: MapCreatePayload['hazards'];
+      pois: MapCreatePayload['pois'];
+    };
+    if (data.presetId !== undefined) {
+      const presets = await loadBattleMapPresets(layout, mapSession.moduleRef);
+      const preset = presets.find((p) => p.id === data.presetId);
+      if (!preset) {
+        ack?.({ ok: false, code: 'E-MOD-01', message: `模组里没有这个地图预设：${data.presetId}` });
+        return;
+      }
+      spec = {
+        name: preset.name,
+        asset: preset.asset,
+        cols: preset.cols,
+        rows: preset.rows,
+        ftPerCell: preset.ftPerCell,
+        // 调用方传的 hazards/pois 覆盖预设（允许开团前微调）
+        hazards: data.hazards ?? preset.hazards,
+        pois: data.pois ?? preset.pois,
+      };
+    } else {
+      spec = {
+        name: data.name!,
+        asset: data.asset!,
+        cols: data.cols!,
+        rows: data.rows!,
+        ftPerCell: data.ftPerCell ?? 5,
+        hazards: data.hazards,
+        pois: data.pois,
+      };
+    }
+
     await enqueue(me.roomId, async () => {
       const board = await boardFor(me.roomId, sessionId);
       const map = initMap({
-        name: data.name,
-        asset: data.asset,
+        name: spec.name,
+        asset: spec.asset,
         grid: {
-          cols: data.cols,
-          rows: data.rows,
-          ftPerCell: data.ftPerCell ?? 5,
+          cols: spec.cols,
+          rows: spec.rows,
+          ftPerCell: spec.ftPerCell,
         },
         pcs: Object.keys(board.pcs).map((id) => ({ id })),
         monsters: Object.values(board.monsters ?? {}).map((m) => ({
           id: m.id,
           ...(m.speedFt !== undefined ? { speedFt: m.speedFt } : {}),
         })),
-        hazards: data.hazards ?? [],
-        pois: data.pois ?? [],
+        hazards: spec.hazards ?? [],
+        pois: spec.pois ?? [],
       });
       // 记住所属模组：前端要用它拼资源地址
       const mapWithModule = {
@@ -1236,6 +1291,101 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
    * 切场景 + 记一条事实（去重）。城镇里的「逛街/打听消息」仍走正常对话与检定，
    * 这里只负责「到了哪」——避免把地点交互变成一堆点击式 UI。
    */
+  /**
+   * 在地图上加标记（M17 续作）：Host 点格子录入地点或陷阱。
+   *
+   * 为什么不做「预置坐标」：坐标必须对着图摆，凭空写会摆错，摆错的陷阱
+   * 比没有更糟。所以预设只给网格与底图，标记由 Host 在界面点着加。
+   */
+  async function handleMapAddMark(
+    socket: Socket,
+    data: AddMapMarkPayload,
+    ack: Ack,
+  ): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '仅 Host/副 Host 可编辑地图标记' });
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    let failure: { message: string } | null = null;
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      if (!board.map) {
+        failure = { message: '当前没有地图' };
+        return;
+      }
+      const cell = data.cell;
+      const inBounds =
+        cell.col >= 0 &&
+        cell.row >= 0 &&
+        cell.col < board.map.grid.cols &&
+        cell.row < board.map.grid.rows;
+      if (!inBounds) {
+        failure = { message: '坐标超出地图范围' };
+        return;
+      }
+      const suffix = Date.now().toString(36).slice(-4);
+      const next =
+        data.kind === 'hazard'
+          ? {
+              ...board.map,
+              hazards: [
+                ...board.map.hazards,
+                {
+                  id: `h-${suffix}`,
+                  name: data.name,
+                  kind: 'trap' as const,
+                  cell,
+                  ...(data.dc !== undefined ? { dc: data.dc } : {}),
+                  ...(data.saveAbility !== undefined ? { saveAbility: data.saveAbility } : {}),
+                  ...(data.damageExpr !== undefined ? { damageExpr: data.damageExpr } : {}),
+                  revealed: false,
+                  spent: false,
+                },
+              ],
+            }
+          : {
+              ...board.map,
+              pois: [
+                ...board.map.pois,
+                {
+                  id: `p-${suffix}`,
+                  name: data.name,
+                  kind: 'location' as const,
+                  cell,
+                  acts: [],
+                  ...(data.sceneName !== undefined ? { sceneName: data.sceneName } : {}),
+                  ...(data.hint !== undefined ? { hint: data.hint } : {}),
+                },
+              ],
+            };
+      const lock = applyStatePatch(board, { map: next }, board.version);
+      if (!lock.ok) {
+        emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.current });
+        return;
+      }
+      stateBoards.set(sessionId, lock.next);
+      await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+      emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.next });
+    });
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      return;
+    }
+    ack?.({ ok: true });
+  }
+
   async function handleMapTravel(socket: Socket, data: MapTravelPayload, ack: Ack): Promise<void> {
     const me = presence.get(socket.id);
     if (!me) {

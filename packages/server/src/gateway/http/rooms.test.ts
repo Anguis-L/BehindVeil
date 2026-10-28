@@ -342,7 +342,15 @@ describe('路由分离：玩家端点免令牌', () => {
     expect(body.name).toBe('玩家可见房');
     expect(body.inviteCode).toBeUndefined();
     expect(body.hostToken).toBeUndefined();
-    expect(Object.keys(body).sort()).toEqual(['activeSessionId', 'id', 'memberLimit', 'name']);
+    // moduleRef 是 2026-10-29 加的：前端要据此拼地图底图与地图预设的地址。
+    // 它不敏感（模组名本来就在系统消息里可见），但仍不能出现邀请码/hostToken。
+    expect(Object.keys(body).sort()).toEqual([
+      'activeSessionId',
+      'id',
+      'memberLimit',
+      'moduleRef',
+      'name',
+    ]);
   });
 
   it('GET /rooms/:id/messages 免令牌可访问（历史不含暗骰）', async () => {
