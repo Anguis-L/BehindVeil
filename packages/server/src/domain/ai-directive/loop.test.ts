@@ -335,22 +335,16 @@ describe('检定闭环（TC-FR-05-001 编排侧）', () => {
 });
 
 describe('检定循环上限（TC-FR-05-006/007）', () => {
-  it('同一请求内第 4 块被拦：前 3 次执行，剩余请求强制收尾', async () => {
-    const h = harness([
-      {
-        chunks: [
-          fence(checkJson()),
-          fence(checkJson({ skill: '聆听' })),
-          fence(checkJson({ skill: '图书馆' })),
-          fence(checkJson({ skill: '撬锁' })),
-        ],
-      },
-      { chunks: ['你收起工具，离开书房。'] },
-    ]);
+  it('同一请求内第 N+1 块被拦：前 N 次执行，剩余请求强制收尾', async () => {
+    // 断言「上限 + 1 被拦」这个性质，不写死具体数字——上限调过（3→6）不该让用例失效
+    const skills = ['侦查', '聆听', '图书馆', '撬锁', '会计', '话术', '潜行', '攀爬'];
+    const blocks = Array.from({ length: MAX_CHECKS_PER_TURN + 1 }, (_, i) =>
+      fence(checkJson({ skill: skills[i % skills.length]! })),
+    );
+    const h = harness([{ chunks: blocks }, { chunks: ['你收起工具，离开书房。'] }]);
     await runAiTurn(1, h.ports);
 
-    expect(MAX_CHECKS_PER_TURN).toBe(3);
-    expect(h.dice).toHaveLength(3);
+    expect(h.dice).toHaveLength(MAX_CHECKS_PER_TURN);
     expect(h.alerts).toHaveLength(1);
     expect(h.alerts[0]).toMatchObject({ code: 'E-AI-01' });
     expect(h.alerts[0]!.message).toContain('上限');
@@ -363,31 +357,30 @@ describe('检定循环上限（TC-FR-05-006/007）', () => {
     expect(h.emptyTurns).toBe(0); // 收尾段有可见叙事 → 不提示玩家
   });
 
-  it('上限跨请求累计：三次续写后第四次请求仍出指令 → 拦下并收尾', async () => {
-    const h = harness([
-      { chunks: [fence(checkJson({ skill: '侦查' }))] },
-      { chunks: [fence(checkJson({ skill: '聆听' }))] },
-      { chunks: [fence(checkJson({ skill: '图书馆' }))] },
-      { chunks: [fence(checkJson({ skill: '撬锁' }))] },
-      { chunks: ['你收手。'] },
-    ]);
+  it('上限跨请求累计：第 N+1 次请求仍出指令 → 拦下并收尾', async () => {
+    const skills = ['侦查', '聆听', '图书馆', '撬锁', '会计', '话术', '潜行', '攀爬'];
+    const scripts = Array.from({ length: MAX_CHECKS_PER_TURN + 1 }, (_, i) => ({
+      chunks: [fence(checkJson({ skill: skills[i % skills.length]! }))],
+    }));
+    scripts.push({ chunks: ['你收手。'] });
+    const h = harness(scripts);
     await runAiTurn(1, h.ports);
 
-    expect(h.dice).toHaveLength(3);
+    expect(h.dice).toHaveLength(MAX_CHECKS_PER_TURN);
     expect(h.alerts).toHaveLength(1);
     expect(h.alerts[0]!.message).toContain('上限');
-    expect(h.calls).toHaveLength(5);
-    expect(h.calls[4]!.messages.some((m) => m.content === NO_MORE_CHECKS_META)).toBe(true);
+    // N 次执行 + 1 次越限 + 1 次强制收尾
+    expect(h.calls).toHaveLength(MAX_CHECKS_PER_TURN + 2);
+    const last = h.calls[h.calls.length - 1]!;
+    expect(last.messages.some((m) => m.content === NO_MORE_CHECKS_META)).toBe(true);
   });
 
   it('收尾请求仍出指令：只告警不再续写（请求数有界）', async () => {
-    const h = harness([
-      { chunks: [fence(checkJson()), fence(checkJson()), fence(checkJson()), fence(checkJson())] },
-      { chunks: [fence(checkJson()), '你罢手。'] },
-    ]);
+    const many = Array.from({ length: MAX_CHECKS_PER_TURN + 1 }, () => fence(checkJson()));
+    const h = harness([{ chunks: many }, { chunks: [fence(checkJson()), '你罢手。'] }]);
     await runAiTurn(1, h.ports);
 
-    expect(h.dice).toHaveLength(3);
+    expect(h.dice).toHaveLength(MAX_CHECKS_PER_TURN);
     expect(h.alerts).toHaveLength(2); // 第一请求拦 1 次 + 收尾请求再拦 1 次
     expect(h.calls).toHaveLength(2); // 收尾请求 executedHere=0 → 结束
   });
@@ -567,14 +560,14 @@ describe('失败块留档（T-M3-07，测试文档 §12.4）', () => {
 
     const limit = harness([
       {
-        chunks: [fence(checkJson()), fence(checkJson()), fence(checkJson()), fence(checkJson())],
+        chunks: Array.from({ length: MAX_CHECKS_PER_TURN + 1 }, () => fence(checkJson())),
       },
       { chunks: ['收尾。'] },
     ]);
     await runAiTurn(1, limit.ports);
 
-    // 4 块：3 块执行成功，第 4 块被上限拦截——成功与拦截都不属于「解析失败」
-    expect(limit.dice).toHaveLength(3);
+    // 上限 + 1 块：前 N 块执行成功，第 N+1 块被上限拦截——成功与拦截都不属于「解析失败」
+    expect(limit.dice).toHaveLength(MAX_CHECKS_PER_TURN);
     expect(limit.records).toHaveLength(0);
   });
 });

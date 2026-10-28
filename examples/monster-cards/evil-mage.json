@@ -1,0 +1,12 @@
+{
+  "id": "evil-mage",
+  "name": "邪恶法师",
+  "cr": "1",
+  "ac": 12,
+  "hpExpr": "5d8",
+  "attackBonus": 1,
+  "damageExpr": "1d8-1",
+  "notes": "远程放法术，近身就退",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

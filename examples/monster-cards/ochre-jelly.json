@@ -1,0 +1,12 @@
+{
+  "id": "ochre-jelly",
+  "name": "赭色黏液",
+  "cr": "2",
+  "ac": 8,
+  "hpExpr": "6d10+12",
+  "attackBonus": 4,
+  "damageExpr": "2d6+2",
+  "notes": "分裂、腐蚀，怕火与冷",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

@@ -1,0 +1,12 @@
+{
+  "id": "bugbear",
+  "name": "熊地精",
+  "cr": "1",
+  "ac": 16,
+  "hpExpr": "5d8+5",
+  "attackBonus": 4,
+  "damageExpr": "2d8+2",
+  "notes": "高大凶暴，擅长偷袭；被围时会硬拼",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

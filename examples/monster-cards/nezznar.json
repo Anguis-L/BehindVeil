@@ -1,0 +1,12 @@
+{
+  "id": "nezznar",
+  "name": "内兹纳（黑蜘蛛）",
+  "cr": "2",
+  "ac": 11,
+  "hpExpr": "6d8",
+  "attackBonus": 1,
+  "damageExpr": "1d6-1",
+  "notes": "卓尔法师，先用黑暗与蛛网控场",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

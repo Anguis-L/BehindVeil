@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GenericRuleSchema } from '@behindveil/shared';
 import {
   executeCheck,
+  executeHp,
   executeResource,
   type CheckExecutorDeps,
   type PcRoster,
@@ -193,6 +194,15 @@ describe('generic 规则书检定（v3 FR-40：骰型/方向全配置化）', ()
   });
 });
 
+const GOBLIN = {
+  id: 'goblin-1',
+  name: '地精',
+  ac: 15,
+  hp: { max: 7, current: 7 },
+  attackBonus: 4,
+  damageExpr: '1d6+2',
+};
+
 const dnd5eBook = createRuleBook('dnd5e');
 
 describe('5e 攻击检定加熟练加值（M14 战斗修正）', () => {
@@ -349,5 +359,111 @@ describe('executeResource（T-M12-02，FR-38）', () => {
     expect(
       executeResource({ op: 'resource', target: 'pc:m1', name: '箭矢', delta: 0 }, deps),
     ).toMatchObject({ ok: false });
+  });
+});
+
+describe('怪物目标（M15 战斗闭环）', () => {
+  it('怪物发起攻击：用它的攻击加值掷，而不是被打 PC 的属性', () => {
+    const r = executeCheck(
+      directive({ target: 'mon:goblin-1', skill: '弯刀', kind: 'attack', dc: 16 }),
+      deps({ monsters: { 'goblin-1': GOBLIN }, rulebook: dnd5eBook, random: fixed(10) }),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    // attackBonus 4 + d20 面值 10 → 骰式应为 1d20+4>=16
+    expect(r.roll.expr).toBe('1d20+4>=16');
+    expect(r.pcName).toBe('地精');
+  });
+
+  it('怪物攻击加值为 0 时骰式不带符号（骰式文法不接受 +0 之外的多余符号）', () => {
+    const zero = { ...GOBLIN, attackBonus: 0 };
+    const r = executeCheck(
+      directive({ target: 'mon:goblin-1', skill: '抓咬', kind: 'attack', dc: 12 }),
+      deps({ monsters: { 'goblin-1': zero }, rulebook: dnd5eBook, random: fixed(10) }),
+    );
+    expect(r.ok && r.roll.expr).toBe('1d20>=12');
+  });
+
+  it('桌上没有这只怪物 → E-AI-01（不静默掷骰）', () => {
+    const r = executeCheck(
+      directive({ target: 'mon:ghost', skill: '抓咬', kind: 'attack', dc: 12 }),
+      deps({ monsters: {}, rulebook: dnd5eBook }),
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toContain('桌上没有这只怪物');
+  });
+
+  it('PC 攻击怪物：damage 指向 mon:<id> 并掷出伤害', () => {
+    const board = {
+      version: 1,
+      pcs: {},
+      scene: { name: '', time: '', publicDesc: '' },
+      facts: [],
+      monsters: { 'goblin-1': GOBLIN },
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const r = executeHp(
+      { op: 'damage', target: 'mon:goblin-1', expr: '1d8+3' },
+      { board, rulebook: dnd5eBook, random: fixed(4) },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.key).toBe('mon:goblin-1');
+    expect(r.roll.total).toBe(7);
+    expect(r.pcName).toBe('地精');
+  });
+
+  it('对怪物治疗被拒（怪物不需要回血）', () => {
+    const board = {
+      version: 1,
+      pcs: {},
+      scene: { name: '', time: '', publicDesc: '' },
+      facts: [],
+      monsters: { 'goblin-1': GOBLIN },
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const r = executeHp(
+      { op: 'heal', target: 'mon:goblin-1', expr: '1d4' },
+      { board, rulebook: dnd5eBook, random: fixed(2) },
+    );
+    expect(r.ok).toBe(false);
+  });
+});
+
+describe('攻击技能名兜底（M15）', () => {
+  const withAttackValue = (value: number, pb: number, skillFound = false): PcRoster => ({
+    skillValue: () =>
+      skillFound
+        ? { found: true, value, name: '阿尔德里克', proficiencyBonus: pb }
+        : { found: false, reason: 'skill-not-found' },
+    attackValue: () => ({ found: true, value, name: '阿尔德里克', proficiencyBonus: pb }),
+  });
+
+  it('技能名「攻击」查不到时，攻击回退到力量/敏捷 + 熟练（而不是直接失败）', () => {
+    const r = executeCheck(
+      directive({ target: 'pc:alice', skill: '攻击', kind: 'attack', dc: 15 }),
+      deps({ roster: withAttackValue(3, 2), rulebook: dnd5eBook, random: fixed(10) }),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.roll.expr).toBe('1d20+5>=15');
+  });
+
+  it('非攻击检定不回退（潜行查不到就是查不到）', () => {
+    const r = executeCheck(
+      directive({ target: 'pc:alice', skill: '不存在的技能', kind: 'ability', dc: 15 }),
+      deps({ roster: withAttackValue(3, 2), rulebook: dnd5eBook }),
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toContain('无技能');
+  });
+
+  it('名册没有 attackValue 实现时保持旧行为（向后兼容）', () => {
+    const r = executeCheck(
+      directive({ target: 'pc:alice', skill: '攻击', kind: 'attack', dc: 15 }),
+      deps({ roster: rosterOf(60), rulebook: dnd5eBook }),
+    );
+    // rosterOf 恒返回 found:true，所以这里会正常掷——只验证不抛错
+    expect(r.ok).toBe(true);
   });
 });

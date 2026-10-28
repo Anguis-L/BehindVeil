@@ -1,0 +1,12 @@
+{
+  "id": "owlbear",
+  "name": "枭熊",
+  "cr": "3",
+  "ac": 13,
+  "hpExpr": "7d10+21",
+  "attackBonus": 7,
+  "damageExpr": "1d10+5",
+  "notes": "领地意识极强，先吼一声再扑",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

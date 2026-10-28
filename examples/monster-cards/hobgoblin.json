@@ -1,0 +1,12 @@
+{
+  "id": "hobgoblin",
+  "name": "大地精",
+  "cr": "1/2",
+  "ac": 18,
+  "hpExpr": "2d8+2",
+  "attackBonus": 3,
+  "damageExpr": "1d8+1",
+  "notes": "纪律性强，结阵作战，会用盾",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

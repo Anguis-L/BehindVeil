@@ -1,0 +1,12 @@
+{
+  "id": "giant-spider",
+  "name": "巨型蜘蛛",
+  "cr": "1",
+  "ac": 14,
+  "hpExpr": "4d10+4",
+  "attackBonus": 5,
+  "damageExpr": "1d8+3",
+  "notes": "结网伏击，咬中带毒",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

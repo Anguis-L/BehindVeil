@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DirectiveStreamScanner, type DirectiveScanEvent } from './scan.js';
 import { FEW_SHOT_EXAMPLES, MAX_CHECKS_PER_TURN, NO_MORE_CHECKS_META } from './loop.js';
+import { META_INSTRUCTION } from '../../pipeline/stages.js';
 
 /**
  * 少样本示例自检（2026-10-27，magpie 接入实测后补）。
@@ -89,7 +90,13 @@ describe('收尾元指令不变式', () => {
     expect(NO_MORE_CHECKS_META).toContain('纯叙事');
   });
 
-  it('每轮指令上限为 3（TDD §5.4）', () => {
-    expect(MAX_CHECKS_PER_TURN).toBe(3);
+  it('元指令里写明的上限与常量一致（防两处漂移）', () => {
+    // 2026-10-28 踩过：把常量 3→6 改了，元指令里的「最多 3 条」忘改，
+    // 模型被告知的上限和实际执行上限不一致。
+    expect(META_INSTRUCTION).toContain('最多 ' + MAX_CHECKS_PER_TURN + ' 条指令');
+  });
+
+  it('每轮指令上限为 6（多敌人遭遇：3 战斗者 × 攻击+伤害）', () => {
+    expect(MAX_CHECKS_PER_TURN).toBe(6);
   });
 });

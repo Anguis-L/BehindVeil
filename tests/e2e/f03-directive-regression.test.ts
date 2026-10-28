@@ -442,9 +442,13 @@ describe('F-03：50 轮指令解析回归（TC-FR-05-011）', () => {
       }
 
       const total = stats();
-      // 剧本口径：59 个计分母的指令块，其中 2 个畸形块失败 → 57/59 ≈ 96.6%
-      expect(total.attempts).toBe(59);
-      expect(total.successes).toBe(57);
+      // 剧本口径：61 个计分母的指令块，其中 2 个畸形块失败 → 59/61 ≈ 96.7%
+      //
+      // 2026-10-28 由 59/57 上调：回合内指令上限 3 → 6（多敌人战斗实测，见
+      // loop.ts MAX_CHECKS_PER_TURN 注释），原先被上限拦下的 2 个块现在会执行，
+      // 因此进入分母。上限拦截本就不算「解析失败」，所以失败数仍是 2。
+      expect(total.attempts).toBe(61);
+      expect(total.successes).toBe(59);
       expect(total.rate).toBeGreaterThanOrEqual(0.95);
 
       // 失败块留档（测试文档 §12.4）：两条，带原始文本与原因

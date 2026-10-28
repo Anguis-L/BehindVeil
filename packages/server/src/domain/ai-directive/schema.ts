@@ -16,13 +16,35 @@ const PcTargetSchema = z
   .trim()
   .regex(/^pc:.+$/, 'target 必须是 "pc:<标识>" 形式');
 
+/**
+ * 怪物目标（M15 战斗闭环）：`mon:<实例 id>`，如 `mon:goblin-1`。
+ *
+ * 两种用途要分清（同一字段两个角色，靠 op 区分）：
+ * - `check` 的 target 是**掷骰方**——传 mon: 表示由这只怪物发起攻击
+ *   （骰式用它的 attackBonus，而不是被打 PC 的属性）；
+ * - `damage` 的 target 是**受伤方**——传 mon: 表示怪物掉血。
+ *
+ * 没有怪物实体之前，KP 只能把「玩家打中地精」的伤害算到玩家自己头上，
+ * 而「地精打玩家」又用被打玩家的属性掷骰（2026-10-28 实测两支都犯过）。
+ */
+const MonTargetSchema = z
+  .string()
+  .trim()
+  .regex(/^mon:.+$/, 'target 必须是 "pc:<标识>" 或 "mon:<怪物标识>" 形式');
+
+/** 可作掷骰方/受伤方的目标：PC 或怪物 */
+const AnyTargetSchema = z.union([PcTargetSchema, MonTargetSchema]);
+
 /** 5e 判定种类（FR-21）：AI 需指定攻击才能触发 nat20/nat1 面值规则 */
 const DND5E_CHECK_KINDS = ['ability', 'save', 'attack', 'initiative'] as const;
 
 export const CheckDirectiveSchema = z.strictObject({
   op: z.literal('check'),
-  /** 检定目标 PC（谁掷骰取谁的技能值） */
-  target: PcTargetSchema,
+  /**
+   * 掷骰方：传 pc: 取该 PC 的技能/属性修正；传 mon: 表示怪物发起攻击
+   * （用怪物的攻击加值，skill 字段此时可写「攻击」等说明性内容）。
+   */
+  target: AnyTargetSchema,
   /** 技能名，如「侦查」/「察觉」；数值不入指令 */
   skill: z.string().trim().min(1),
   /** 成功档位，缺省 normal（COC7 常规成功；5e 用来推定缺省 DC） */
@@ -50,7 +72,8 @@ const ExprSchema = z.string().trim().min(1).max(64);
 
 export const DamageDirectiveSchema = z.strictObject({
   op: z.literal('damage'),
-  target: PcTargetSchema,
+  /** 受伤方：pc:<id> 或 mon:<id> */
+  target: AnyTargetSchema,
   /** 伤害表达式，如 1d8+2（服务端掷骰；不带判定后缀） */
   expr: ExprSchema,
   label: z.string().trim().min(1).optional(),

@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { MAX_CHECKS_PER_TURN } from '../domain/ai-directive/loop.js';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -338,29 +339,29 @@ describe('防篡改端到端（TC-FR-05-008）', () => {
 });
 
 describe('循环上限端到端（TC-FR-05-007）', () => {
-  it('单次响应内 4 个指令块：前 3 块掷骰，第 4 块被拦并强制收尾', async () => {
-    const srv = await startAiServer([
+  it('单次响应内 N+1 个指令块：前 N 块掷骰，第 N+1 块被拦并强制收尾', async () => {
+    // 上限从 3 提到 6（2026-10-28 多敌人战斗实测），所以这里按常量生成 N+1 个块，
+    // 断言「上限 + 1 被拦」这个性质而不是写死 3/4。
+    // 只用角色卡上确实有的技能：查无技能会失败、不计入上限，测不出上限行为
+    const skills = ['侦查', '聆听', '图书馆使用'];
+    const blocks: Array<{ delta?: string; directive?: unknown; stop?: boolean }> = [
       { delta: '连续排查。\n' },
-      { directive: { ...check, skill: '侦查' } },
-      { delta: '\n' },
-      { directive: { ...check, skill: '聆听' } },
-      { delta: '\n' },
-      { directive: { ...check, skill: '图书馆使用' } },
-      { delta: '\n' },
-      { directive: { ...check, skill: '撬锁' } },
-      // 第 4 块被拦后本轮请求即结束；强制收尾是**下一次**请求，剧本要给它真内容
-      // （否则收尾回包为空，会被 2026-10-08 的空回包不落盘规则吞掉 done）。
-      { stop: true },
-      { delta: '收工。' },
-      { stop: true },
-    ]);
+    ];
+    for (let i = 0; i < MAX_CHECKS_PER_TURN + 1; i += 1) {
+      if (i > 0) blocks.push({ delta: '\n' });
+      blocks.push({ directive: { ...check, skill: skills[i % skills.length] } });
+    }
+    // 第 N+1 块被拦后本轮请求即结束；强制收尾是**下一次**请求，剧本要给它真内容
+    // （否则收尾回包为空，会被 2026-10-08 的空回包不落盘规则吞掉 done）。
+    blocks.push({ stop: true }, { delta: '收工。' }, { stop: true });
+    const srv = await startAiServer(blocks as never);
     const hostFeed = collect(srv.host);
 
     srv.player.emit('msg:send', { type: 'ic', content: '我把房间翻个底朝天。' });
     await waitFor(() => hostFeed.dones.length >= 2, 4000, '强制收尾的 narration:done');
 
     const dice = hostFeed.msgs.filter((m) => m.type === 'dice');
-    expect(dice).toHaveLength(3); // 第 4 块被拦
+    expect(dice).toHaveLength(MAX_CHECKS_PER_TURN); // 第 N+1 块被拦
     expect(hostFeed.errors.some((e) => e.code === 'E-AI-01' && e.message.includes('上限'))).toBe(
       true,
     );

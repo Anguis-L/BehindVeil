@@ -1,0 +1,12 @@
+{
+  "id": "ash-zombie",
+  "name": "灰烬僵尸",
+  "cr": "1/4",
+  "ac": 8,
+  "hpExpr": "3d8+9",
+  "attackBonus": 3,
+  "damageExpr": "1d6+1",
+  "notes": "行动迟缓但打不死，见光会扑",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

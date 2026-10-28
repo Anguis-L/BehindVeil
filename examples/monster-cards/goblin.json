@@ -1,0 +1,12 @@
+{
+  "id": "goblin",
+  "name": "地精",
+  "cr": "1/4",
+  "ac": 15,
+  "hpExpr": "2d6",
+  "attackBonus": 4,
+  "damageExpr": "1d6+2",
+  "notes": "小型类人生物；打不过就跑，喜欢埋伏与放冷箭",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

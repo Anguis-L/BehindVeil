@@ -69,6 +69,8 @@ export function applyStatePatch(
     pcs: patch.pcs ? { ...board.pcs, ...patch.pcs } : board.pcs,
     scene: patch.scene ?? board.scene,
     facts: patch.facts ?? board.facts,
+    // 怪物集合（M15）：整表替换语义（Host 增删改都走这里）
+    monsters: patch.monsters ?? board.monsters,
     updatedAt: new Date().toISOString(),
   });
   return { ok: true, next };

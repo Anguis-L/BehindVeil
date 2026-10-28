@@ -462,7 +462,7 @@ describe('S7 硬顶回退（TC-FR-03-003）', () => {
       session: {
         ...settings,
         maxHistoryMessages: 40,
-        contextWindowTokens: 1_200,
+        contextWindowTokens: 2_000,
         outputReserveTokens: 200,
       },
       messages,
@@ -476,8 +476,8 @@ describe('S7 硬顶回退（TC-FR-03-003）', () => {
       fallbackRounds: number;
       finalHistoryLength: number;
     };
-    expect(s7.hardCap).toBe(1_000);
-    expect(s7.totalTokens).toBeLessThanOrEqual(1_000);
+    expect(s7.hardCap).toBe(1_800);
+    expect(s7.totalTokens).toBeLessThanOrEqual(1_800);
     expect(s7.overBudget).toBe(false);
     // 确有回退：裁剪轮数 > 0，且历史被裁掉（不是原样保留 40 条）
     expect(s7.fallbackRounds).toBeGreaterThan(0);

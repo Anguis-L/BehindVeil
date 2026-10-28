@@ -42,8 +42,15 @@ import { DirectiveStreamScanner, type DirectiveScanEvent } from './scan.js';
  * 本模块为领域层纯编排：广播/持久化/告警经 ports 注入，不 import gateway（TDD §1.2）。
  */
 
-/** 每轮（一次 AI 回合）允许执行的指令上限（TDD §5.4 循环上限 3 次/轮；T-M8-03 起含全部 op） */
-export const MAX_CHECKS_PER_TURN = 3;
+/**
+ * 每轮允许执行的指令上限（原 TDD §5.4 定 3）。
+ *
+ * 2026-10-28 实测上调 3 → 6：一场多敌人遭遇里，KP 要给「每个战斗者一次攻击 +
+ * 命中后各自的伤害」发指令，3 条根本不够——20 轮实跑里「指令循环已达上限」
+ * 出现 5 次，玩家看到的是「敌人打了你但没掉血」。6 条能覆盖 3 个战斗者 ×
+ * (攻击 + 伤害)，再多的场面本来也该拆成多轮。
+ */
+export const MAX_CHECKS_PER_TURN = 6;
 
 /** 第 4 条指令被拦后注入的收尾元指令（TC-FR-05-007） */
 export const NO_MORE_CHECKS_META =
@@ -275,8 +282,11 @@ export async function runAiTurn(
           return;
         }
         if (ev.directive.op === 'check') {
+          const boardNow = ports.getBoard();
           const result = executeCheck(ev.directive, {
             roster: ports.roster,
+            // 怪物发起攻击时用它的攻击加值（target=mon:<id>）
+            ...(boardNow?.monsters !== undefined ? { monsters: boardNow.monsters } : {}),
             rulebook: ports.rulebook,
             random: ports.random,
           });

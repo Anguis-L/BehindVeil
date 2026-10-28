@@ -19,6 +19,10 @@ export interface DataLayout {
   readonly configFile: string;
   readonly roomsDir: string;
   readonly cardsDir: string;
+  /** 怪物卡库（M15）：一张卡是一个模板，放到桌上才生成实例 */
+  readonly monsterCardsDir: string;
+  /** 人物卡库（M15）：玩家自建/保存的 PC 卡，按 id 存 JSON */
+  readonly pcCardsDir: string;
   readonly modulesDir: string;
   readonly logsDir: string;
   /** 服务端运行时元数据目录（v3；热备游标、M11 全局索引） */
@@ -53,6 +57,8 @@ export function createDataLayout(root: string): DataLayout {
     configFile: join(root, 'config.yaml'),
     roomsDir,
     cardsDir: join(root, 'cards'),
+    monsterCardsDir: join(root, 'monster-cards'),
+    pcCardsDir: join(root, 'pc-cards'),
     modulesDir: join(root, 'modules'),
     logsDir: join(root, 'logs'),
     indexDir: join(root, 'index'),

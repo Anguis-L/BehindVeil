@@ -1,0 +1,12 @@
+{
+  "id": "stirge",
+  "name": "吸血蚊",
+  "cr": "1/8",
+  "ac": 14,
+  "hpExpr": "1d4",
+  "attackBonus": 5,
+  "damageExpr": "1d4+3",
+  "notes": "贴上来吸血，吸饱就飞走",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

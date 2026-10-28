@@ -42,6 +42,7 @@ import type { LlmAdapter } from '../domain/llm.js';
 import { applyStatePatch, readStateBoard, saveStateBoard } from '../domain/stateboard/board.js';
 import {
   hpPatch,
+  monsterHpPatch,
   narrativePatch,
   resourcePatch,
   sanityLossPatch,
@@ -1207,6 +1208,27 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
               let applied: { before: number; after: number } | null = null;
               await enqueue(roomId, async () => {
                 const board = await boardFor(roomId, sessionId);
+
+                // 怪物掉血（M15）：key 形如 mon:<id>，与 PC 分支分开处理
+                if (key.startsWith('mon:')) {
+                  const monsterPatch = monsterHpPatch(board, key, kind, roll);
+                  if (!monsterPatch.ok) return;
+                  const lock = applyStatePatch(board, monsterPatch.patch, board.version);
+                  if (!lock.ok) {
+                    emitChecked(io.to(`room:${roomId}`), 'state:broadcast', {
+                      stateBoard: lock.current,
+                    });
+                    return;
+                  }
+                  stateBoards.set(sessionId, lock.next);
+                  await saveStateBoard(layout, roomId, sessionId, lock.next);
+                  emitChecked(io.to(`room:${roomId}`), 'state:broadcast', {
+                    stateBoard: lock.next,
+                  });
+                  applied = { before: monsterPatch.before, after: monsterPatch.after };
+                  return;
+                }
+
                 const produced = hpPatch(board, key, kind, roll);
                 if (!produced.ok) return;
                 const pc = board.pcs[key];

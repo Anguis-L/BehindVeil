@@ -1,5 +1,6 @@
 import type { CheckOp, DiceKind, StateBoard } from '@behindveil/shared';
 import type { ParsedRoll } from '../dice/evaluator.js';
+import type { Monsters } from '@behindveil/shared';
 import { rollDice } from '../dice/evaluator.js';
 import { createCsprngRandom, type RandomSource } from '../dice/random.js';
 import { DiceExpressionError, parseDiceExpr } from '../dice/parser.js';
@@ -39,10 +40,20 @@ export type RosterLookup =
  */
 export interface PcRoster {
   skillValue(target: string, skill: string): RosterLookup;
+  /**
+   * 攻击兜底（可选，M15）：技能名查不到且 kind='attack' 时用它掷攻击。
+   * 缺省时行为不变（查无技能即失败）。
+   */
+  attackValue?(target: string): RosterLookup;
 }
 
 export interface CheckExecutorDeps {
   roster: PcRoster;
+  /**
+   * 状态板里的怪物集合（M15，可选）：`check` 的 target 为 `mon:<id>` 时，
+   * 用该怪物的 attackBonus 掷攻击，而不是被打 PC 的属性。
+   */
+  monsters?: Monsters;
   rulebook?: RuleBook;
   random?: RandomSource;
 }
@@ -70,7 +81,29 @@ const DEFAULT_RULEBOOK = createRuleBook('coc7');
  * 名册查无 PC / 无此技能属 AI 产出无效指令，归 E-AI-01，由调用方计入 R-01。
  */
 export function executeCheck(directive: CheckDirective, deps: CheckExecutorDeps): CheckExecution {
-  const lookup = deps.roster.skillValue(directive.target, directive.skill);
+  // 怪物发起攻击（M15）：target = mon:<id>，骰式用怪物的攻击加值。
+  if (directive.target.startsWith('mon:')) {
+    const id = directive.target.slice('mon:'.length);
+    const monster = deps.monsters?.[id];
+    if (!monster) {
+      return { ok: false, code: 'E-AI-01', reason: `桌上没有这只怪物：${directive.target}` };
+    }
+    const dc = directive.dc ?? DND5E_DEFAULT_DC[directive.difficulty];
+    const expr = `1d20${modSuffix(monster.attackBonus)}>=${dc}`;
+    const roll = rollDice(expr, {
+      random: deps.random ?? createCsprngRandom(),
+      rulebook: deps.rulebook ?? DEFAULT_RULEBOOK,
+      kind: 'attack',
+    });
+    return { ok: true, roll, pcName: monster.name, skillValue: monster.attackBonus };
+  }
+
+  let lookup = deps.roster.skillValue(directive.target, directive.skill);
+  // 攻击兜底（M15）：KP 常把「攻击」「近战」当技能名写，名册里没有这个键。
+  // 5e 口径下武器攻击用力量/敏捷取高 + 熟练，所以回退到 attackValue 而不是直接失败。
+  if (!lookup.found && directive.kind === 'attack' && deps.roster.attackValue) {
+    lookup = deps.roster.attackValue(directive.target);
+  }
   if (!lookup.found) {
     return {
       ok: false,
@@ -125,10 +158,15 @@ export function executeCheck(directive: CheckDirective, deps: CheckExecutorDeps)
   return { ok: true, roll, pcName: lookup.name, skillValue: lookup.value };
 }
 
+/** 修正值后缀：0 → 空串，正数 → `+n`，负数 → `-n`（骰式文法不接受 `+-`） */
+function modSuffix(modifier: number): string {
+  if (modifier === 0) return '';
+  return modifier > 0 ? `+${modifier}` : `${modifier}`;
+}
+
 /** 5e 检定骰式：`1d20+修正>=DC`；修正为零省略、为负改减号（骰式文法无 `+-`） */
 function d20CheckExpr(modifier: number, dc: number): string {
-  if (modifier === 0) return `1d20>=${dc}`;
-  return modifier > 0 ? `1d20+${modifier}>=${dc}` : `1d20${modifier}>=${dc}`;
+  return `1d20${modSuffix(modifier)}>=${dc}`;
 }
 
 /** generic 检定骰式：`<主骰>+修正<op>目标`；修正口径与 d20CheckExpr 相同 */
@@ -168,6 +206,36 @@ export function executeHp(
   deps: EffectExecutorDeps,
 ): HpExecution {
   const board = deps.board;
+
+  // 怪物受伤（M15）：target = mon:<id>，直接在这只怪物身上结算。
+  // 与 PC 分支的区别：怪物没有规则书概念，也不受「5e 卡」限制。
+  if (directive.target.startsWith('mon:')) {
+    const id = directive.target.slice('mon:'.length);
+    const monster = board?.monsters?.[id];
+    if (!board || !monster) {
+      return { ok: false, code: 'E-AI-01', reason: `桌上没有这只怪物：${directive.target}` };
+    }
+    if (directive.op === 'heal') {
+      return { ok: false, code: 'E-AI-01', reason: '治疗只对 PC 生效，怪物不需要回血' };
+    }
+    const rulebook = deps.rulebook ?? DEFAULT_RULEBOOK;
+    let roll: ParsedRoll;
+    try {
+      const parsed = parseDiceExpr(directive.expr);
+      if (parsed.check) {
+        return {
+          ok: false,
+          code: 'E-AI-01',
+          reason: `伤害表达式不应带判定后缀：${directive.expr}`,
+        };
+      }
+      roll = rollDice(directive.expr, { random: deps.random ?? createCsprngRandom(), rulebook });
+    } catch {
+      return { ok: false, code: 'E-AI-01', reason: `无效的伤害表达式：${directive.expr}` };
+    }
+    return { ok: true, key: `mon:${id}`, pcName: monster.name, roll };
+  }
+
   const resolved = resolvePc(board, directive.target.slice('pc:'.length));
   if (!board || !resolved) {
     return { ok: false, code: 'E-AI-01', reason: `名册查无 PC：${directive.target}` };
@@ -225,6 +293,7 @@ export function executeSanity(
   deps: EffectExecutorDeps,
 ): SanityExecution {
   const board = deps.board;
+
   const resolved = resolvePc(board, directive.target.slice('pc:'.length));
   if (!board || !resolved) {
     return { ok: false, code: 'E-AI-01', reason: `名册查无 PC：${directive.target}` };

@@ -200,3 +200,46 @@ export function narrativePatch(
     },
   };
 }
+
+// ---- 怪物血量（M15 战斗闭环）----
+
+export type MonsterHpPatchResult =
+  | {
+      ok: true;
+      patch: StatePatch;
+      before: number;
+      after: number;
+      name: string;
+    }
+  | { ok: false; reason: 'monster-not-found' | 'heal-on-monster' };
+
+/**
+ * 怪物受伤 → state patch（纯函数，不掷骰）。
+ *
+ * `key` 形如 `mon:<id>`。HP clamp 到 [0, max]；归零不自动移出桌上——
+ * 由 KP 用 narrative 或 Host 手动移除，避免「血量到 0 就从玩家视野里消失」
+ * 这种突兀行为（尸体通常还要留在场景里）。
+ */
+export function monsterHpPatch(
+  board: StateBoard,
+  key: string,
+  op: 'damage' | 'heal',
+  roll: ParsedRoll,
+): MonsterHpPatchResult {
+  if (op === 'heal') return { ok: false, reason: 'heal-on-monster' };
+  const id = key.startsWith('mon:') ? key.slice('mon:'.length) : key;
+  const monster = board.monsters?.[id];
+  if (!monster) return { ok: false, reason: 'monster-not-found' };
+
+  const before = monster.hp.current;
+  const after = Math.min(Math.max(before - roll.total, 0), monster.hp.max);
+  return {
+    ok: true,
+    before,
+    after,
+    name: monster.name,
+    patch: {
+      monsters: { ...board.monsters, [id]: { ...monster, hp: { ...monster.hp, current: after } } },
+    },
+  };
+}

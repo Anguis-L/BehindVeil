@@ -19,6 +19,32 @@ import { dnd5eSkillModifier } from '../rulebook/dnd5e.js';
  */
 export function createStateBoardRoster(board: StateBoard | undefined): PcRoster {
   return {
+    /**
+     * 攻击兜底值（M15）：5e 武器攻击 = 力量或敏捷（取高者）+ 熟练加值。
+     *
+     * KP 常用「攻击」「近战」「挥剑」这类词当 skill，名册查不到就整次检定失败——
+     * 实测里玩家因此一整个战斗轮都打不出伤害。这里给一个符合规则的回退口径，
+     * 而不是让攻击凭空失败。
+     */
+    attackValue(target: string): RosterLookup {
+      if (!target.startsWith('pc:')) return { found: false, reason: 'pc-not-found' };
+      const key = target.slice('pc:'.length);
+      const pc = findPc(board, key);
+      if (!pc) return { found: false, reason: 'pc-not-found' };
+      const sheet = pc.pc.sheet;
+      if (sheet.rulebook !== 'dnd5e') return { found: false, reason: 'skill-not-found' };
+      const mod = (score: number): number => Math.floor((score - 10) / 2);
+      const strMod = mod(sheet.abilities.str);
+      const dexMod = mod(sheet.abilities.dex);
+      const best = Math.max(strMod, dexMod);
+      return {
+        found: true,
+        value: best,
+        name: sheet.playerName,
+        proficiencyBonus: sheet.proficiencyBonus,
+      };
+    },
+
     skillValue(target: string, skill: string): RosterLookup {
       if (!target.startsWith('pc:')) return { found: false, reason: 'pc-not-found' };
       const key = target.slice('pc:'.length);

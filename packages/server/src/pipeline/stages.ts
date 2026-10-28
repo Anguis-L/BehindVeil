@@ -35,10 +35,15 @@ export const META_INSTRUCTION =
   '技能检定 {"op":"check","target":"pc:<标识>","skill":"察觉","dc":12}；豁免加 "kind":"save"；' +
   '攻击也是 check 加 "kind":"attack"（dc 填目标护甲，没有 op:"attack"）；' +
   '伤害 {"op":"damage","target":"pc:<标识>","expr":"1d8+3"}。\n' +
-  '**攻击命中后必须紧跟一条 damage 结算伤害**（同一轮内，最多 3 条指令）；' +
+  '**攻击命中后必须紧跟一条 damage 结算伤害**（同一轮内，最多 6 条指令）；' +
   '敌人打中玩家时同样用 damage 指向该 PC——不要让命中只停在叙述上。\n' +
-  '注意 damage 只能扣 PC 的血：敌人、怪物、NPC 的受伤与死亡用叙事交代，' +
-  '不要把玩家自己造成的伤害记到任何一个 PC 身上。\n' +
+  '【怪物】场上怪物在状态板里带 id（mon:xxx）。玩家攻击怪物：check 的 target 用该 PC、' +
+  'dc 填怪物 AC；命中后用 damage 且 target 写 mon:<id> 扣怪物血。' +
+  '怪物攻击玩家：check 的 target 写 mon:<id>（由它掷攻击）、dc 填目标 PC 的 AC，' +
+  '命中后 damage 的 target 写该 PC。\n' +
+  '没有 mon: 目标的敌人（凭空出现的杂兵）用叙事交代死伤，不要记到 PC 身上。\n' +
+  '每轮叙述控制在 250–400 字：只推进一小段，把选择权留给玩家，' +
+  '不要把整场戏一次讲完（实测过长时玩家读不完就跳过，节奏也散了）。' +
   '潜行、搜索、攀爬、说服、辨别线索、攻击、避陷阱等有失败风险的动作都要请求检定，别代玩家决定成败；' +
   '明显能做到或做不到的直接给结果。\n' +
   '玩家想跳过尚未解决的战斗、对话或线索时不要顺着叙述过去，先指出阻碍并要求检定。\n' +
@@ -169,6 +174,21 @@ export const s2State: Stage = (ctx) => {
   if (stateBoard.facts.length > 0) {
     lines.push('【已确立事实】');
     for (const fact of stateBoard.facts) lines.push(`- ${fact}`);
+  }
+
+  // 怪物（M15 战斗闭环）：把桌上活着的怪物连 id 一起给出——
+  // KP 需要 id 才能写 target: "mon:<id>"，否则只能叙述，伤害无处落地。
+  const monsters = Object.values(stateBoard.monsters ?? {});
+  if (monsters.length > 0) {
+    lines.push('【场上怪物】');
+    for (const m of monsters) {
+      const state = m.hp.current <= 0 ? '｜已倒下' : '';
+      const dmg = m.damageExpr ? `｜伤害 ${m.damageExpr}` : '';
+      const notes = m.notes ? `｜${m.notes}` : '';
+      lines.push(
+        `- [mon:${m.id}] ${m.name}｜AC ${m.ac}｜HP ${m.hp.current}/${m.hp.max}｜攻击 +${m.attackBonus}${dmg}${notes}${state}`,
+      );
+    }
   }
 
   // 全空状态板不注入（刚开团/无状态可言）

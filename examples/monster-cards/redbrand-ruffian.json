@@ -1,0 +1,12 @@
+{
+  "id": "redbrand-ruffian",
+  "name": "红标帮暴徒",
+  "cr": "1/2",
+  "ac": 14,
+  "hpExpr": "3d8+3",
+  "attackBonus": 4,
+  "damageExpr": "1d6+2",
+  "notes": "镇上横行的打手，爱以多欺少",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}

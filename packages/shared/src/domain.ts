@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { GenericRuleSchema, NAT20_RULES, RULEBOOK_IDS } from './dice.js';
 import { NarrativeGuidanceSchema, NarrativeProgressSchema } from './narrative.js';
+import { MonstersSchema } from './monster.js';
 
 /**
  * 领域模型骨架（TDD §3.1 Room/Session、§3.3 角色卡、§3.4 世界书、§3.7 状态板）。
@@ -305,6 +306,11 @@ export const StateBoardSchema = z.object({
   scene: StateBoardSceneSchema,
   /** 已确立事实（Host 可维护，注入 prompt） */
   facts: z.array(z.string()),
+  /**
+   * 怪物实例（M15 战斗闭环）。可选而非 default：v3 存量 state.json 无此字段，
+   * 消费侧按空集合处理（与 genericRule / resources 同口径，不改写旧存档结构）。
+   */
+  monsters: MonstersSchema.optional(),
   updatedAt: z.string(),
 });
 export type StateBoard = z.infer<typeof StateBoardSchema>;

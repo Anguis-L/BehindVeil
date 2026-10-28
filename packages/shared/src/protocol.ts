@@ -8,6 +8,7 @@ import {
   StateBoardSceneSchema,
   StateBoardSchema,
 } from './domain.js';
+import { MonstersSchema } from './monster.js';
 
 /**
  * Socket.IO 事件契约（T-M1-04，TDD §4.1/§4.2 + docs/socketio-asyncapi.yaml）。
@@ -78,6 +79,11 @@ export const StatePatchSchema = z.object({
   pcs: z.record(z.string(), StateBoardPcSchema).optional(),
   scene: StateBoardSceneSchema.optional(),
   facts: z.array(z.string()).optional(),
+  /**
+   * 怪物集合（M15）：**整表替换**语义——Host 增删改怪物都走这里。
+   * 与 pcs 的按键合并不同，怪物数量少且常一次性换场，整表更好理解。
+   */
+  monsters: MonstersSchema.optional(),
 });
 export type StatePatch = z.infer<typeof StatePatchSchema>;
 

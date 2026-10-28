@@ -1,0 +1,12 @@
+{
+  "id": "wolf",
+  "name": "狼",
+  "cr": "1/4",
+  "ac": 13,
+  "hpExpr": "2d8+2",
+  "attackBonus": 4,
+  "damageExpr": "2d4+2",
+  "notes": "成群包抄，会拖倒目标",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z"
+}
