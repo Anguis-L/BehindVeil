@@ -10,6 +10,7 @@ import StateBoardPanel from '../components/StateBoardPanel.vue';
 import CardImportPanel from '../components/CardImportPanel.vue';
 import SetupPanel from '../components/SetupPanel.vue';
 import WorldBookEditor from '../components/WorldBookEditor.vue';
+import Dnd2024Panel from '../components/Dnd2024Panel.vue';
 
 const store = useSessionStore();
 const draft = ref('');
@@ -17,7 +18,7 @@ const mode = ref<'ic' | 'ooc'>('ic');
 const listEl = ref<HTMLElement | null>(null);
 
 /** 右栏标签（角色选择已移到主区开局准备，这里只留房内工具面板） */
-type RailTab = 'notes' | 'kp' | 'board' | 'cards' | 'worldbook';
+type RailTab = 'notes' | 'kp' | 'board' | 'cards' | 'worldbook' | 'rules';
 const railTab = ref<RailTab>('board');
 /** 世界书编辑器仅 Host 可见（读写房间世界书，与 KP 控制台同权限级别） */
 const railTabs = computed<Array<{ key: RailTab; label: string }>>(() => [
@@ -25,6 +26,7 @@ const railTabs = computed<Array<{ key: RailTab; label: string }>>(() => [
   { key: 'notes', label: '手记' },
   { key: 'kp', label: 'KP 控制台' },
   { key: 'cards', label: '角色卡' },
+  { key: 'rules', label: '规则辅助' },
   ...(store.role === 'host' ? [{ key: 'worldbook' as const, label: '世界书' }] : []),
 ]);
 
@@ -283,6 +285,7 @@ function senderName(msg: Message): string {
         <!-- 2026-10-09 修复：这里曾是一段内联的「生成 Prompt 预览」简化版，
              导致 KpConsole（管理令牌/开团/剧本选择/角色概览/AI 设置）整块没上屏 -->
         <KpConsole v-else-if="railTab === 'kp'" />
+        <Dnd2024Panel v-else-if="railTab === 'rules'" />
         <p v-else class="bv-room__rail-hint">
           {{ railTabs.find((t) => t.key === railTab)?.label }}（建设中）
         </p>
