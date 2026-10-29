@@ -18,6 +18,7 @@ export * from './narrative.js';
 export * from './monster.js';
 export * from './battlemap.js';
 export * from './combat.js';
+export * from './combat-rules.js';
 export * from './battlemap-preset.js';
 export * from './dnd2024.js';
 export * from './character.js';

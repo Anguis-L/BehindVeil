@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DamageTypeSchema } from './combat-rules.js';
 
 /**
  * 怪物实体（M15，战斗闭环）。
@@ -37,6 +38,12 @@ export const MonsterSchema = z.object({
   notes: z.string().max(300).optional(),
   /** 移动速度（尺/回合，M17 地图移动预算；缺省 30） */
   speedFt: z.number().int().min(0).max(200).optional(),
+  /** 伤害抗性（减半，M19 战斗规则） */
+  resistances: z.array(DamageTypeSchema).max(13).optional(),
+  /** 伤害免疫（为 0） */
+  immunities: z.array(DamageTypeSchema).max(13).optional(),
+  /** 伤害易伤（翻倍） */
+  vulnerabilities: z.array(DamageTypeSchema).max(13).optional(),
   /** 来源怪物卡 id（从卡库放入桌时带上，便于追溯） */
   cardId: z.string().max(80).optional(),
 });

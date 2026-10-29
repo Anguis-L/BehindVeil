@@ -65,6 +65,7 @@ import {
 import { abilityModifier } from '../domain/dnd2024/progression.js';
 import { buildCombatSituation } from '../domain/combat/assessment.js';
 import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
+import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/attack.js';
 import { chooseOption, generateOptions } from '../domain/combat/tactics.js';
 import {
   armorClassOf,
@@ -1434,42 +1435,107 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         option.targetTokenId !== undefined
       ) {
         const targetId = option.targetTokenId;
-        const targetAc = armorClassOf(board, targetId);
-        const bonus = situation.actor.attackBonus;
-        const attack = rollDice(`1d20${bonus >= 0 ? `+${bonus}` : bonus}>=${targetAc}`, {
-          random,
-          rulebook: combatRulebook,
-          kind: 'attack',
+        const targetName = situation.enemies.find((e) => e.tokenId === targetId)?.name ?? targetId;
+        // 状态影响 / 掩体 / 力竭 / 自动重击都在引擎里算（M19），这里只喂数据
+        const defenderConditions = targetId.startsWith('pc:')
+          ? (board.pcs[targetId.slice('pc:'.length)]?.conditions ?? [])
+          : [];
+        const actorCellNow = board.map?.tokens.find((tk) => tk.id === actorId)?.cell;
+        const targetCellNow = board.map?.tokens.find((tk) => tk.id === targetId)?.cell;
+        const distanceFt =
+          actorCellNow !== undefined && targetCellNow !== undefined && board.map !== undefined
+            ? Math.max(
+                Math.abs(actorCellNow.col - targetCellNow.col),
+                Math.abs(actorCellNow.row - targetCellNow.row),
+              ) * board.map.grid.ftPerCell
+            : 0;
+        const plan = planAttack({
+          attacker: { conditions: [], attackBonus: situation.actor.attackBonus },
+          defender: { conditions: defenderConditions, ac: armorClassOf(board, targetId) },
+          cover: 'none',
+          distanceFt,
+          reachFt: situation.actor.reachFt,
         });
-        const attackDice = await recordDice(me.roomId, sessionId, attack, { hidden: false });
-        await persistAndDeliver(me.roomId, sessionId, {
-          type: 'dice',
-          roll: attackDice,
-          hidden: false,
-        });
-        const outcome = attack.check?.outcome;
-        const hit = outcome === 'success' || outcome === 'critical';
-        const verb = outcome === 'critical' ? '重击' : hit ? '命中' : '未命中';
-        notes.push(
-          `攻击 ${situation.enemies.find((e) => e.tokenId === targetId)?.name ?? targetId} ${verb}（${attack.total} vs AC ${targetAc}）`,
-        );
-
-        if (hit && situation.actor.damageExpr !== undefined) {
-          const dmg = rollDice(situation.actor.damageExpr, {
+        if (plan.blocked !== undefined) {
+          notes.push(`无法攻击 ${targetName}：${plan.blocked}`);
+        } else {
+          const attack = rollDice(plan.expr, {
             random,
             rulebook: combatRulebook,
+            kind: 'attack',
           });
-          const dmgDice = await recordDice(me.roomId, sessionId, dmg, { hidden: false });
+          const attackDice = await recordDice(me.roomId, sessionId, attack, { hidden: false });
           await persistAndDeliver(me.roomId, sessionId, {
             type: 'dice',
-            roll: dmgDice,
+            roll: attackDice,
             hidden: false,
           });
-          if (targetId.startsWith('pc:')) {
-            const key = targetId.slice('pc:'.length);
-            const pc = board.pcs[key];
-            if (pc !== undefined && pc.sheet.rulebook === 'dnd5e') {
-              const patched = hpPatch(board, key, 'damage', dmg);
+          const outcome = attack.check?.outcome;
+          const hit = outcome === 'success' || outcome === 'critical';
+          const isCrit = outcome === 'critical' || plan.autoCritical;
+          const verb = isCrit ? '重击' : hit ? '命中' : '未命中';
+          const modeText =
+            plan.mode === 'advantage' ? '（优势）' : plan.mode === 'disadvantage' ? '（劣势）' : '';
+          notes.push(
+            `攻击 ${targetName} ${verb}${modeText}（${attack.total} vs AC ${plan.effectiveAc}）` +
+              (plan.reasons.length > 0 ? `［${plan.reasons.join('、')}］` : ''),
+          );
+
+          if (hit && situation.actor.damageExpr !== undefined) {
+            // 重击：伤害骰翻倍、调整值只加一次（规则书「重击命中」）
+            const dmgExpr = isCrit
+              ? critDamageExpr(situation.actor.damageExpr)
+              : situation.actor.damageExpr;
+            const dmgRoll = rollDice(dmgExpr, {
+              random,
+              rulebook: combatRulebook,
+            });
+            // 抗性/免疫/易伤（M19）：按规则书顺序结算后再落板
+            const defenderMon = targetId.startsWith('mon:')
+              ? board.monsters?.[targetId.slice('mon:'.length)]
+              : undefined;
+            const rules = applyDamageRules({
+              total: dmgRoll.total,
+              ...(defenderMon?.resistances !== undefined
+                ? { resistances: defenderMon.resistances }
+                : {}),
+              ...(defenderMon?.immunities !== undefined
+                ? { immunities: defenderMon.immunities }
+                : {}),
+              ...(defenderMon?.vulnerabilities !== undefined
+                ? { vulnerabilities: defenderMon.vulnerabilities }
+                : {}),
+            });
+            const dmg = { ...dmgRoll, total: rules.hpDamage };
+            const dmgDice = await recordDice(me.roomId, sessionId, dmgRoll, { hidden: false });
+            await persistAndDeliver(me.roomId, sessionId, {
+              type: 'dice',
+              roll: dmgDice,
+              hidden: false,
+            });
+            if (targetId.startsWith('pc:')) {
+              const key = targetId.slice('pc:'.length);
+              const pc = board.pcs[key];
+              if (pc !== undefined && pc.sheet.rulebook === 'dnd5e') {
+                const patched = hpPatch(board, key, 'damage', dmg);
+                if (patched.ok) {
+                  const lock = applyStatePatch(board, patched.patch, board.version);
+                  if (lock.ok) {
+                    board = lock.next;
+                    stateBoards.set(sessionId, board);
+                    await saveStateBoard(layout, me.roomId, sessionId, board);
+                    emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
+                      stateBoard: board,
+                    });
+                    const after = board.pcs[key]?.sheet;
+                    const left =
+                      after !== undefined && after.rulebook === 'dnd5e' ? after.hp.current : 0;
+                    notes.push(`造成 ${patched.applied} 点伤害（剩余 ${left}）`);
+                  }
+                }
+              }
+            } else {
+              const patched = monsterHpPatch(board, targetId, 'damage', dmg);
               if (patched.ok) {
                 const lock = applyStatePatch(board, patched.patch, board.version);
                 if (lock.ok) {
@@ -1479,25 +1545,8 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                   emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
                     stateBoard: board,
                   });
-                  const after = board.pcs[key]?.sheet;
-                  const left =
-                    after !== undefined && after.rulebook === 'dnd5e' ? after.hp.current : 0;
-                  notes.push(`造成 ${patched.applied} 点伤害（剩余 ${left}）`);
+                  notes.push(`造成 ${dmg.total} 点伤害（${patched.before}→${patched.after}）`);
                 }
-              }
-            }
-          } else {
-            const patched = monsterHpPatch(board, targetId, 'damage', dmg);
-            if (patched.ok) {
-              const lock = applyStatePatch(board, patched.patch, board.version);
-              if (lock.ok) {
-                board = lock.next;
-                stateBoards.set(sessionId, board);
-                await saveStateBoard(layout, me.roomId, sessionId, board);
-                emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
-                  stateBoard: board,
-                });
-                notes.push(`造成 ${dmg.total} 点伤害（${patched.before}→${patched.after}）`);
               }
             }
           }
