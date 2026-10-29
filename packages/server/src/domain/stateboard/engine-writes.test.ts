@@ -300,3 +300,28 @@ describe('资源写路径的乐观锁边界（T-M12-04，FR-38）', () => {
     expect(replay).toMatchObject({ ok: false, code: 'E-ST-01' });
   });
 });
+
+describe('hpPatch 0 血分支（M19 续作）', () => {
+  const roll = (total: number): ParsedRoll =>
+    ({ expr: String(total), rolls: [total], kept: [total], total }) as unknown as ParsedRoll;
+
+  it('伤害打到 0 血 → patch 里带昏迷与死亡豁免', () => {
+    const r = hpPatch(board5e(3, 10), 'm1', 'damage', roll(5));
+    const dump = r.ok ? JSON.stringify(r.patch) : r.reason;
+    expect(dump).toContain('unconscious');
+    expect(dump).toContain('deathSaves');
+  });
+
+  it('未打到 0 血 → 不带昏迷', () => {
+    const r = hpPatch(board5e(5, 10), 'm1', 'damage', roll(2));
+    const dump = r.ok ? JSON.stringify(r.patch) : r.reason;
+    expect(dump).not.toContain('unconscious');
+  });
+
+  it('从 0 血治疗 → 移除昏迷并清空计数', () => {
+    const r = hpPatch(board5e(0, 10), 'm1', 'heal', roll(4));
+    const dump = r.ok ? JSON.stringify(r.patch) : r.reason;
+    expect(dump).not.toContain('unconscious');
+    expect(dump).toContain('deathSaves');
+  });
+});
