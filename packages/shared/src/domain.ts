@@ -3,6 +3,7 @@ import { GenericRuleSchema, NAT20_RULES, RULEBOOK_IDS } from './dice.js';
 import { NarrativeGuidanceSchema, NarrativeProgressSchema } from './narrative.js';
 import { MonstersSchema } from './monster.js';
 import { BattleMapStateSchema } from './battlemap.js';
+import { DeathSaveStateSchema } from './combat-rules.js';
 import { ABILITY_KEYS, DND2024_CLASS_IDS } from './dnd2024.js';
 
 /**
@@ -203,6 +204,10 @@ export const Dnd5eSheetSchema = z.object({
   proficiencyBonus: z.number(),
   ac: z.number(),
   hp: z.object({ max: z.number(), current: z.number() }),
+  /** 临时生命值（M19）：受伤时优先扣除，不叠加，长休后清空 */
+  tempHp: z.number().int().min(0).optional(),
+  /** 死亡豁免记录（M19 续作）：0 血后才用得上，旧卡没有这个字段 */
+  deathSaves: DeathSaveStateSchema.optional(),
   /** 熟练技能名（与技能表对齐，取值时按名匹配属性） */
   proficientSkills: z.array(z.string()).default([]),
   /** 熟练豁免（六维键） */

@@ -157,3 +157,28 @@ export const DamageResultSchema = z.object({
   steps: z.array(z.string().max(120)).max(6),
 });
 export type DamageResult = z.infer<typeof DamageResultSchema>;
+
+// ---- 死亡与濒死（M19 续作）----
+
+/**
+ * 死亡豁免记录（5e 2024「生命值降至 0 点」）。
+ *
+ * 三次成功 → 伤势稳定；三次失败 → 死亡。掷出 1 记两次失败、掷出 20 恢复 1 点生命值。
+ * 计数在「稳定」或「恢复任意生命值」时清零。
+ */
+export const DeathSaveStateSchema = z.object({
+  successes: z.number().int().min(0).max(3),
+  failures: z.number().int().min(0).max(3),
+  /** 伤势已稳定：不再需要掷死亡豁免 */
+  stable: z.boolean(),
+  /** 已死亡 */
+  dead: z.boolean(),
+});
+export type DeathSaveState = z.infer<typeof DeathSaveStateSchema>;
+
+export const emptyDeathSaveState = (): DeathSaveState => ({
+  successes: 0,
+  failures: 0,
+  stable: false,
+  dead: false,
+});

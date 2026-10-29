@@ -1,0 +1,123 @@
+import { emptyDeathSaveState, type DeathSaveState } from '@behindveil/shared';
+
+/**
+ * 死亡与濒死（M19 续作）。
+ *
+ * 依据 5e 2024「生命值降至 0 点」：
+ * - 怪物降到 0 可直接死亡；角色则陷入昏迷并开始死亡豁免（DM 可对怪物用同一套）
+ * - 死亡豁免：每回合开始时掷 1d20，≥10 成功、<10 失败；3 成功=伤势稳定，3 失败=死亡
+ * - nat1 = 两次失败；nat20 = 恢复 1 点生命值
+ * - 0 血期间受伤 = 一次失败（重击 = 两次）；伤害 ≥ 生命值上限 = 直接死亡
+ * - 过量伤害：伤害把生命值降到 0 且余量 ≥ 生命值上限 → 立即死亡
+ * - 稳定：协助动作 + DC10 感知（医药）；稳定者 1d4 小时后恢复 1 点
+ */
+
+export type DeathSaveOutcome =
+  | { kind: 'success'; state: DeathSaveState; note: string }
+  | { kind: 'failure'; state: DeathSaveState; note: string }
+  | { kind: 'stable'; state: DeathSaveState; note: string }
+  | { kind: 'dead'; state: DeathSaveState; note: string }
+  | { kind: 'revive'; state: DeathSaveState; note: string };
+
+/**
+ * 结算一次死亡豁免（输入 d20 原始面值，不含任何修正——「这个检定与任何属性值无关」）。
+ */
+export function resolveDeathSave(current: DeathSaveState, d20: number): DeathSaveOutcome {
+  if (current.dead) return { kind: 'dead', state: current, note: '已经死亡' };
+  if (current.stable) {
+    return { kind: 'stable', state: current, note: '伤势稳定，无需再掷' };
+  }
+  const roll = Math.trunc(d20);
+
+  // nat20：恢复 1 点生命值（由调用方把 HP 设回 1），计数清零
+  if (roll === 20) {
+    return {
+      kind: 'revive',
+      state: emptyDeathSaveState(),
+      note: '掷出 20：恢复 1 点生命值并苏醒',
+    };
+  }
+
+  // nat1：两次失败
+  const failuresGained = roll === 1 ? 2 : roll >= 10 ? 0 : 1;
+  const successesGained = roll >= 10 && roll !== 20 ? 1 : 0;
+
+  let next: DeathSaveState = {
+    successes: Math.min(3, current.successes + successesGained),
+    failures: Math.min(3, current.failures + failuresGained),
+    stable: false,
+    dead: false,
+  };
+
+  if (next.failures >= 3) {
+    next = { ...next, dead: true };
+    return { kind: 'dead', state: next, note: `掷出 ${roll}：三次失败，角色死亡` };
+  }
+  if (next.successes >= 3) {
+    next = { ...next, stable: true };
+    return { kind: 'stable', state: next, note: `掷出 ${roll}：三次成功，伤势稳定` };
+  }
+  if (failuresGained > 0) {
+    return {
+      kind: 'failure',
+      state: next,
+      note: `掷出 ${roll}：失败（${next.failures}/3）${roll === 1 ? '，掷出 1 记两次' : ''}`,
+    };
+  }
+  return { kind: 'success', state: next, note: `掷出 ${roll}：成功（${next.successes}/3）` };
+}
+
+/**
+ * 0 血期间受伤：一次失败（重击两次）；伤害 ≥ 生命值上限直接死亡。
+ */
+export function damageWhileDying(
+  current: DeathSaveState,
+  damage: number,
+  opts: { critical?: boolean; hpMax: number } = { hpMax: 1 },
+): DeathSaveOutcome {
+  if (current.dead) return { kind: 'dead', state: current, note: '已经死亡' };
+  if (damage >= opts.hpMax) {
+    const state: DeathSaveState = { ...current, dead: true };
+    return {
+      kind: 'dead',
+      state,
+      note: `受到 ${damage} 点伤害 ≥ 生命值上限 ${opts.hpMax}，直接死亡`,
+    };
+  }
+  const gained = opts.critical === true ? 2 : 1;
+  const next: DeathSaveState = {
+    ...current,
+    // 受伤会让「稳定」失效，重新开始计数
+    stable: false,
+    failures: Math.min(3, current.failures + gained),
+  };
+  if (next.failures >= 3) {
+    return {
+      kind: 'dead',
+      state: { ...next, dead: true },
+      note: `昏迷中受到 ${damage} 点伤害，第三次失败，死亡`,
+    };
+  }
+  return {
+    kind: 'failure',
+    state: next,
+    note: `昏迷中受到 ${damage} 点伤害：失败 +${gained}（${next.failures}/3）`,
+  };
+}
+
+/**
+ * 过量伤害即死判定：这次伤害把 HP 降到 0 后仍有剩余，且余量 ≥ 生命值上限。
+ */
+export function isMassiveDamage(input: {
+  hpBefore: number;
+  hpMax: number;
+  damage: number;
+}): boolean {
+  const remainder = input.damage - input.hpBefore;
+  return remainder > 0 && remainder >= input.hpMax;
+}
+
+/** 治疗/恢复任意生命值 → 死亡豁免计数清零 */
+export function healResetsDeathSaves(): DeathSaveState {
+  return emptyDeathSaveState();
+}
