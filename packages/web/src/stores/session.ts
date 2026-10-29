@@ -148,6 +148,10 @@ interface ClientToServerEvents {
       };
     }) => void,
   ) => void;
+  'combat:death-save': (
+    payload: { tokenId?: string },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
   'map:switch': (
     payload: { presetId?: string; libraryId?: string },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
@@ -514,6 +518,14 @@ export const useSessionStore = defineStore('session', {
     ): void {
       if (!this.activeSessionId) return;
       getSocket().emit('combat:kp-turn', payload, cb);
+    },
+
+    /**
+     * 掷一次死亡豁免（M19 续作）。角色本人或 Host 可掷；骰子在服务端掷。
+     */
+    rollDeathSave(tokenId?: string, cb?: (resp: { ok?: boolean; message?: string }) => void): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:death-save', tokenId === undefined ? {} : { tokenId }, cb);
     },
 
     /** 切换地图（M17 续作，Host）：切到模组预设或切回会话地图库 */
