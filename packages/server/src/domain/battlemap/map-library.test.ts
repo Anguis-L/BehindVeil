@@ -5,6 +5,7 @@ import {
   archiveMap,
   ensureMapId,
   mapFromLibrary,
+  initiativeAdvanced,
   rebuildTokens,
   tokenOf,
 } from './map.js';
@@ -138,5 +139,31 @@ describe('rebuildTokens', () => {
       expect(t.cell.col).toBeLessThan(30);
       expect(t.cell.row).toBeLessThan(20);
     }
+  });
+});
+
+describe('initiativeAdvanced（回合推进判定）', () => {
+  it('轮次变化算推进', () => {
+    expect(initiativeAdvanced({ round: 1, currentIdx: 0 }, { round: 2, currentIdx: 0 })).toBe(true);
+  });
+
+  it('当前行动者变化算推进', () => {
+    expect(initiativeAdvanced({ round: 1, currentIdx: 0 }, { round: 1, currentIdx: 1 })).toBe(true);
+  });
+
+  it('没变化不算推进（改名字不该白送一次移动）', () => {
+    expect(initiativeAdvanced({ round: 1, currentIdx: 0 }, { round: 1, currentIdx: 0 })).toBe(
+      false,
+    );
+  });
+
+  it('建立先攻表（原本没有）算推进：遭遇开始要重置移动力', () => {
+    expect(initiativeAdvanced(undefined, { round: 1, currentIdx: 0 })).toBe(true);
+    expect(initiativeAdvanced(null, { round: 1, currentIdx: 0 })).toBe(true);
+  });
+
+  it('清除先攻表不算推进（不该白送一次移动）', () => {
+    expect(initiativeAdvanced({ round: 1, currentIdx: 0 }, null)).toBe(false);
+    expect(initiativeAdvanced(null, null)).toBe(false);
   });
 });

@@ -43,6 +43,10 @@ const ALLOWLIST: Record<string, string> = {
     '骰子卡「加入先攻」：玩家发起 → 密语 Host（不经看板写入）',
   'packages/web/src/components/StateBoardPanel.vue':
     'Host 手动看板：全部推进/推进回退/清除都是 @click 处理器',
+  'packages/server/src/domain/battlemap/map.ts':
+    'M17 续作：initiativeAdvanced 只**读**先攻表判断「Host 是否推进了回合」，用于重置令牌移动力；不写先攻表、不自动推进',
+  'packages/server/src/gateway/socket.ts':
+    'M17 续作：handleStateUpdate 读 patch.scene.initiative 判定 Host 手动推进后重置移动力（不修改 round/currentIdx，也不替 Host 推进）',
 };
 
 /** auto-advance / 自动结算语义的禁用命名（大小写不敏感的词边界匹配） */

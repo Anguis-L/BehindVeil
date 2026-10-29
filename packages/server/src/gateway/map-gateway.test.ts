@@ -11,6 +11,7 @@ import { createRoom } from '../domain/session/rooms.js';
 import { attachGateway, type GatewayHandle } from './socket.js';
 import { registerModuleRoutes } from './http/modules.js';
 import { registerRoomRoutes } from './http/rooms.js';
+import { registerPcRoutes } from './http/pcs.js';
 
 /**
  * 战术地图网关链路（M17 续作）。
@@ -142,6 +143,7 @@ beforeAll(async () => {
   app = Fastify({ logger: false });
   registerModuleRoutes(app, { layout, adminToken: undefined });
   registerRoomRoutes(app, { layout, adminToken: undefined });
+  registerPcRoutes(app, { layout, adminToken: undefined });
   gateway = attachGateway(app, { layout, initialSeqs: new Map() });
   await app.listen({ port: 0, host: '127.0.0.1' });
   port = (app.server.address() as AddressInfo).port;
@@ -172,6 +174,26 @@ async function openRoom(name = '地图房'): Promise<Created> {
   } as never);
   const sync = await syncP;
   const memberId = sync.members.find((m) => m.name === 'Host')!.id;
+  // 声明一个 PC：地图令牌是按状态板里的 PC/怪物摆的，没有 PC 就没有棋子
+  await app.inject({
+    method: 'PUT',
+    url: `/rooms/${room.id}/pcs/${memberId}`,
+    payload: {
+      sheet: {
+        rulebook: 'dnd5e',
+        playerName: '阿尔德里克',
+        occupation: '战士',
+        abilities: { str: 16, dex: 12, con: 14, int: 10, wis: 13, cha: 8 },
+        proficiencyBonus: 2,
+        ac: 18,
+        hp: { max: 28, current: 28 },
+        proficientSkills: [],
+        proficientSaves: ['str', 'con'],
+        classId: 'fighter',
+        level: 3,
+      },
+    },
+  });
   return { room: room as never, sock, memberId };
 }
 
@@ -384,6 +406,105 @@ describe('多地图切换（网关）', () => {
     });
     expect(res.ok).toBe(false);
     expect(res.message).toContain('地图库');
+    sock.close();
+  });
+});
+
+describe('回合推进重置移动力（网关）', () => {
+  it('走完预算 → 推进先攻 → 可以再走', async () => {
+    const { room, sock } = await openRoom('回合房1');
+    await ackOf(sock, 'session:start', { moduleId: MODULE_ID, settings: SETTINGS });
+    await new Promise((r) => setTimeout(r, 600));
+    await ackOf(sock, 'map:create', { presetId: 'road' });
+    await new Promise((r) => setTimeout(r, 400));
+
+    const read = async (): Promise<{
+      version: number;
+      map: { tokens: Array<{ id: string; cell: { col: number; row: number }; movedFt: number }> };
+      scene: { initiative: { round: number; currentIdx: number; order: unknown[] } | null };
+    }> => {
+      const body = (await app.inject({ method: 'GET', url: `/rooms/${room.id}/state` })).json() as {
+        stateBoard: never;
+      };
+      return body.stateBoard as never;
+    };
+
+    let board = await read();
+    const pcToken = board.map.tokens.find((t) => t.id.startsWith('pc:'))!;
+
+    // 走满预算（30 尺 = 6 格，PC 默认在 col 1）
+    const far = { col: pcToken.cell.col + 6, row: pcToken.cell.row };
+    const first = await ackOf<{ ok?: boolean; message?: string }>(sock, 'map:move', {
+      tokenId: pcToken.id,
+      to: far,
+    });
+    expect(first.ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 500));
+    board = await read();
+    expect(board.map.tokens.find((t) => t.id === pcToken.id)?.movedFt).toBe(30);
+
+    // 再走一格 → 被拒（预算用完）
+    const blocked = await ackOf<{ ok?: boolean; message?: string }>(sock, 'map:move', {
+      tokenId: pcToken.id,
+      to: { col: far.col + 1, row: far.row },
+    });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.message).toContain('预算');
+
+    // Host 推进先攻（round 1 → 2）
+    sock.emit('state:update', {
+      patch: { scene: { ...board.scene, initiative: { round: 2, currentIdx: 0, order: [] } } },
+      expectedVersion: board.version,
+    });
+    await new Promise((r) => setTimeout(r, 700));
+    board = await read();
+    // 推进后所有令牌的已移动量清零
+    expect(board.map.tokens.find((t) => t.id === pcToken.id)?.movedFt).toBe(0);
+
+    const again = await ackOf<{ ok?: boolean; message?: string }>(sock, 'map:move', {
+      tokenId: pcToken.id,
+      to: { col: far.col + 1, row: far.row },
+    });
+    expect(again.ok).toBe(true);
+    sock.close();
+  });
+
+  it('只改场景名不重置移动力（不白送移动）', async () => {
+    const { room, sock } = await openRoom('回合房2');
+    await ackOf(sock, 'session:start', { moduleId: MODULE_ID, settings: SETTINGS });
+    await new Promise((r) => setTimeout(r, 600));
+    await ackOf(sock, 'map:create', { presetId: 'road' });
+    await new Promise((r) => setTimeout(r, 400));
+
+    const read = async (): Promise<{
+      version: number;
+      map: { tokens: Array<{ id: string; movedFt: number; cell: { col: number; row: number } }> };
+      scene: { name: string; initiative: { round: number; currentIdx: number } | null };
+    }> => {
+      const body = (await app.inject({ method: 'GET', url: `/rooms/${room.id}/state` })).json() as {
+        stateBoard: never;
+      };
+      return body.stateBoard as never;
+    };
+
+    let board = await read();
+    const pcToken = board.map.tokens.find((t) => t.id.startsWith('pc:'))!;
+    await ackOf(sock, 'map:move', {
+      tokenId: pcToken.id,
+      to: { col: pcToken.cell.col + 2, row: pcToken.cell.row },
+    });
+    await new Promise((r) => setTimeout(r, 500));
+    board = await read();
+    const movedBefore = board.map.tokens.find((t) => t.id === pcToken.id)?.movedFt;
+    expect(movedBefore).toBe(10);
+
+    sock.emit('state:update', {
+      patch: { scene: { ...board.scene, name: '换个名字' } },
+      expectedVersion: board.version,
+    });
+    await new Promise((r) => setTimeout(r, 700));
+    board = await read();
+    expect(board.map.tokens.find((t) => t.id === pcToken.id)?.movedFt).toBe(movedBefore);
     sock.close();
   });
 });

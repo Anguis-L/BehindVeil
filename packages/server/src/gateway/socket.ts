@@ -50,10 +50,12 @@ import {
   archiveMap,
   ensureMapId,
   hazardAt,
+  initiativeAdvanced,
   initMap,
   mapFromLibrary,
-  rebuildTokens,
   moveToken,
+  rebuildTokens,
+  resetMovement,
   revealHazard,
   spendHazard,
   syncTokens,
@@ -961,7 +963,14 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
 
     await enqueue(me.roomId, async () => {
       const board = await boardFor(me.roomId, sessionId);
-      const result = applyStatePatch(board, data.patch, data.expectedVersion);
+      // 回合推进 → 移动力重置（M17 续作）：Host 改先攻表（轮次/当前行动者变化）时
+      // 把「本回合已移动」清零，否则玩家走完一次之后永远走不动。
+      const advanced = initiativeAdvanced(board.scene.initiative, data.patch.scene?.initiative);
+      const effectivePatch =
+        advanced && board.map !== undefined && data.patch.map === undefined
+          ? { ...data.patch, map: resetMovement(board.map) }
+          : data.patch;
+      const result = applyStatePatch(board, effectivePatch, data.expectedVersion);
       if (!result.ok) {
         emitError(socket, 'E-ST-01', '状态板已被他人更新，请以最新版为准重试');
         emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {

@@ -361,3 +361,27 @@ export function rebuildTokens(
     ...(target.moduleId !== undefined ? { moduleId: target.moduleId } : {}),
   };
 }
+
+// ---- 回合推进（M17 续作）----
+
+/**
+ * 先攻表是否推进了（轮次或当前行动者变化）。
+ *
+ * 为什么需要：`resetMovement` 原本没有任何调用方——玩家移动一次后 `movedFt`
+ * 永久保留，本回合剩余移动变 0，**下一回合也走不动**（只有 Host 能用 force 抬开）。
+ * 实测发现于切图功能联调：`resetMovement` 只有测试在调用。
+ *
+ * 判定放在这里而不是网关里，是为了能被单测覆盖：先攻表是 Host 手改的，
+ * 「改了什么算推进」必须有明确口径——只有 round 或 currentIdx 变化才算，
+ * 改个名字/加个条目不该白送一次移动。
+ */
+export function initiativeAdvanced(
+  current: { round: number; currentIdx: number } | null | undefined,
+  next: { round: number; currentIdx: number } | null | undefined,
+): boolean {
+  // 没有新先攻表 = 没推进（清除先攻不该白送移动）
+  if (next === undefined || next === null) return false;
+  // 原本没有先攻表、现在建立了 = 遭遇开始，也算推进（否则第一回合走完就卡住）
+  if (current === undefined || current === null) return true;
+  return next.round !== current.round || next.currentIdx !== current.currentIdx;
+}
