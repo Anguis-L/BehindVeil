@@ -81,14 +81,35 @@ export function hpPatch(
   const { max, current } = pc.sheet.hp;
   const delta = kind === 'damage' ? -amountRoll.total : amountRoll.total;
   const next = Math.min(Math.max(current + delta, 0), max);
+
+  // 0 血自动转昏迷 + 初始化死亡豁免（M19 续作）。
+  // 放在这里而不是各调用点：伤害有四五条来源（KP 回合/陷阱/借机/AI 指令），
+  // 逐处加必然漏一处——实测漏掉的后果是「角色 0 血但状态板没有昏迷标记」。
+  let conditions = pc.conditions;
+  let sheet = { ...pc.sheet, hp: { ...pc.sheet.hp, current: next } };
+  if (kind === 'damage' && next === 0) {
+    const hasUnconscious = conditions.some((c) => c.id === 'unconscious');
+    if (!hasUnconscious) {
+      conditions = [...conditions, { id: 'unconscious' as const, label: '昏迷' }];
+    }
+    if (sheet.deathSaves === undefined || sheet.deathSaves.dead !== true) {
+      sheet = { ...sheet, deathSaves: { successes: 0, failures: 0, stable: false, dead: false } };
+    }
+  }
+  // 恢复任意生命值：脱离昏迷并清空死亡豁免计数（规则书：恢复任意生命值时计数归零）
+  if (next > 0 && current === 0) {
+    conditions = conditions.filter((c) => c.id !== 'unconscious');
+    sheet = { ...sheet, deathSaves: { successes: 0, failures: 0, stable: false, dead: false } };
+  }
+
   return {
     ok: true,
     applied: Math.abs(next - current),
     patch: {
       pcs: {
         [target]: {
-          sheet: { ...pc.sheet, hp: { ...pc.sheet.hp, current: next } },
-          conditions: pc.conditions,
+          sheet,
+          conditions,
           resources: pc.resources,
         },
       },

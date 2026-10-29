@@ -3,7 +3,7 @@ import { GenericRuleSchema, NAT20_RULES, RULEBOOK_IDS } from './dice.js';
 import { NarrativeGuidanceSchema, NarrativeProgressSchema } from './narrative.js';
 import { MonstersSchema } from './monster.js';
 import { BattleMapStateSchema } from './battlemap.js';
-import { DeathSaveStateSchema } from './combat-rules.js';
+import { CONDITION_IDS, DeathSaveStateSchema } from './combat-rules.js';
 import { ABILITY_KEYS, DND2024_CLASS_IDS } from './dnd2024.js';
 
 /**
@@ -243,6 +243,17 @@ export type PCSheet = z.infer<typeof PCSheetSchema>;
 export const ConditionSchema = z.object({
   /** 状态名，如「重伤」「疯狂(临时)」 */
   label: z.string(),
+  /**
+   * 结构化状态 id（M19）：带上它才参与机制计算（攻击优劣势、自动重击等）。
+   * 不带 id 的自由文本状态照旧保存，但不影响掷骰——KP 随手写的「浑身是泥」不会误触发规则。
+   */
+  id: z.enum(CONDITION_IDS).optional(),
+  /** 来源令牌（魅惑/恐慌等「对源」判定用） */
+  sourceTokenId: z.string().max(80).optional(),
+  /** 剩余回合（缺省=不自动结束，解除仍由 Host/KP 手动） */
+  rounds: z.number().int().min(0).max(99).optional(),
+  /** 力竭等级（1–6，仅力竭使用） */
+  level: z.number().int().min(1).max(6).optional(),
   /** 补充说明，如「左腿，行动 -20%」 */
   note: z.string().optional(),
   /** 到期提示（人读文本，不做任何自动解除——看板红线），如「3 回合后」「长休后」 */
