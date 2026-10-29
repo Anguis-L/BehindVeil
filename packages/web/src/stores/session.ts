@@ -152,6 +152,22 @@ interface ClientToServerEvents {
     payload: { tokenId?: string },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
   ) => void;
+  /**
+   * 执行一个标准动作（M19 续作，行动经济）。
+   *
+   * 服务端按令牌的回合资源槽校验（动作/附赠动作是否已用、是否失能），
+   * 把「疾走加移动力 / 撤离免借机 / 回避加劣势」这类效果落到令牌上再广播。
+   * 掷骰类动作（攻击/施法）不走这里——那些走既有检定链路。
+   */
+  'combat:action': (
+    payload: { tokenId?: string; action: string },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
+  /** 协助急救（M19 续作）：稳定一个 0 血角色；DC10 医药检定由服务端掷 */
+  'combat:stabilize': (
+    payload: { tokenId: string },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
   'map:switch': (
     payload: { presetId?: string; libraryId?: string },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
@@ -526,6 +542,31 @@ export const useSessionStore = defineStore('session', {
     rollDeathSave(tokenId?: string, cb?: (resp: { ok?: boolean; message?: string }) => void): void {
       if (!this.activeSessionId) return;
       getSocket().emit('combat:death-save', tokenId === undefined ? {} : { tokenId }, cb);
+    },
+
+    /**
+     * 执行一个标准动作（M19 续作，行动经济）。
+     *
+     * 界面只传「谁的、哪个动作」；能不能做、扣哪个槽、落什么效果全由服务端裁决。
+     * `tokenId` 缺省时服务端取调用者自己的令牌。
+     */
+    useAction(
+      tokenId: string | undefined,
+      action: string,
+      cb?: (resp: { ok?: boolean; message?: string }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit(
+        'combat:action',
+        tokenId === undefined ? { action } : { tokenId, action },
+        cb,
+      );
+    },
+
+    /** 协助急救（M19 续作）：稳定一个 0 血角色的伤势，医药检定由服务端掷 */
+    stabilize(tokenId: string, cb?: (resp: { ok?: boolean; message?: string }) => void): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:stabilize', { tokenId }, cb);
     },
 
     /** 切换地图（M17 续作，Host）：切到模组预设或切回会话地图库 */

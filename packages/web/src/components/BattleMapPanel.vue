@@ -13,6 +13,14 @@ import {
   visibleHazardCells,
 } from '../battlemap';
 import { canDragToken, dragCellAt, dragGhostStyle, exceededDragThreshold } from '../battlemap-drag';
+import type { ActionKind } from '@behindveil/shared';
+import {
+  actionButtons,
+  deathSaveSummary,
+  INCAPACITATED_HINT,
+  isIncapacitated,
+  turnStatusRows,
+} from '../combat-tools';
 
 /**
  * 战术地图面板（M17）。
@@ -352,6 +360,103 @@ const mapLibrary = computed(() => store.stateBoard?.mapLibrary ?? []);
 /** 场上活着的怪物（KP 回合的可选行动者） */
 const aliveMonsters = computed(() => tokens.value.filter((t) => !t.isPc && !t.down));
 
+// ---- 战斗操作（M19 续作）：动作槽 / 死亡豁免 / 协助急救 ----
+// 面板只发意图与渲染读数，能不能做、扣哪个槽、掷什么骰全由服务端裁决。
+
+/** 选中令牌的渲染视图与原始状态（视图给标签与血量，原始给资源槽与状态） */
+const selectedView = computed(() => tokens.value.find((t) => t.id === selected.value) ?? null);
+const selectedRaw = computed(() => map.value?.tokens.find((t) => t.id === selected.value) ?? null);
+
+/** 选中令牌的回合资源槽（地图 v3 起才带；旧图缺省 = 未追踪） */
+const selectedSlots = computed(() => selectedRaw.value?.slots);
+
+/** 选中令牌的状态：PC 取状态板 conditions，怪物取令牌自带 conditions */
+const selectedConditions = computed(() => {
+  const raw = selectedRaw.value;
+  if (raw === null) return [];
+  if (raw.id.startsWith('pc:')) {
+    return store.stateBoard?.pcs?.[raw.id.slice('pc:'.length)]?.conditions ?? [];
+  }
+  return raw.conditions ?? [];
+});
+
+const selectedIncapacitated = computed(() => isIncapacitated(selectedConditions.value));
+const selectedIsMine = computed(() => selectedView.value?.mine === true);
+const selectedIsDownPc = computed(
+  () => selectedView.value?.isPc === true && selectedView.value?.down === true,
+);
+
+/** 本回合动作按钮与资源读数（失能时全部灰掉，统一由 combat-tools 给原因） */
+const selectedActionButtons = computed(() =>
+  actionButtons(selectedSlots.value, { incapacitated: selectedIncapacitated.value }),
+);
+const selectedTurnRows = computed(() => turnStatusRows(selectedSlots.value));
+const selectedActionHint = computed(() => (selectedIncapacitated.value ? INCAPACITATED_HINT : ''));
+
+/** 选中 PC 的死亡豁免读数（非 5e 卡或还没有记录时为 null，界面不显示该段） */
+const selectedDeathSaves = computed(() => {
+  const raw = selectedRaw.value;
+  if (raw === null || !raw.id.startsWith('pc:')) return null;
+  return deathSaveSummary(store.stateBoard?.pcs?.[raw.id.slice('pc:'.length)]?.sheet);
+});
+
+/** 我自己的 PC：即使没选中它，也能直接掷自己的死亡豁免 */
+const myPc = computed(() => tokens.value.find((t) => t.mine && t.isPc) ?? null);
+const myPcDown = computed(() => myPc.value?.down === true);
+
+/** 选中角色是否可以掷死亡豁免：0 血、未稳定未死亡，且是自己或 Host */
+const canRollSelectedDeathSave = computed(
+  () =>
+    selectedIsDownPc.value &&
+    selectedDeathSaves.value !== null &&
+    !selectedDeathSaves.value.dead &&
+    !selectedDeathSaves.value.stable &&
+    (selectedIsMine.value || isHost.value),
+);
+
+/** 选中角色是否可以协助急救：0 血且未死亡 */
+const canStabilizeSelected = computed(
+  () => selectedIsDownPc.value && selectedDeathSaves.value?.dead !== true,
+);
+
+function runAction(kind: ActionKind): void {
+  const raw = selectedRaw.value;
+  if (raw === null) return;
+  error.value = '';
+  store.useAction(raw.id, kind, (resp) => {
+    if (resp?.ok === false) error.value = resp.message ?? '动作执行失败';
+  });
+}
+
+function rollDeathSaveFor(tokenId: string): void {
+  error.value = '';
+  store.rollDeathSave(tokenId, (resp) => {
+    if (resp?.ok === false) error.value = resp.message ?? '死亡豁免失败';
+  });
+}
+
+function stabilizeToken(tokenId: string): void {
+  error.value = '';
+  store.stabilize(tokenId, (resp) => {
+    if (resp?.ok === false) error.value = resp.message ?? '协助急救失败';
+  });
+}
+
+function rollSelectedDeathSave(): void {
+  const raw = selectedRaw.value;
+  if (raw !== null) rollDeathSaveFor(raw.id);
+}
+
+function stabilizeSelectedToken(): void {
+  const raw = selectedRaw.value;
+  if (raw !== null) stabilizeToken(raw.id);
+}
+
+function rollMyDeathSave(): void {
+  const pc = myPc.value;
+  if (pc !== null) rollDeathSaveFor(pc.id);
+}
+
 /** 让 KP 为选中的怪物做一次决策并执行；optionId 用于 Host 改选 */
 function runCombatTurn(optionId?: string): void {
   if (!isHost.value) return;
@@ -540,6 +645,74 @@ function travel(poiId: string): void {
           </li>
         </ul>
         <p v-if="distances.length === 0" class="bv-map__hint">先点一个棋子。</p>
+
+        <!-- 战斗操作（M19 续作）：选中自己的棋子 → 本回合动作 -->
+        <template v-if="selectedView">
+          <template v-if="selectedIsMine">
+            <h3 class="bv-map__sub">本回合动作 · {{ selectedView.label }}</h3>
+            <ul v-if="selectedTurnRows.length > 0" class="bv-map__turns">
+              <li v-for="row in selectedTurnRows" :key="row.label">
+                <span>{{ row.label }}</span>
+                <span :class="row.tone === 'used' ? 'bv-map__turn--used' : 'bv-map__turn--ok'">
+                  {{ row.value }}
+                </span>
+              </li>
+            </ul>
+            <div class="bv-map__actions">
+              <button
+                v-for="b in selectedActionButtons"
+                :key="b.kind"
+                type="button"
+                :disabled="!b.enabled"
+                :title="b.enabled ? b.effect : b.hint"
+                @click="runAction(b.kind)"
+              >
+                {{ b.label }}
+              </button>
+            </div>
+            <p v-if="selectedActionHint !== ''" class="bv-map__hint">{{ selectedActionHint }}</p>
+          </template>
+
+          <!-- 死亡豁免 / 协助急救（0 血角色） -->
+          <template v-if="selectedDeathSaves">
+            <h3 class="bv-map__sub">死亡豁免 · {{ selectedView.label }}</h3>
+            <p class="bv-map__hint">
+              成功
+              <span class="bv-map__pips">
+                <i
+                  v-for="(on, i) in selectedDeathSaves.successPips"
+                  :key="'s' + i"
+                  :class="{ 'bv-map__pip--on': on }"
+                ></i>
+              </span>
+              失败
+              <span class="bv-map__pips">
+                <i
+                  v-for="(on, i) in selectedDeathSaves.failurePips"
+                  :key="'f' + i"
+                  :class="{ 'bv-map__pip--on': on }"
+                ></i>
+              </span>
+              · {{ selectedDeathSaves.status }}
+            </p>
+            <div v-if="canRollSelectedDeathSave || canStabilizeSelected" class="bv-map__actions">
+              <button v-if="canRollSelectedDeathSave" type="button" @click="rollSelectedDeathSave">
+                掷死亡豁免
+              </button>
+              <button v-if="canStabilizeSelected" type="button" @click="stabilizeSelectedToken">
+                协助急救
+              </button>
+            </div>
+          </template>
+        </template>
+
+        <!-- 自己的角色倒下时，不必先选中它也能掷死亡豁免 -->
+        <template v-if="myPcDown && myPc">
+          <h3 class="bv-map__sub">我的状态</h3>
+          <div class="bv-map__actions">
+            <button type="button" @click="rollMyDeathSave">掷死亡豁免</button>
+          </div>
+        </template>
 
         <template v-if="isHost">
           <h3 class="bv-map__sub">KP 战斗回合（Host）</h3>
@@ -938,5 +1111,61 @@ function travel(poiId: string): void {
   color: inherit;
   cursor: pointer;
   font-size: 12px;
+}
+.bv-map__turns {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+}
+.bv-map__turns li {
+  display: flex;
+  gap: 4px;
+  align-items: baseline;
+}
+.bv-map__turn--ok {
+  color: var(--bv-judge-success, #1b6b3a);
+  font-weight: 600;
+}
+.bv-map__turn--used {
+  color: var(--bv-text-tertiary, #999);
+}
+.bv-map__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.bv-map__actions button {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--bv-border-subtle, #d0d0d0);
+  background: var(--bv-bg-raised, #fff);
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+.bv-map__actions button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.bv-map__pips {
+  display: inline-flex;
+  gap: 2px;
+  vertical-align: middle;
+  margin: 0 4px;
+}
+.bv-map__pips i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid var(--bv-border-subtle, #bbb);
+  display: inline-block;
+}
+.bv-map__pip--on {
+  background: var(--bv-judge-fail, #b3261e);
+  border-color: var(--bv-judge-fail, #b3261e);
 }
 </style>

@@ -405,3 +405,161 @@ describe('combat:death-save（死亡豁免）', () => {
     ctx.sock.close();
   });
 });
+
+describe('combat:action（行动经济接线）', () => {
+  async function slotsOfPc(roomId: string, memberId: string) {
+    const state = (await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })).json() as {
+      stateBoard: {
+        map: {
+          tokens: Array<{
+            id: string;
+            slots?: {
+              actionUsed: boolean;
+              dashBonusFt: number;
+              disengaged: boolean;
+              dodging: boolean;
+            };
+          }>;
+        };
+      };
+    };
+    return state.stateBoard.map.tokens.find((t) => t.id === `pc:${memberId}`)?.slots;
+  }
+
+  it('疾走 → actionUsed=true 且 dashBonusFt=速度，第二次动作被拒', async () => {
+    const ctx = await setupCombat('动作房1');
+    const res = await ackOf<{ ok?: boolean; message?: string }>(ctx.sock, 'combat:action', {
+      action: 'dash',
+    });
+    expect(res.ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 400));
+    const slots = await slotsOfPc(ctx.roomId, ctx.memberId);
+    expect(slots?.actionUsed).toBe(true);
+    expect(slots?.dashBonusFt).toBe(30);
+
+    const second = await ackOf<{ ok?: boolean; message?: string }>(ctx.sock, 'combat:action', {
+      action: 'attack',
+    });
+    expect(second.ok).toBe(false);
+    expect(second.message).toContain('动作已经用过');
+    ctx.sock.close();
+  });
+
+  it('撤离置 disengaged、回避置 dodging', async () => {
+    const ctx = await setupCombat('动作房2');
+    const r1 = await ackOf(ctx.sock, 'combat:action', { action: 'disengage' });
+    expect(r1.ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 400));
+    const s1 = await slotsOfPc(ctx.roomId, ctx.memberId);
+    expect(s1?.disengaged).toBe(true);
+
+    const ctx2 = await setupCombat('动作房3');
+    await ackOf(ctx2.sock, 'combat:action', { action: 'dodge' });
+    await new Promise((r) => setTimeout(r, 400));
+    const s2 = await slotsOfPc(ctx2.roomId, ctx2.memberId);
+    expect(s2?.dodging).toBe(true);
+    ctx.sock.close();
+    ctx2.sock.close();
+  });
+
+  it('未知动作被拒', async () => {
+    const ctx = await setupCombat('动作房4');
+    const res = await ackOf<{ ok?: boolean; message?: string }>(ctx.sock, 'combat:action', {
+      action: 'moonwalk',
+    });
+    expect(res.ok).toBe(false);
+    ctx.sock.close();
+  });
+});
+
+describe('combat:stabilize（协助急救）', () => {
+  it('0 血角色可被急救；掷 1d20 医药检定，成功则标记稳定', async () => {
+    const ctx = await setupCombat('急救房1');
+    const dice: Array<{ expr: string; total: number }> = [];
+    ctx.sock.on(
+      'msg:broadcast',
+      (p: { msg?: { type?: string; roll?: { expr: string; total: number } } }) => {
+        if (p.msg?.type === 'dice' && p.msg.roll) dice.push(p.msg.roll);
+      },
+    );
+    // 先把 PC 打到 0 血
+    const before = (
+      await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+    ).json() as {
+      stateBoard: { version: number; pcs: Record<string, { sheet: Record<string, unknown> }> };
+    };
+    const pc = before.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: { ...pc, sheet: { ...pc.sheet, hp: { max: 40, current: 0 } } },
+        },
+      },
+      expectedVersion: before.stateBoard.version,
+    });
+    await new Promise((r) => setTimeout(r, 700));
+
+    const res = await ackOf<{ ok?: boolean; message?: string }>(ctx.sock, 'combat:stabilize', {
+      tokenId: `pc:${ctx.memberId}`,
+    });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(dice.some((d) => d.expr.startsWith('1d20'))).toBe(true);
+    // ok 取决于随机骰；但 ack 必须给出可读 message
+    expect(typeof res.message).toBe('string');
+
+    if (res.ok === true) {
+      const after = (
+        await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+      ).json() as {
+        stateBoard: { pcs: Record<string, { sheet: { deathSaves?: { stable: boolean } } }> };
+      };
+      expect(after.stateBoard.pcs[ctx.memberId]?.sheet.deathSaves?.stable).toBe(true);
+    }
+    ctx.sock.close();
+  });
+
+  it('目标满血时拒绝', async () => {
+    const ctx = await setupCombat('急救房2');
+    const res = await ackOf<{ ok?: boolean; message?: string }>(ctx.sock, 'combat:stabilize', {
+      tokenId: `pc:${ctx.memberId}`,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('生命值');
+    ctx.sock.close();
+  });
+});
+
+describe('多动作（multiattack）', () => {
+  it('attacksPerTurn=2 的怪物一回合掷两次攻击骰', async () => {
+    const ctx = await setupCombat('多打房1');
+    // 通过 Host 状态板把怪物改成每回合两次攻击
+    const before = (
+      await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+    ).json() as {
+      stateBoard: {
+        version: number;
+        monsters: Record<string, Record<string, unknown>>;
+      };
+    };
+    const monId = Object.keys(before.stateBoard.monsters)[0]!;
+    const mon = before.stateBoard.monsters[monId]!;
+    ctx.sock.emit('state:update', {
+      patch: { monsters: { [monId]: { ...mon, attacksPerTurn: 2 } } },
+      expectedVersion: before.stateBoard.version,
+    });
+    await new Promise((r) => setTimeout(r, 700));
+
+    const dice: Array<{ expr: string }> = [];
+    ctx.sock.on('msg:broadcast', (p: { msg?: { type?: string; roll?: { expr: string } } }) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) dice.push(p.msg.roll);
+    });
+
+    const res = await ackOf<PlanShape>(ctx.sock, 'combat:kp-turn', { tokenId: ctx.monsterTokenId });
+    expect(res.ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 900));
+    // PC 有 40 血，两下打不死；应看到两次攻击骰
+    const attackRolls = dice.filter((d) => d.expr.startsWith('1d20'));
+    expect(attackRolls.length).toBeGreaterThanOrEqual(2);
+    ctx.sock.close();
+  });
+});

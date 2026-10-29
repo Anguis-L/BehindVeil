@@ -23,6 +23,7 @@ import { registerPcRoutes } from './gateway/http/pcs.js';
 import { registerMonsterRoutes } from './gateway/http/monsters.js';
 import { registerPcCardRoutes } from './gateway/http/pc-cards.js';
 import { registerDnd2024Routes } from './gateway/http/dnd2024.js';
+import { registerCombatToolsRoutes } from './gateway/http/combat-tools.js';
 import { registerRoomRoutes } from './gateway/http/rooms.js';
 import { registerSearchRoutes } from './gateway/http/search.js';
 import { registerWorldBookRoutes } from './gateway/http/worldbook.js';
@@ -194,6 +195,8 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   registerMonsterRoutes(app, { layout, adminToken: cfg.adminToken });
   registerPcCardRoutes(app, { layout, adminToken: cfg.adminToken });
   registerDnd2024Routes(app, { layout, adminToken: cfg.adminToken });
+  // 战斗工具（M19 续作）：遭遇构建评估 + 怪群结算，纯计算端点
+  registerCombatToolsRoutes(app, { adminToken: cfg.adminToken });
   registerModuleRoutes(app, { layout, adminToken: cfg.adminToken });
   // 模组美术素材（只读）：地图与角色卡随模组包分发，图册页从这里取
   registerModuleAssetRoutes(app, { layout });

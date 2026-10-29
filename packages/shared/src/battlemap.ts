@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { ConditionStateSchema } from './combat-rules.js';
+import { TurnSlotsSchema } from './combat-actions.js';
 
 /**
  * 战术地图契约（M17）。
@@ -40,6 +42,13 @@ export const TokenStateSchema = z.object({
   speedFt: z.number().int().min(0).max(200).default(30),
   /** 本回合已移动尺数 */
   movedFt: z.number().int().min(0).default(0),
+  /**
+   * 行动经济（M19 续作）：动作/附赠/反应/疾走/撤离/回避。
+   * 全部可选并带默认——v3 存量地图没有这些字段，读回时补默认即可。
+   */
+  slots: TurnSlotsSchema.optional(),
+  /** 伤害抗性（PC 走角色卡，怪物走怪物卡；这里只给令牌级覆盖用，缺省不覆盖） */
+  conditions: z.array(ConditionStateSchema).max(20).optional(),
 });
 export type TokenState = z.infer<typeof TokenStateSchema>;
 
@@ -58,6 +67,11 @@ export const MapHazardSchema = z.object({
   saveAbility: z.enum(['str', 'dex', 'con', 'int', 'wis', 'cha']).optional(),
   /** 失败时的伤害骰式（服务端掷） */
   damageExpr: z.string().max(40).optional(),
+  /**
+   * 豁免成功时伤害减半（规则书多数陷阱：失败全额、成功半伤，向下取整）。
+   * 缺省/undefined = 成功则完全躲开（保持既有陷阱行为不变）。
+   */
+  halfOnSuccess: z.boolean().optional(),
   /** 是否已对玩家揭示（Host 控制；未揭示时玩家端不显示） */
   revealed: z.boolean().default(false),
   /** 一次性陷阱：触发后失效 */

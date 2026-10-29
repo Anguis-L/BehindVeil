@@ -49,6 +49,8 @@ export const AddMapMarkSchema = z.object({
   dc: z.number().int().min(1).max(30).optional(),
   saveAbility: z.enum(['str', 'dex', 'con', 'int', 'wis', 'cha']).optional(),
   damageExpr: z.string().max(40).optional(),
+  /** hazard 专用：豁免成功时伤害是否减半（规则书多数陷阱） */
+  halfOnSuccess: z.boolean().optional(),
   /** poi 专用：前往后的场景名与说明 */
   sceneName: z.string().max(60).optional(),
   hint: z.string().max(200).optional(),

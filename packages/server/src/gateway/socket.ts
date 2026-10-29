@@ -40,8 +40,10 @@ import { runAiTurn, type NarrativeEffectOutcome } from '../domain/ai-directive/l
 import { narrativeGuidanceOf } from '../domain/narrative/input.js';
 import type {
   AddMapMarkPayload,
+  CombatActionPayload,
   CombatDeathSavePayload,
   CombatKpTurnPayload,
+  CombatStabilizePayload,
   MapCreatePayload,
   MapSwitchPayload,
   MapRevealPayload,
@@ -67,8 +69,14 @@ import { abilityModifier } from '../domain/dnd2024/progression.js';
 import { buildCombatSituation } from '../domain/combat/assessment.js';
 import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
 import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/attack.js';
-import { resolveDeathSave } from '../domain/combat/death.js';
-import { chooseOption, generateOptions } from '../domain/combat/tactics.js';
+import {
+  resolveDeathSave,
+  stabilize,
+  stabilizeSucceeds,
+  STABILIZE_DC,
+} from '../domain/combat/death.js';
+import { chooseOption, generateOptions, attacksPerTurnOf } from '../domain/combat/tactics.js';
+import { spendTokenAction } from '../domain/combat/action-economy.js';
 import {
   armorClassOf,
   opportunityAttackers,
@@ -401,6 +409,12 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'combat:death-save':
         await handleCombatDeathSave(socket, payload as CombatDeathSavePayload, ack);
+        return;
+      case 'combat:action':
+        await handleCombatAction(socket, payload as CombatActionPayload, ack);
+        return;
+      case 'combat:stabilize':
+        await handleCombatStabilize(socket, payload as CombatStabilizePayload, ack);
         return;
       case 'synopsis:confirm':
         await handleSynopsisConfirm(socket, payload as SynopsisConfirmPayload, ack);
@@ -1272,7 +1286,11 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             ? `豁免成功 ${savedRoll.total}≥${trap.dc}`
             : `豁免失败 ${savedRoll.total}<${trap.dc}`,
         );
-        if (!passed && trap.damageExpr !== undefined && key !== '') {
+        if (
+          (!passed || trap.halfOnSuccess === true) &&
+          trap.damageExpr !== undefined &&
+          key !== ''
+        ) {
           const dmg = rollDice(trap.damageExpr, { random, rulebook: trapRulebook });
           const dmgDice = await recordDice(me.roomId, sessionId, dmg, { hidden: false });
           await persistAndDeliver(me.roomId, sessionId, {
@@ -1280,9 +1298,12 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             roll: dmgDice,
             hidden: false,
           });
+          // 规则书：豁免成功则伤害减半（向下取整）。halfOnSuccess 未标记时成功即完全躲开。
+          const appliedAmt = passed ? Math.floor(dmg.total / 2) : dmg.total;
+          const effRoll = { ...dmg, total: appliedAmt };
           const pc = mapLock.next.pcs[key];
           if (pc !== undefined && pc.sheet.rulebook === 'dnd5e') {
-            const patched = hpPatch(mapLock.next, key, 'damage', dmg);
+            const patched = hpPatch(mapLock.next, key, 'damage', effRoll);
             if (patched.ok) {
               const damageLock = applyStatePatch(mapLock.next, patched.patch, mapLock.next.version);
               if (damageLock.ok) {
@@ -1291,7 +1312,11 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                 emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
                   stateBoard: damageLock.next,
                 });
-                noticeParts.push(`受到 ${dmg.total} 点伤害`);
+                noticeParts.push(
+                  passed
+                    ? `豁免成功：半伤 ${appliedAmt} 点（掷出 ${dmg.total}）`
+                    : `受到 ${dmg.total} 点伤害`,
+                );
               }
             }
           }
@@ -1439,6 +1464,200 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
   }
 
   /**
+   * 执行一个标准动作（M19 续作）。
+   *
+   * 只消耗动作槽并落「动作自带」的效果（疾走加移动力、撤离免借机、回避给劣势），
+   * 掷骰类动作（攻击/施法）的实际判定走各自既有链路，这里不掷骰。
+   * 权限与移动一致：玩家只能操作自己的棋子，Host/副 Host 可操作任意。
+   */
+  async function handleCombatAction(
+    socket: Socket,
+    data: CombatActionPayload,
+    ack: Ack,
+  ): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    const isHost = me.role === 'host' || me.memberId === room.coHostMemberId;
+    const tokenId = data.tokenId ?? tokenIdOfPc(me.memberId);
+    if (!isHost && tokenId !== tokenIdOfPc(me.memberId)) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '只能操作自己的棋子' });
+      return;
+    }
+
+    let failure: { message: string } | null = null;
+    let note: string | null = null;
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      if (!board.map) {
+        failure = { message: '当前没有地图' };
+        return;
+      }
+      const token = board.map.tokens.find((t) => t.id === tokenId);
+      if (!token) {
+        failure = { message: `地图上没有这个棋子：${tokenId}` };
+        return;
+      }
+      // 状态从权威源取：PC 用状态板 conditions，怪物用令牌自带 conditions
+      const conditions = tokenId.startsWith('pc:')
+        ? (board.pcs[tokenId.slice('pc:'.length)]?.conditions ?? [])
+        : (token.conditions ?? []);
+      const result = spendTokenAction(token, data.action, conditions);
+      if (!result.ok) {
+        failure = { message: result.message };
+        return;
+      }
+      const next = {
+        ...board.map,
+        tokens: board.map.tokens.map((t) => (t.id === tokenId ? result.token : t)),
+      };
+      const lock = applyStatePatch(board, { map: next }, board.version);
+      if (!lock.ok) {
+        emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.current });
+        return;
+      }
+      stateBoards.set(sessionId, lock.next);
+      await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+      emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.next });
+      note = result.note;
+      const name = tokenId.startsWith('pc:')
+        ? (board.pcs[tokenId.slice('pc:'.length)]?.sheet.playerName ?? tokenId)
+        : (board.monsters?.[tokenId.slice('mon:'.length)]?.name ?? tokenId);
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: `${name}：${result.note}`,
+      });
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true, note: note ?? '' });
+  }
+
+  /**
+   * 协助急救：稳定一个 0 血角色的伤势（M19 续作）。
+   *
+   * 规则书：协助动作 + DC10 感知（医药）检定。掷骰由服务端做（CSPRNG），
+   * 成功 → 标记 stable（不再掷死亡豁免，但仍昏迷）；失败 → 不改。
+   * 掷骰者 = 调用者自己的角色（Host 代行时用其自己的医药修正，0 视为无修正）。
+   */
+  async function handleCombatStabilize(
+    socket: Socket,
+    data: CombatStabilizePayload,
+    ack: Ack,
+  ): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    if (!data.tokenId.startsWith('pc:')) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '协助急救只适用于角色' });
+      return;
+    }
+    const key = data.tokenId.slice('pc:'.length);
+    const session = await readSession(layout, me.roomId, sessionId);
+    const rulebook = sessionRuleBook(session);
+    let failure: { message: string } | null = null;
+    let outcome: { ok: boolean; note: string } | null = null;
+
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      const pc = board.pcs[key];
+      if (pc === undefined || pc.sheet.rulebook !== 'dnd5e') {
+        failure = { message: '找不到这个角色（或不是 5e 角色卡）' };
+        return;
+      }
+      if (pc.sheet.hp.current > 0) {
+        failure = { message: '目标生命值大于 0，不需要急救' };
+        return;
+      }
+      const current = pc.sheet.deathSaves ?? {
+        successes: 0,
+        failures: 0,
+        stable: false,
+        dead: false,
+      };
+      if (current.dead) {
+        failure = { message: '目标已经死亡，急救无效' };
+        return;
+      }
+      // 医药检定：掷骰者自己的角色（Host 代行时也用其卡；查不到则按 +0）
+      const healerLookup = createStateBoardRoster(board).skillValue(
+        tokenIdOfPc(me.memberId),
+        '医药',
+      );
+      const mod = healerLookup.found ? healerLookup.value : 0;
+      const roll = rollDice(`1d20${mod >= 0 ? `+${mod}` : mod}>=${STABILIZE_DC}`, {
+        random,
+        rulebook,
+        kind: 'check',
+      });
+      const dice = await recordDice(me.roomId, sessionId, roll, { hidden: false });
+      await persistAndDeliver(me.roomId, sessionId, { type: 'dice', roll: dice, hidden: false });
+
+      const passed = stabilizeSucceeds(Number(roll.total));
+      const name = pc.sheet.playerName ?? key;
+      if (!passed) {
+        outcome = { ok: false, note: `医药检定失败（${roll.total} < ${STABILIZE_DC}）` };
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'system',
+          subtype: 'notice',
+          content: `协助急救（${name}）：${outcome.note}`,
+        });
+        return;
+      }
+      const nextSheet = { ...pc.sheet, deathSaves: stabilize(current) };
+      const lock = applyStatePatch(
+        board,
+        { pcs: { [key]: { ...pc, sheet: nextSheet } } },
+        board.version,
+      );
+      if (!lock.ok) {
+        emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.current });
+        return;
+      }
+      stateBoards.set(sessionId, lock.next);
+      await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+      emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.next });
+      outcome = { ok: true, note: `伤势已稳定（${roll.total} ≥ ${STABILIZE_DC}）` };
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: `协助急救（${name}）：${outcome.note}`,
+      });
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    const out = outcome as { ok: boolean; note: string } | null;
+    ack?.({ ok: out?.ok ?? false, message: out?.note ?? '' });
+  }
+
+  /**
    * KP 战斗回合（M18）：Host 触发，服务端为一只怪物做决策并执行。
    *
    * 分工（这是整个模型的关键）：
@@ -1545,35 +1764,60 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       }
 
       // ② 攻击（命中与伤害都由服务端掷，走既有审计通道）
+      //
+      // 多动作（M19 续作）：怪物卡的 attacksPerTurn 决定这一回合连续攻击几次
+      //（规则书「多重攻击」）。**借机攻击不在此循环**——反应每轮只有一次。
       if (
         (option.kind === 'attack-melee' || option.kind === 'attack-ranged') &&
         option.targetTokenId !== undefined
       ) {
         const targetId = option.targetTokenId;
         const targetName = situation.enemies.find((e) => e.tokenId === targetId)?.name ?? targetId;
-        // 状态影响 / 掩体 / 力竭 / 自动重击都在引擎里算（M19），这里只喂数据
-        const defenderConditions = targetId.startsWith('pc:')
-          ? (board.pcs[targetId.slice('pc:'.length)]?.conditions ?? [])
-          : [];
-        const actorCellNow = board.map?.tokens.find((tk) => tk.id === actorId)?.cell;
-        const targetCellNow = board.map?.tokens.find((tk) => tk.id === targetId)?.cell;
-        const distanceFt =
-          actorCellNow !== undefined && targetCellNow !== undefined && board.map !== undefined
-            ? Math.max(
-                Math.abs(actorCellNow.col - targetCellNow.col),
-                Math.abs(actorCellNow.row - targetCellNow.row),
-              ) * board.map.grid.ftPerCell
-            : 0;
-        const plan = planAttack({
-          attacker: { conditions: [], attackBonus: situation.actor.attackBonus },
-          defender: { conditions: defenderConditions, ac: armorClassOf(board, targetId) },
-          cover: 'none',
-          distanceFt,
-          reachFt: situation.actor.reachFt,
-        });
-        if (plan.blocked !== undefined) {
-          notes.push(`无法攻击 ${targetName}：${plan.blocked}`);
-        } else {
+        const monsterForActor = actorId.startsWith('mon:')
+          ? board.monsters?.[actorId.slice('mon:'.length)]
+          : undefined;
+        const attackTimes = attacksPerTurnOf(monsterForActor);
+
+        // 目标是否已倒下（多次攻击时，目标倒下就停手，补刀没有意义）
+        const targetDown = (): boolean => {
+          if (targetId.startsWith('pc:')) {
+            const s = board.pcs[targetId.slice('pc:'.length)]?.sheet;
+            return s !== undefined && s.rulebook === 'dnd5e' && s.hp.current <= 0;
+          }
+          const m = board.monsters?.[targetId.slice('mon:'.length)];
+          return m !== undefined && m.hp.current <= 0;
+        };
+
+        for (let attackIdx = 0; attackIdx < attackTimes; attackIdx += 1) {
+          if (attackTimes > 1 && attackIdx > 0 && targetDown()) {
+            notes.push(`${targetName} 已倒下，剩余 ${attackTimes - attackIdx} 次攻击取消`);
+            break;
+          }
+          const nth = attackTimes > 1 ? `第 ${attackIdx + 1} 击：` : '';
+          // 状态影响 / 掩体 / 力竭 / 自动重击都在引擎里算（M19），这里只喂数据
+          const defenderConditions = targetId.startsWith('pc:')
+            ? (board.pcs[targetId.slice('pc:'.length)]?.conditions ?? [])
+            : [];
+          const actorCellNow = board.map?.tokens.find((tk) => tk.id === actorId)?.cell;
+          const targetCellNow = board.map?.tokens.find((tk) => tk.id === targetId)?.cell;
+          const distanceFt =
+            actorCellNow !== undefined && targetCellNow !== undefined && board.map !== undefined
+              ? Math.max(
+                  Math.abs(actorCellNow.col - targetCellNow.col),
+                  Math.abs(actorCellNow.row - targetCellNow.row),
+                ) * board.map.grid.ftPerCell
+              : 0;
+          const plan = planAttack({
+            attacker: { conditions: [], attackBonus: situation.actor.attackBonus },
+            defender: { conditions: defenderConditions, ac: armorClassOf(board, targetId) },
+            cover: 'none',
+            distanceFt,
+            reachFt: situation.actor.reachFt,
+          });
+          if (plan.blocked !== undefined) {
+            notes.push(`无法攻击 ${targetName}：${plan.blocked}`);
+            break;
+          }
           const attack = rollDice(plan.expr, {
             random,
             rulebook: combatRulebook,
@@ -1592,7 +1836,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
           const modeText =
             plan.mode === 'advantage' ? '（优势）' : plan.mode === 'disadvantage' ? '（劣势）' : '';
           notes.push(
-            `攻击 ${targetName} ${verb}${modeText}（${attack.total} vs AC ${plan.effectiveAc}）` +
+            `${nth}攻击 ${targetName} ${verb}${modeText}（${attack.total} vs AC ${plan.effectiveAc}）` +
               (plan.reasons.length > 0 ? `［${plan.reasons.join('、')}］` : ''),
           );
 
@@ -1854,6 +2098,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                   ...(data.dc !== undefined ? { dc: data.dc } : {}),
                   ...(data.saveAbility !== undefined ? { saveAbility: data.saveAbility } : {}),
                   ...(data.damageExpr !== undefined ? { damageExpr: data.damageExpr } : {}),
+                  ...(data.halfOnSuccess !== undefined
+                    ? { halfOnSuccess: data.halfOnSuccess }
+                    : {}),
                   revealed: false,
                   spent: false,
                 },

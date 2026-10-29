@@ -118,6 +118,17 @@ export function coverAcBonus(cover: CoverKind): number | null {
   }
 }
 
+/**
+ * 掩体给**敏捷豁免**的加值（术语汇编「掩护」：半身掩护 AC 与敏捷豁免 +2、
+ * 四分之三掩护 +5、全身掩护无法被直接选为目标）。
+ *
+ * 这条容易被漏：只做 AC 会让火球术一类的敏捷豁免效应完全无视掩体。
+ * 全身掩护返回 null——不是「加 0」，而是「不能被直接选为目标」。
+ */
+export function coverSaveBonus(cover: CoverKind): number | null {
+  return coverAcBonus(cover);
+}
+
 export const COVER_LABELS: Record<CoverKind, string> = {
   none: '无掩体',
   half: '半掩体',

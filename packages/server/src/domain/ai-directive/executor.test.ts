@@ -4,6 +4,7 @@ import {
   executeCheck,
   executeHp,
   executeResource,
+  type AttackContext,
   type CheckExecutorDeps,
   type PcRoster,
 } from './executor.js';
@@ -465,5 +466,146 @@ describe('攻击技能名兜底（M15）', () => {
     );
     // rosterOf 恒返回 found:true，所以这里会正常掷——只验证不抛错
     expect(r.ok).toBe(true);
+  });
+});
+
+/**
+ * M19 续作：AI 指令里的攻击不再掷裸 d20，而是走完整攻击引擎（`planAttack`）。
+ *
+ * 只有调用方显式提供 `attackContext` 时才切换；不提供时上面的既有用例就是回归钉。
+ * 引擎所需的 AC / 距离 / 掩体 / 目标状态全部由调用方从状态板与地图现取——
+ * AI 指令本身仍然只声明「谁攻击谁」。
+ */
+describe('攻击上下文（M19 续作：AI 攻击走引擎）', () => {
+  /** 怪物攻击 + 攻击上下文：AC 15 + 地精 +4 + 固定 d20=10 */
+  const goblinDeps = (attackContext: AttackContext, random = fixed(10)): CheckExecutorDeps =>
+    deps({ monsters: { 'goblin-1': GOBLIN }, rulebook: dnd5eBook, random, attackContext });
+
+  const monsterAttack = (over: Partial<CheckDirective> = {}): CheckDirective =>
+    directive({ target: 'mon:goblin-1', skill: '弯刀', kind: 'attack', dc: 16, ...over });
+
+  /** PC 攻击 + 攻击上下文：名册属性修正 3 + 熟练 2 = 攻击加值 +5 */
+  const pcDeps = (attackContext?: AttackContext, random = fixed(10)): CheckExecutorDeps =>
+    deps({
+      roster: {
+        skillValue: () => ({ found: true, value: 3, name: '阿尔德里克', proficiencyBonus: 2 }),
+      },
+      rulebook: dnd5eBook,
+      random,
+      attackContext,
+    });
+
+  it('怪物攻击带上下文：半掩体把 AC 从 15 抬到 17，骰式与判定目标都变', () => {
+    const r = executeCheck(monsterAttack(), goblinDeps({ ac: 15, cover: 'half' }));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.roll.raw).toBe('1d20+4>=17');
+    expect(r.roll.check?.target).toBe(17);
+    expect(r.pcName).toBe('地精');
+  });
+
+  it('怪物攻击带上下文：目标倒地且 5 尺内 → 优势（引擎展开为 2d20kh1）', () => {
+    const r = executeCheck(
+      monsterAttack(),
+      goblinDeps({ ac: 15, conditions: [{ id: 'prone', label: '倒地' }], distanceFt: 5 }),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.roll.raw).toBe('1d20+4>=15 adv');
+    expect(r.roll.expr).toBe('2d20kh1+4>=15');
+  });
+
+  it('怪物攻击带上下文：超最大射程 → blocked（E-AI-01，且不掷骰）', () => {
+    const r = executeCheck(
+      monsterAttack(),
+      goblinDeps({ ac: 15, distanceFt: 400, ranged: { normalFt: 80, longFt: 320 } }),
+    );
+    expect(r).toMatchObject({ ok: false, code: 'E-AI-01' });
+    if (!r.ok) expect(r.reason).toContain('最大射程');
+    expect('roll' in r).toBe(false);
+  });
+
+  it('怪物攻击带上下文：目标全掩体 → blocked', () => {
+    const r = executeCheck(monsterAttack(), goblinDeps({ ac: 15, cover: 'total' }));
+    expect(r).toMatchObject({ ok: false, code: 'E-AI-01' });
+    if (!r.ok) expect(r.reason).toContain('全掩体');
+  });
+
+  it('不带上下文的怪物攻击与旧行为完全一致（回归：仍用指令 dc 的裸骰式）', () => {
+    const r = executeCheck(
+      monsterAttack(),
+      deps({ monsters: { 'goblin-1': GOBLIN }, rulebook: dnd5eBook, random: fixed(10) }),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.roll.raw).toBe('1d20+4>=16');
+  });
+
+  it('PC 攻击带上下文：用引擎替代裸 d20（掩体抬 AC、优劣势进骰式）', () => {
+    const covered = executeCheck(
+      directive({ dc: 15, kind: 'attack', skill: '力量' }),
+      pcDeps({ ac: 15, cover: 'half' }),
+    );
+    expect(covered.ok).toBe(true);
+    if (!covered.ok) return;
+    expect(covered.roll.raw).toBe('1d20+5>=17');
+
+    const prone = executeCheck(
+      directive({ dc: 15, kind: 'attack', skill: '力量' }),
+      pcDeps({ ac: 15, conditions: [{ id: 'prone', label: '倒地' }], distanceFt: 5 }),
+    );
+    expect(prone.ok).toBe(true);
+    if (!prone.ok) return;
+    expect(prone.roll.raw).toBe('1d20+5>=15 adv');
+  });
+
+  it('PC 攻击不带上下文：与旧行为一致（裸 d20 + 属性修正 + 熟练 >= 指令 dc）', () => {
+    const r = executeCheck(directive({ dc: 15, kind: 'attack', skill: '力量' }), pcDeps(undefined));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.roll.raw).toBe('1d20+5>=15');
+  });
+
+  it('PC 攻击带上下文但被挡（全掩体）→ E-AI-01 且不掷骰', () => {
+    const r = executeCheck(
+      directive({ dc: 15, kind: 'attack', skill: '力量' }),
+      pcDeps({ ac: 15, cover: 'total' }),
+    );
+    expect(r).toMatchObject({ ok: false, code: 'E-AI-01' });
+    if (!r.ok) expect(r.reason).toContain('全掩体');
+    expect('roll' in r).toBe(false);
+  });
+
+  it('非攻击类检定忽略攻击上下文（豁免/属性检定口径不变）', () => {
+    for (const kind of ['ability', 'save'] as const) {
+      const r = executeCheck(
+        directive({ dc: 15, kind, skill: '力量' }),
+        pcDeps({ ac: 15, cover: 'half' }),
+      );
+      expect(r.ok && r.roll.raw, kind).toBe('1d20+3>=15');
+    }
+  });
+
+  it('COC7 规则书下攻击上下文不生效（引擎只服务 5e，非 5e 行为不变）', () => {
+    const r = executeCheck(
+      directive({ kind: 'attack', skill: '格斗' }),
+      deps({ roster: rosterOf(60), attackContext: { ac: 15, cover: 'half' } }),
+    );
+    expect(r.ok && r.roll.raw).toBe('1d100<=60');
+  });
+
+  it('上下文里的敌人贴身会触发远程近身劣势（优劣势由引擎判）', () => {
+    const r = executeCheck(
+      monsterAttack(),
+      goblinDeps({
+        ac: 15,
+        distanceFt: 30,
+        ranged: { normalFt: 80, longFt: 320 },
+        enemyWithin5ft: true,
+      }),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.roll.raw).toBe('1d20+4>=15 dis');
   });
 });

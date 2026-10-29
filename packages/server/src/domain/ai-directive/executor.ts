@@ -1,6 +1,14 @@
-import type { CheckOp, DiceKind, StateBoard } from '@behindveil/shared';
+import type {
+  AttackPlan,
+  CheckOp,
+  ConditionState,
+  CoverKind,
+  DiceKind,
+  StateBoard,
+} from '@behindveil/shared';
 import type { ParsedRoll } from '../dice/evaluator.js';
 import type { Monsters } from '@behindveil/shared';
+import { planAttack } from '../combat/attack.js';
 import { rollDice } from '../dice/evaluator.js';
 import { createCsprngRandom, type RandomSource } from '../dice/random.js';
 import { DiceExpressionError, parseDiceExpr } from '../dice/parser.js';
@@ -54,8 +62,58 @@ export interface CheckExecutorDeps {
    * 用该怪物的 attackBonus 掷攻击，而不是被打 PC 的属性。
    */
   monsters?: Monsters;
+  /**
+   * 攻击环境上下文（M19 续作，可选）：给了就走完整攻击引擎 `planAttack`
+   * （掩体后的 AC、倒地/隐形/麻痹等优劣势、远程射程带、力竭惩罚、自动重击）。
+   *
+   * **缺省时行为与旧实现完全一致**（裸 `1d20+攻击加值>=DC`）——这是向后兼容的硬约束，
+   * 网关未接上地图/状态板时不应因为多了这个参数而改变任何一次掷骰。
+   */
+  attackContext?: AttackContext;
   rulebook?: RuleBook;
   random?: RandomSource;
+}
+
+/**
+ * 攻击环境上下文（由调用方从地图与状态板现取，AI 指令碰不到这些数值）。
+ *
+ * 之所以由调用方喂：`executeCheck` 只拿得到名册/怪物集合，拿不到地图格子与目标状态；
+ * 而这些恰是掩体、射程、倒地优势的必要输入。全部是**服务端权威数据**，
+ * AI 在指令块里只能声明「谁攻击谁」，不能声明 AC 或距离。
+ */
+export interface AttackContext {
+  /** 目标 AC（卡面值，未含掩体——掩体加值由引擎按 cover 叠加） */
+  ac: number;
+  /** 目标的结构化状态（倒地 → 5 尺内优势；隐形 → 劣势；麻痹/昏迷 → 自动重击） */
+  conditions?: ConditionState[];
+  /** 目标掩体（缺省无掩体） */
+  cover?: CoverKind;
+  /** 双方距离（尺，缺省 5） */
+  distanceFt?: number;
+  /** 攻击者触及范围（尺，缺省 5） */
+  reachFt?: number;
+  /** 远程攻击的射程（尺）；近战不传 */
+  ranged?: { normalFt: number; longFt: number };
+  /** 攻击者 5 尺内是否有能看到它且未失能的敌人（远程近身劣势） */
+  enemyWithin5ft?: boolean;
+}
+
+/**
+ * 用状态板上下文拼出一次攻击判定（M19 续作）。
+ *
+ * 攻击者侧的状态暂时留空：怪物没有状态建模，PC 的结构化状态又不在 `executeCheck`
+ * 的依赖里。宁可少算一项，也不把「当前目标的状态」误当攻击者状态——那会反向给优势。
+ */
+function planFromContext(attackBonus: number, ctx: AttackContext): AttackPlan {
+  return planAttack({
+    attacker: { conditions: [], attackBonus },
+    defender: { conditions: ctx.conditions ?? [], ac: ctx.ac },
+    cover: ctx.cover ?? 'none',
+    distanceFt: ctx.distanceFt ?? 5,
+    reachFt: ctx.reachFt ?? 5,
+    ...(ctx.ranged !== undefined ? { ranged: ctx.ranged } : {}),
+    ...(ctx.enemyWithin5ft !== undefined ? { enemyWithin5ft: ctx.enemyWithin5ft } : {}),
+  });
 }
 
 export type CheckExecution =
@@ -87,6 +145,22 @@ export function executeCheck(directive: CheckDirective, deps: CheckExecutorDeps)
     const monster = deps.monsters?.[id];
     if (!monster) {
       return { ok: false, code: 'E-AI-01', reason: `桌上没有这只怪物：${directive.target}` };
+    }
+    // M19 续作（只做加法）：调用方给了攻击上下文时走完整攻击引擎（掩体后的 AC、
+    // 倒地/隐形/麻痹等优劣势、远程射程带、力竭惩罚、自动重击）。
+    // 未给时下面的旧路径**原样保留**，骰式与判定不变（向后兼容）。
+    const attackContext = deps.attackContext;
+    if (attackContext !== undefined) {
+      const plan = planFromContext(monster.attackBonus, attackContext);
+      if (plan.blocked !== undefined) {
+        return { ok: false, code: 'E-AI-01', reason: plan.blocked };
+      }
+      const roll = rollDice(plan.expr, {
+        random: deps.random ?? createCsprngRandom(),
+        rulebook: deps.rulebook ?? DEFAULT_RULEBOOK,
+        kind: 'attack',
+      });
+      return { ok: true, roll, pcName: monster.name, skillValue: monster.attackBonus };
     }
     const dc = directive.dc ?? DND5E_DEFAULT_DC[directive.difficulty];
     const expr = `1d20${modSuffix(monster.attackBonus)}>=${dc}`;
@@ -142,7 +216,23 @@ export function executeCheck(directive: CheckDirective, deps: CheckExecutorDeps)
     // 名册的 value 只含属性修正（attack 传的是属性名，不在 proficientSkills 里），
     // 所以这里补上 PB；豁免/属性/技能检定的口径不变。
     const pb = directive.kind === 'attack' ? (lookup.proficiencyBonus ?? 0) : 0;
-    expr = d20CheckExpr(lookup.value + pb, directive.dc ?? DND5E_DEFAULT_DC[directive.difficulty]);
+    // M19 续作（只做加法）：PC 发起攻击且调用方给了攻击上下文时，用完整攻击引擎
+    // 替代裸 d20（掩体后的 AC、目标状态造成的优劣势、远程射程带、力竭、自动重击）。
+    // 攻击加值仍是「名册修正 + 熟练加值」——引擎不引入任何 AI 传进来的数值。
+    // 未给 attackContext（或不是攻击类检定）时走下面的旧路径，骰式完全不变。
+    const attackContext = deps.attackContext;
+    if (directive.kind === 'attack' && attackContext !== undefined) {
+      const plan = planFromContext(lookup.value + pb, attackContext);
+      if (plan.blocked !== undefined) {
+        return { ok: false, code: 'E-AI-01', reason: plan.blocked };
+      }
+      expr = plan.expr;
+    } else {
+      expr = d20CheckExpr(
+        lookup.value + pb,
+        directive.dc ?? DND5E_DEFAULT_DC[directive.difficulty],
+      );
+    }
     kind = directive.kind ?? 'ability';
   } else {
     expr = `1d100<=${lookup.value}`;

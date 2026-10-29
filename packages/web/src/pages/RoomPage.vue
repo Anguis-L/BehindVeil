@@ -11,6 +11,7 @@ import CardImportPanel from '../components/CardImportPanel.vue';
 import SetupPanel from '../components/SetupPanel.vue';
 import WorldBookEditor from '../components/WorldBookEditor.vue';
 import Dnd2024Panel from '../components/Dnd2024Panel.vue';
+import CombatToolsPanel from '../components/CombatToolsPanel.vue';
 import BattleMapPanel from '../components/BattleMapPanel.vue';
 
 const store = useSessionStore();
@@ -19,7 +20,7 @@ const mode = ref<'ic' | 'ooc'>('ic');
 const listEl = ref<HTMLElement | null>(null);
 
 /** 右栏标签（角色选择已移到主区开局准备，这里只留房内工具面板） */
-type RailTab = 'notes' | 'kp' | 'board' | 'map' | 'cards' | 'worldbook' | 'rules';
+type RailTab = 'notes' | 'kp' | 'board' | 'map' | 'cards' | 'worldbook' | 'rules' | 'tools';
 const railTab = ref<RailTab>('board');
 /** 世界书编辑器仅 Host 可见（读写房间世界书，与 KP 控制台同权限级别） */
 const railTabs = computed<Array<{ key: RailTab; label: string }>>(() => [
@@ -29,6 +30,7 @@ const railTabs = computed<Array<{ key: RailTab; label: string }>>(() => [
   { key: 'kp', label: 'KP 控制台' },
   { key: 'cards', label: '角色卡' },
   { key: 'rules', label: '规则辅助' },
+  { key: 'tools', label: '战斗工具' },
   ...(store.role === 'host' ? [{ key: 'worldbook' as const, label: '世界书' }] : []),
 ]);
 
@@ -289,6 +291,7 @@ function senderName(msg: Message): string {
         <KpConsole v-else-if="railTab === 'kp'" />
         <BattleMapPanel v-else-if="railTab === 'map'" />
         <Dnd2024Panel v-else-if="railTab === 'rules'" />
+        <CombatToolsPanel v-else-if="railTab === 'tools'" />
         <p v-else class="bv-room__rail-hint">
           {{ railTabs.find((t) => t.key === railTab)?.label }}（建设中）
         </p>

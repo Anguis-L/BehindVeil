@@ -10,6 +10,7 @@ import {
   type Monster,
   type TokenState,
 } from '@behindveil/shared';
+import { resetTokenTurn } from '../combat/action-economy.js';
 
 /**
  * 战术地图域逻辑（M17）。
@@ -249,9 +250,9 @@ export function revealHazard(
   };
 }
 
-/** 新回合：清空所有令牌的已移动量 */
+/** 新回合：清空所有令牌的已移动量**与动作槽**（M19：行动经济接入） */
 export function resetMovement(map: BattleMapState): BattleMapState {
-  return { ...map, tokens: map.tokens.map((t) => ({ ...t, movedFt: 0 })) };
+  return { ...map, tokens: map.tokens.map((t) => resetTokenTurn(t)) };
 }
 
 export interface DistanceInfo {

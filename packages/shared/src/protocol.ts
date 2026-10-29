@@ -189,6 +189,33 @@ export const CombatKpTurnSchema = z.object({
 export type CombatKpTurnPayload = z.infer<typeof CombatKpTurnSchema>;
 
 /**
+ * 执行一个标准动作（M19 续作，行动经济接线）。
+ *
+ * 服务端按令牌的回合资源槽校验（动作/附赠动作是否已用、是否失能），
+ * 把效果落到地图令牌（疾走 → 加移动力；撤离 → 免借机；回避 → 加劣势标记），
+ * 然后广播状态板。**掷骰类动作（攻击/施法）不走这里**——那些走既有的检定链路。
+ */
+export const CombatActionSchema = z.object({
+  /** 缺省取调用者自己的令牌 */
+  tokenId: z.string().min(1).max(80).optional(),
+  /** 动作类型（attack/dash/disengage/dodge/help/hide/influence/magic/ready/search/study/utilize/grapple/shove） */
+  action: z.string().min(1).max(20),
+});
+export type CombatActionPayload = z.infer<typeof CombatActionSchema>;
+
+/**
+ * 协助急救：稳定一个 0 血角色的伤势（M19 续作）。
+ *
+ * 规则：协助动作 + DC10 感知（医药）检定。掷骰由服务端完成；
+ * 成功后标记 stable（不再掷死亡豁免，但仍昏迷）。
+ */
+export const CombatStabilizeSchema = z.object({
+  /** 要稳定的目标（必须是 0 血的 5e 角色卡） */
+  tokenId: z.string().min(1).max(80),
+});
+export type CombatStabilizePayload = z.infer<typeof CombatStabilizeSchema>;
+
+/**
  * 切换地图（M17 续作）：Host only。
  *
  * 两种来源二选一：切到模组预设（presetId），或切回会话里存过的地图（libraryId）。
@@ -379,6 +406,8 @@ export const CLIENT_EVENTS = [
   'map:switch',
   'combat:kp-turn',
   'combat:death-save',
+  'combat:action',
+  'combat:stabilize',
   'kp:previewPrompt',
   'kp:metrics',
   'synopsis:confirm',
@@ -417,6 +446,8 @@ export const CLIENT_EVENT_SCHEMAS = {
   'map:switch': MapSwitchSchema,
   'combat:kp-turn': CombatKpTurnSchema,
   'combat:death-save': CombatDeathSaveSchema,
+  'combat:action': CombatActionSchema,
+  'combat:stabilize': CombatStabilizeSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,
   'synopsis:confirm': SynopsisConfirmSchema,
