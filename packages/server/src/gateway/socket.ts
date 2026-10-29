@@ -64,6 +64,7 @@ import {
 } from '../domain/battlemap/map.js';
 import { abilityModifier } from '../domain/dnd2024/progression.js';
 import { buildCombatSituation } from '../domain/combat/assessment.js';
+import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
 import { chooseOption, generateOptions } from '../domain/combat/tactics.js';
 import {
   armorClassOf,
@@ -1510,6 +1511,22 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
           content: `${situation.actor.name}：${option.label}——${notes.join('；')}`,
         });
       }
+
+      // 机制跑完后让 KP 把它写成画面（M18 续作）。
+      // 只在这一轮确实发生了什么时触发：原地戒备且无机械结果时不必花一次调用。
+      const shouldNarrate = notes.length > 0 || option.kind !== 'hold';
+      if (shouldNarrate && deps.llm !== undefined && deps.chat !== undefined) {
+        scheduleAiTurn(me.roomId, sessionId, seqCounters.get(sessionId) ?? 0, {
+          alwaysFinish: true,
+          combatCue: {
+            actorName: situation.actor.name,
+            actionLabel: option.label,
+            rationale: option.rationale,
+            notes,
+            ...(option.risk !== undefined ? { risk: option.risk } : {}),
+          },
+        });
+      }
     });
 
     if (failure !== null) {
@@ -2082,8 +2099,13 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     roomId: string,
     sessionId: string,
     triggerSeq: number,
-    options: { alwaysFinish?: boolean } = {},
+    options: { alwaysFinish?: boolean; combatCue?: CombatCue } = {},
   ): void {
+    // 战斗叙述提示：本轮是「怪物刚做了一个动作」，要求只叙述这一个动作。
+    // 与 few-shot / 收尾提示同一手法：作为一条 system 消息追加到请求里，
+    // 不改管线契约（loop.ts 保持纯编排）。
+    const combatCueText =
+      options.combatCue === undefined ? undefined : renderCombatCue(options.combatCue);
     if (!deps.llm || !deps.chat) {
       // AI 未接入/未配置（2026-10-22 P0）：玩家发言不能石沉大海——
       // 给一条玩家可见的提示 + 收尾信号（不落叙事气泡）。
@@ -2373,7 +2395,12 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             buildMessages: async () => {
               const trace = await buildPreviewTrace(layout, roomId, sessionId, {}, deps.recall);
               turnTrace = trace;
-              return trace.messages;
+              const messages = trace.messages;
+              // 战斗回合：追加一条「只叙述这个动作」的指令（M18 续作）
+              if (combatCueText !== undefined) {
+                messages.push({ role: 'system', content: combatCueText });
+              }
+              return messages;
             },
             emitDice: async (roll) => {
               await enqueue(roomId, async () => {
