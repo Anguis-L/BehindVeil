@@ -38,6 +38,12 @@ export const MonsterSchema = z.object({
   notes: z.string().max(300).optional(),
   /** 移动速度（尺/回合，M17 地图移动预算；缺省 30） */
   speedFt: z.number().int().min(0).max(200).optional(),
+  /**
+   * 每回合攻击次数（M19 续作：多动作/multiattack）。
+   * 规则书里怪物数据卡的「多重攻击」写成「它发动两次爪击」，这里用次数表达。
+   * 缺省 1；由 KP 战斗回合按次数连续结算。
+   */
+  attacksPerTurn: z.number().int().min(1).max(6).optional(),
   /** 伤害抗性（减半，M19 战斗规则） */
   resistances: z.array(DamageTypeSchema).max(13).optional(),
   /** 伤害免疫（为 0） */
