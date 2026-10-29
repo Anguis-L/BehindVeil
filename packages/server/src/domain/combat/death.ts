@@ -121,3 +121,34 @@ export function isMassiveDamage(input: {
 export function healResetsDeathSaves(): DeathSaveState {
   return emptyDeathSaveState();
 }
+
+// ---- 伤势稳定（M19 续作）----
+
+/** 协助急救的 DC（规则书：协助动作 + DC 10 感知（医药）检定） */
+export const STABILIZE_DC = 10;
+
+/**
+ * 协助急救是否成功。
+ *
+ * 规则书：「你可以执行协助动作并进行一次 DC10 的感知（医药）检定来稳定一个
+ * 生命值为 0 的生物的伤势」。
+ */
+export function stabilizeSucceeds(medicineRoll: number): boolean {
+  return Math.trunc(medicineRoll) >= STABILIZE_DC;
+}
+
+/** 稳定伤势：不再需要掷死亡豁免，但仍昏迷 */
+export function stabilize(current: DeathSaveState): DeathSaveState {
+  if (current.dead) return current;
+  return { ...current, stable: true };
+}
+
+/**
+ * 稳定但未治疗者，经过 1d4 小时后恢复 1 点生命值。
+ *
+ * 返回是否恢复（由调用方把 HP 设为 1 并清空死亡豁免计数）。
+ */
+export function stableRecovery(hoursRolled: number): { recovered: boolean; hours: number } {
+  const hours = Math.max(1, Math.min(4, Math.trunc(hoursRolled)));
+  return { recovered: true, hours };
+}

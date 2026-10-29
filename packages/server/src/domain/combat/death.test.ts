@@ -5,6 +5,10 @@ import {
   healResetsDeathSaves,
   isMassiveDamage,
   resolveDeathSave,
+  stabilize,
+  stabilizeSucceeds,
+  stableRecovery,
+  STABILIZE_DC,
 } from './death.js';
 
 /**
@@ -122,5 +126,38 @@ describe('isMassiveDamage（过量伤害即死）', () => {
 describe('healResetsDeathSaves', () => {
   it('治疗清零所有计数', () => {
     expect(healResetsDeathSaves()).toEqual(emptyDeathSaveState());
+  });
+});
+
+describe('伤势稳定（协助急救）', () => {
+  it('DC 是 10', () => {
+    expect(STABILIZE_DC).toBe(10);
+  });
+
+  it('医药检定 10 及以上成功', () => {
+    expect(stabilizeSucceeds(10)).toBe(true);
+    expect(stabilizeSucceeds(15)).toBe(true);
+  });
+
+  it('9 及以下失败', () => {
+    expect(stabilizeSucceeds(9)).toBe(false);
+  });
+
+  it('稳定后标记 stable，计数保留', () => {
+    const s = stabilize({ successes: 1, failures: 2, stable: false, dead: false });
+    expect(s.stable).toBe(true);
+    expect(s.failures).toBe(2);
+  });
+
+  it('已死亡不能靠急救稳定', () => {
+    const dead = { successes: 0, failures: 3, stable: false, dead: true };
+    expect(stabilize(dead).dead).toBe(true);
+    expect(stabilize(dead).stable).toBe(false);
+  });
+
+  it('稳定后 1d4 小时恢复 1 点（小时数夹在 1–4）', () => {
+    expect(stableRecovery(3)).toEqual({ recovered: true, hours: 3 });
+    expect(stableRecovery(0).hours).toBe(1);
+    expect(stableRecovery(9).hours).toBe(4);
   });
 });
