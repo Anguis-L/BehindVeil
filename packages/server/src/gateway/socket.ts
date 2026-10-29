@@ -40,6 +40,7 @@ import { runAiTurn, type NarrativeEffectOutcome } from '../domain/ai-directive/l
 import { narrativeGuidanceOf } from '../domain/narrative/input.js';
 import type {
   AddMapMarkPayload,
+  CombatDeathSavePayload,
   CombatKpTurnPayload,
   MapCreatePayload,
   MapSwitchPayload,
@@ -66,6 +67,7 @@ import { abilityModifier } from '../domain/dnd2024/progression.js';
 import { buildCombatSituation } from '../domain/combat/assessment.js';
 import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
 import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/attack.js';
+import { resolveDeathSave } from '../domain/combat/death.js';
 import { chooseOption, generateOptions } from '../domain/combat/tactics.js';
 import {
   armorClassOf,
@@ -396,6 +398,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'combat:kp-turn':
         await handleCombatKpTurn(socket, payload as CombatKpTurnPayload, ack);
+        return;
+      case 'combat:death-save':
+        await handleCombatDeathSave(socket, payload as CombatDeathSavePayload, ack);
         return;
       case 'synopsis:confirm':
         await handleSynopsisConfirm(socket, payload as SynopsisConfirmPayload, ack);
@@ -1323,6 +1328,116 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
    * 为什么不做「预置坐标」：坐标必须对着图摆，凭空写会摆错，摆错的陷阱
    * 比没有更糟。所以预设只给网格与底图，标记由 Host 在界面点着加。
    */
+  /**
+   * 掷死亡豁免（M19 续作）：角色本人或 Host。
+   *
+   * 规则要点：死亡豁免是**纯 1d20**（与属性值无关），nat1 记两次失败、
+   * nat20 恢复 1 点生命值。计数与死亡标记落在角色卡的 deathSaves 上。
+   */
+  async function handleCombatDeathSave(
+    socket: Socket,
+    data: CombatDeathSavePayload,
+    ack: Ack,
+  ): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    const isHost = me.role === 'host' || me.memberId === room.coHostMemberId;
+    const tokenId = data.tokenId ?? `pc:${me.memberId}`;
+    const key = tokenId.startsWith('pc:') ? tokenId.slice('pc:'.length) : '';
+    if (key === '') {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '死亡豁免只适用于角色' });
+      return;
+    }
+    if (!isHost && key !== me.memberId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '只能为自己的角色掷死亡豁免' });
+      return;
+    }
+
+    const session = await readSession(layout, me.roomId, sessionId);
+    const rulebook = sessionRuleBook(session);
+    let failure: { message: string } | null = null;
+    let resultOut: unknown = null;
+
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      const pc = board.pcs[key];
+      if (pc === undefined || pc.sheet.rulebook !== 'dnd5e') {
+        failure = { message: '找不到这个角色（或不是 5e 角色卡）' };
+        return;
+      }
+      const sheet = pc.sheet;
+      if (sheet.hp.current > 0) {
+        failure = { message: '角色生命值大于 0，不需要死亡豁免' };
+        return;
+      }
+      const current = sheet.deathSaves ?? { successes: 0, failures: 0, stable: false, dead: false };
+      if (current.dead) {
+        failure = { message: '角色已经死亡' };
+        return;
+      }
+
+      // 纯 1d20：死亡豁免不接受任何加值
+      const roll = rollDice('1d20', { random, rulebook, kind: 'check' });
+      const dice = await recordDice(me.roomId, sessionId, roll, { hidden: false });
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'dice',
+        roll: dice,
+        hidden: false,
+      });
+
+      const outcome = resolveDeathSave(current, Number(roll.raw));
+      resultOut = outcome;
+
+      const nextSheet = {
+        ...sheet,
+        deathSaves: outcome.state,
+        ...(outcome.kind === 'revive' ? { hp: { ...sheet.hp, current: 1 } } : {}),
+      };
+      const lock = applyStatePatch(
+        board,
+        {
+          pcs: {
+            [key]: { ...pc, sheet: nextSheet },
+          },
+        },
+        board.version,
+      );
+      if (!lock.ok) {
+        emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
+          stateBoard: lock.current,
+        });
+        return;
+      }
+      stateBoards.set(sessionId, lock.next);
+      await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+      emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.next });
+
+      const name = sheet.playerName ?? key;
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: `死亡豁免（${name}）：${outcome.note}`,
+      });
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true, outcome: resultOut });
+  }
+
   /**
    * KP 战斗回合（M18）：Host 触发，服务端为一只怪物做决策并执行。
    *

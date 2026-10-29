@@ -157,6 +157,18 @@ export const MapRevealSchema = z.object({
 export type MapRevealPayload = z.infer<typeof MapRevealSchema>;
 
 /**
+ * 掷一次死亡豁免（M19 续作）。
+ *
+ * 权限：角色本人或 Host/副 Host。掷骰由服务端完成——死亡豁免「与任何属性值无关」，
+ * 是纯 1d20，不接受任何加值输入。
+ */
+export const CombatDeathSaveSchema = z.object({
+  /** 缺省取调用者自己的角色 */
+  tokenId: z.string().min(1).max(80).optional(),
+});
+export type CombatDeathSavePayload = z.infer<typeof CombatDeathSaveSchema>;
+
+/**
  * 让 KP 为某只怪物执行一个战斗回合（M18，Host only）。
  *
  * 不带 tokenId 时取先攻表当前行动者（必须是怪物）。服务端会：
@@ -366,6 +378,7 @@ export const CLIENT_EVENTS = [
   'map:add-mark',
   'map:switch',
   'combat:kp-turn',
+  'combat:death-save',
   'kp:previewPrompt',
   'kp:metrics',
   'synopsis:confirm',
@@ -403,6 +416,7 @@ export const CLIENT_EVENT_SCHEMAS = {
   'map:add-mark': AddMapMarkSchema,
   'map:switch': MapSwitchSchema,
   'combat:kp-turn': CombatKpTurnSchema,
+  'combat:death-save': CombatDeathSaveSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,
   'synopsis:confirm': SynopsisConfirmSchema,

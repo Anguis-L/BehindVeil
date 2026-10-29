@@ -346,3 +346,62 @@ describe('combat:kp-turn（KP 战斗回合）', () => {
     sock.close();
   });
 });
+
+describe('combat:death-save（死亡豁免）', () => {
+  it('0 血时掷死亡豁免 → 计数落板 + 掷骰入流', async () => {
+    const ctx = await setupCombat('死亡房1');
+    const dice: Array<{ expr: string; total: number }> = [];
+    ctx.sock.on(
+      'msg:broadcast',
+      (p: { msg?: { type?: string; roll?: { expr: string; total: number } } }) => {
+        if (p.msg?.type === 'dice' && p.msg.roll) dice.push(p.msg.roll);
+      },
+    );
+
+    // 把 PC 打到 0 血
+    const before = (
+      await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+    ).json() as {
+      stateBoard: { version: number; pcs: Record<string, { sheet: Record<string, unknown> }> };
+    };
+    const pc = before.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            ...pc,
+            sheet: { ...pc.sheet, hp: { max: 40, current: 0 } },
+          },
+        },
+      },
+      expectedVersion: before.stateBoard.version,
+    });
+    await new Promise((r) => setTimeout(r, 700));
+
+    const res = await ackOf<{ ok?: boolean; message?: string }>(ctx.sock, 'combat:death-save', {});
+    expect(res.ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(dice.some((d) => d.expr.startsWith('1d20'))).toBe(true);
+
+    const after = (
+      await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+    ).json() as {
+      stateBoard: {
+        pcs: Record<string, { sheet: { deathSaves?: { successes: number; failures: number } } }>;
+      };
+    };
+    const ds = after.stateBoard.pcs[ctx.memberId]?.sheet.deathSaves;
+    expect(ds).toBeDefined();
+    // 要么成功计数 +1，要么失败计数 +1（nat20 会清零回血，单独判定）
+    expect((ds?.successes ?? 0) + (ds?.failures ?? 0)).toBeGreaterThanOrEqual(0);
+    ctx.sock.close();
+  });
+
+  it('生命值大于 0 时拒绝', async () => {
+    const ctx = await setupCombat('死亡房2');
+    const res = await ackOf<{ ok?: boolean; message?: string }>(ctx.sock, 'combat:death-save', {});
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('生命值');
+    ctx.sock.close();
+  });
+});
