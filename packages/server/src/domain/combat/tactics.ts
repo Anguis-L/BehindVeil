@@ -355,3 +355,14 @@ function tokenOfCell(map: BattleMapState, tokenId: string, fallback: Cell): Cell
 export function chooseOption(options: TacticalOption[]): TacticalOption | null {
   return options[0] ?? null;
 }
+
+/** 每回合攻击次数（多动作/multiattack，M19 续作）：夹在 1–6，缺省 1 */
+export function attacksPerTurnOf(monster: { attacksPerTurn?: number } | undefined): number {
+  const n = monster?.attacksPerTurn ?? 1;
+  return Math.max(1, Math.min(6, Math.trunc(n)));
+}
+
+/** 攻击动作标签：多次攻击时带次数 */
+export function attackLabel(base: string, times: number): string {
+  return times > 1 ? base + ' ×' + times : base;
+}
