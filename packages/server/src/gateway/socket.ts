@@ -41,13 +41,18 @@ import { narrativeGuidanceOf } from '../domain/narrative/input.js';
 import type {
   AddMapMarkPayload,
   MapCreatePayload,
+  MapSwitchPayload,
   MapRevealPayload,
   MapTravelPayload,
   MoveTokenPayload,
 } from '@behindveil/shared';
 import {
+  archiveMap,
+  ensureMapId,
   hazardAt,
   initMap,
+  mapFromLibrary,
+  rebuildTokens,
   moveToken,
   revealHazard,
   spendHazard,
@@ -378,6 +383,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'map:add-mark':
         await handleMapAddMark(socket, payload as AddMapMarkPayload, ack);
+        return;
+      case 'map:switch':
+        await handleMapSwitch(socket, payload as MapSwitchPayload, ack);
         return;
       case 'synopsis:confirm':
         await handleSynopsisConfirm(socket, payload as SynopsisConfirmPayload, ack);
@@ -1091,9 +1099,10 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         hazards: spec.hazards ?? [],
         pois: spec.pois ?? [],
       });
-      // 记住所属模组：前端要用它拼资源地址
+      // 记住所属模组（前端拼资源地址）与地图 id（多地图切换靠它去重）
       const mapWithModule = {
         ...map,
+        id: data.presetId ?? ensureMapId(map, board.mapLibrary ?? []),
         ...(mapSession ? { moduleId: mapSession.moduleRef } : {}),
       };
       const lock = applyStatePatch(board, { map: mapWithModule }, board.version);
@@ -1297,6 +1306,106 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
    * 为什么不做「预置坐标」：坐标必须对着图摆，凭空写会摆错，摆错的陷阱
    * 比没有更糟。所以预设只给网格与底图，标记由 Host 在界面点着加。
    */
+  /**
+   * 切换地图（M17 续作）：Host only。
+   *
+   * 把当前地图（连同陷阱/地点标记）归档进会话地图库，再载入目标图并重建棋子。
+   * 切回已存图时标记还在，但棋子重新摆位——换图本来就是重新布阵。
+   */
+  async function handleMapSwitch(socket: Socket, data: MapSwitchPayload, ack: Ack): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '仅 Host/副 Host 可切换地图' });
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    const switchSession = await readSession(layout, me.roomId, sessionId);
+    if (!switchSession) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '会话不存在' });
+      return;
+    }
+
+    let failure: { message: string } | null = null;
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+
+      // 目标图：预设 或 会话地图库
+      let target: Parameters<typeof rebuildTokens>[0] | null = null;
+      if (data.presetId !== undefined) {
+        const presets = await loadBattleMapPresets(layout, switchSession.moduleRef);
+        const preset = presets.find((p) => p.id === data.presetId);
+        if (!preset) {
+          failure = { message: `模组里没有这个地图预设：${data.presetId}` };
+          return;
+        }
+        target = initMap({
+          name: preset.name,
+          asset: preset.asset,
+          grid: { cols: preset.cols, rows: preset.rows, ftPerCell: preset.ftPerCell },
+          pcs: [],
+          monsters: [],
+          hazards: preset.hazards ?? [],
+          pois: preset.pois ?? [],
+        });
+        target = {
+          ...target,
+          id: preset.id,
+          ...(switchSession ? { moduleId: switchSession.moduleRef } : {}),
+        };
+      } else {
+        const found = mapFromLibrary(board.mapLibrary ?? [], data.libraryId!);
+        if (!found) {
+          failure = { message: `地图库里没有这张图：${data.libraryId}` };
+          return;
+        }
+        target = found;
+      }
+
+      // 归档当前图（有才归档；没有就只切过去）
+      let library = board.mapLibrary ?? [];
+      if (board.map !== undefined) {
+        library = archiveMap(library, board.map).library;
+      }
+
+      const rebuilt = rebuildTokens(
+        target,
+        Object.keys(board.pcs).map((id) => ({ id })),
+        Object.values(board.monsters ?? {}).map((m) => ({
+          id: m.id,
+          ...(m.speedFt !== undefined ? { speedFt: m.speedFt } : {}),
+        })),
+      );
+      const lock = applyStatePatch(board, { map: rebuilt, mapLibrary: library }, board.version);
+      if (!lock.ok) {
+        emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.current });
+        return;
+      }
+      stateBoards.set(sessionId, lock.next);
+      await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+      emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: lock.next });
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: `地图切换：${rebuilt.name}`,
+      });
+    });
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      return;
+    }
+    ack?.({ ok: true });
+  }
+
   async function handleMapAddMark(
     socket: Socket,
     data: AddMapMarkPayload,

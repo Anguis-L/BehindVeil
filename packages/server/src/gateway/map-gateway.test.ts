@@ -89,6 +89,14 @@ async function writeModule(): Promise<void> {
           rows: 10,
           ftPerCell: 5,
         },
+        {
+          id: 'castle',
+          name: '城堡',
+          asset: 'maps/castle.webp',
+          cols: 20,
+          rows: 14,
+          ftPerCell: 5,
+        },
       ],
     }),
     'utf8',
@@ -172,7 +180,7 @@ describe('预设建图与加标记（网关）', () => {
     const res = await app.inject({ method: 'GET', url: `/modules/${MODULE_ID}/battlemaps` });
     expect(res.statusCode).toBe(200);
     const body = res.json() as { total: number; maps: Array<{ id: string; cols: number }> };
-    expect(body.total).toBe(1);
+    expect(body.total).toBe(2);
     expect(body.maps[0]?.id).toBe('road');
     expect(body.maps[0]?.cols).toBe(16);
   });
@@ -288,6 +296,94 @@ describe('预设建图与加标记（网关）', () => {
     });
     expect(res.ok).toBe(false);
     expect(res.message).toContain('地图');
+    sock.close();
+  });
+});
+
+describe('多地图切换（网关）', () => {
+  it('切到另一张预设：归档当前图，新图重建棋子', async () => {
+    const { room, sock } = await openRoom('切图房1');
+    await ackOf(sock, 'session:start', { moduleId: MODULE_ID, settings: SETTINGS });
+    await new Promise((r) => setTimeout(r, 600));
+    await ackOf(sock, 'map:create', { presetId: 'road' });
+    await new Promise((r) => setTimeout(r, 400));
+
+    const res = await ackOf<{ ok?: boolean; message?: string }>(sock, 'map:switch', {
+      presetId: 'castle',
+    });
+    expect(res.ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 500));
+
+    const state = (await app.inject({ method: 'GET', url: `/rooms/${room.id}/state` })).json() as {
+      stateBoard: {
+        map?: { id?: string; name: string; grid: { cols: number } };
+        mapLibrary?: Array<{ id?: string; name: string }>;
+      };
+    };
+    expect(state.stateBoard.map?.id).toBe('castle');
+    expect(state.stateBoard.map?.name).toBe('城堡');
+    expect(state.stateBoard.mapLibrary?.some((m) => m.id === 'road')).toBe(true);
+    sock.close();
+  });
+
+  it('切回已存地图：陷阱标记保留', async () => {
+    const { room, sock } = await openRoom('切图房2');
+    await ackOf(sock, 'session:start', { moduleId: MODULE_ID, settings: SETTINGS });
+    await new Promise((r) => setTimeout(r, 600));
+    await ackOf(sock, 'map:create', { presetId: 'road' });
+    await new Promise((r) => setTimeout(r, 400));
+    // 在 road 上加一个陷阱
+    await ackOf(sock, 'map:add-mark', {
+      kind: 'hazard',
+      name: '落石',
+      cell: { col: 3, row: 3 },
+      dc: 12,
+      saveAbility: 'dex',
+      damageExpr: '1d6',
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    // 切走再切回
+    await ackOf(sock, 'map:switch', { presetId: 'castle' });
+    await new Promise((r) => setTimeout(r, 500));
+    const back = await ackOf<{ ok?: boolean; message?: string }>(sock, 'map:switch', {
+      libraryId: 'road',
+    });
+    expect(back.ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 500));
+
+    const state = (await app.inject({ method: 'GET', url: `/rooms/${room.id}/state` })).json() as {
+      stateBoard: { map?: { id?: string; hazards: Array<{ name: string }> } };
+    };
+    expect(state.stateBoard.map?.id).toBe('road');
+    expect(state.stateBoard.map?.hazards.some((h) => h.name === '落石')).toBe(true);
+    sock.close();
+  });
+
+  it('切到不存在的预设有可读错误', async () => {
+    const { sock } = await openRoom('切图房3');
+    await ackOf(sock, 'session:start', { moduleId: MODULE_ID, settings: SETTINGS });
+    await new Promise((r) => setTimeout(r, 600));
+    await ackOf(sock, 'map:create', { presetId: 'road' });
+    await new Promise((r) => setTimeout(r, 400));
+    const res = await ackOf<{ ok?: boolean; message?: string }>(sock, 'map:switch', {
+      presetId: 'nope',
+    });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('预设');
+    sock.close();
+  });
+
+  it('切到地图库里不存在的图有可读错误', async () => {
+    const { sock } = await openRoom('切图房4');
+    await ackOf(sock, 'session:start', { moduleId: MODULE_ID, settings: SETTINGS });
+    await new Promise((r) => setTimeout(r, 600));
+    await ackOf(sock, 'map:create', { presetId: 'road' });
+    await new Promise((r) => setTimeout(r, 400));
+    const res = await ackOf<{ ok?: boolean; message?: string }>(sock, 'map:switch', {
+      libraryId: 'ghost',
+    });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('地图库');
     sock.close();
   });
 });

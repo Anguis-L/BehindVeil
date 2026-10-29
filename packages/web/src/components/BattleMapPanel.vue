@@ -12,6 +12,7 @@ import {
   tokenViews,
   visibleHazardCells,
 } from '../battlemap';
+import { canDragToken, dragCellAt, dragGhostStyle, exceededDragThreshold } from '../battlemap-drag';
 
 /**
  * 战术地图面板（M17）。
@@ -41,6 +42,18 @@ const chosenPreset = ref('');
 const markMode = ref<'none' | 'hazard' | 'poi'>('none');
 const markName = ref('');
 const markDc = ref(13);
+/** 撤离：本次移动不触发借机攻击 */
+const disengage = ref(false);
+/** 拖拽状态：按下→移动→抬起 */
+const drag = ref<{
+  tokenId: string;
+  start: { x: number; y: number };
+  current: { x: number; y: number };
+  active: boolean;
+} | null>(null);
+const stageRef = ref<HTMLElement | null>(null);
+/** 切图目标：'preset:<id>' 或 'library:<id>' */
+const switchTarget = ref('');
 const cols = ref(12);
 const rows = ref(8);
 const mapName = ref('遭遇战');
@@ -117,7 +130,12 @@ function onCellClick(ev: MouseEvent): void {
   }
   error.value = '';
   store.moveToken(
-    { tokenId: target, to: cell, ...(isHost.value ? { force: true } : {}) },
+    {
+      tokenId: target,
+      to: cell,
+      ...(isHost.value ? { force: true } : {}),
+      ...(disengage.value ? { disengage: true } : {}),
+    },
     (resp) => {
       if (resp?.ok === false) error.value = resp.message ?? '移动被拒绝';
     },
@@ -236,6 +254,109 @@ function toggleReveal(id: string, revealed: boolean): void {
   store.revealHazard(id, !revealed);
 }
 
+/** 舞台矩形（换算像素用） */
+function stageRect(): { width: number; height: number } {
+  const el = stageRef.value;
+  if (el === null) return { width: 0, height: 0 };
+  const r = el.getBoundingClientRect();
+  return { width: r.width, height: r.height };
+}
+
+/** 按下棋子：记下起点，准备拖拽 */
+function onTokenPointerDown(ev: PointerEvent, tokenId: string, mine: boolean): void {
+  if (markMode.value !== 'none') return; // 标记模式下点格子加标记，不拖棋子
+  if (!canDragToken({ mine }, isHost.value)) return;
+  const target = ev.currentTarget as HTMLElement | null;
+  target?.setPointerCapture?.(ev.pointerId);
+  drag.value = {
+    tokenId,
+    start: { x: ev.clientX, y: ev.clientY },
+    current: { x: ev.clientX, y: ev.clientY },
+    active: false,
+  };
+}
+
+/** 拖动中：更新位置；超过阈值才算真拖拽 */
+function onTokenPointerMove(ev: PointerEvent): void {
+  const d = drag.value;
+  if (d === null) return;
+  const current = { x: ev.clientX, y: ev.clientY };
+  drag.value = {
+    ...d,
+    current,
+    active: d.active || exceededDragThreshold(d.start, current),
+  };
+}
+
+/** 抬起：真拖拽则移动棋子，否则当作点击选中 */
+function onTokenPointerUp(ev: PointerEvent): void {
+  const d = drag.value;
+  drag.value = null;
+  if (d === null) return;
+  if (!d.active) {
+    selected.value = d.tokenId;
+    return;
+  }
+  const el = stageRef.value;
+  if (el === null || map.value === undefined) return;
+  const r = el.getBoundingClientRect();
+  const token = tokens.value.find((t) => t.id === d.tokenId);
+  if (token === undefined) return;
+  const cell = dragCellAt(
+    { x: ev.clientX - r.left, y: ev.clientY - r.top },
+    stageRect(),
+    map.value.grid,
+    token.size,
+  );
+  if (cell === null) return;
+  if (cell.col === token.cell.col && cell.row === token.cell.row) return;
+  selected.value = d.tokenId;
+  error.value = '';
+  store.moveToken(
+    {
+      tokenId: d.tokenId,
+      to: cell,
+      ...(isHost.value ? { force: true } : {}),
+      ...(disengage.value ? { disengage: true } : {}),
+    },
+    (resp) => {
+      if (resp?.ok === false) error.value = resp.message ?? '移动被拒绝';
+    },
+  );
+}
+
+/** 拖影样式（拖动中跟随指针，坐标相对舞台） */
+const ghost = computed(() => {
+  const d = drag.value;
+  if (d === null || !d.active) return null;
+  const el = stageRef.value;
+  if (el === null) return null;
+  const box = el.getBoundingClientRect();
+  if (box.width <= 0 || box.height <= 0) return null;
+  return dragGhostStyle(
+    { x: d.current.x - box.left, y: d.current.y - box.top },
+    { width: box.width, height: box.height },
+  );
+});
+
+/** 会话地图库（切图时归档的历史地图，带标记） */
+const mapLibrary = computed(() => store.stateBoard?.mapLibrary ?? []);
+
+/** 切换地图（Host）：预设或地图库里的旧图 */
+function doSwitchMap(): void {
+  if (!isHost.value || switchTarget.value === '') return;
+  const [kind, id] = switchTarget.value.split(':');
+  if (id === undefined || id === '') return;
+  error.value = '';
+  store.switchMap(kind === 'preset' ? { presetId: id } : { libraryId: id }, (resp) => {
+    if (resp?.ok === false) {
+      error.value = resp.message ?? '切换失败';
+      return;
+    }
+    switchTarget.value = '';
+  });
+}
+
 /** 前往地点（Host）：服务端切场景并记一条事实 */
 function travel(poiId: string): void {
   if (!isHost.value) return;
@@ -301,8 +422,14 @@ function travel(poiId: string): void {
     <p v-if="error !== ''" class="bv-map__error">{{ error }}</p>
 
     <template v-if="map && visible">
+      <label class="bv-map__disengage">
+        <input v-model="disengage" type="checkbox" />
+        <span>撤离（本次移动不触发借机攻击）</span>
+      </label>
+
       <div class="bv-map__stage-wrap">
         <div
+          ref="stageRef"
           class="bv-map__stage"
           :style="{ aspectRatio: `${grid.cols} / ${grid.rows}` }"
           @click="onCellClick"
@@ -321,6 +448,13 @@ function travel(poiId: string): void {
           >
             <span>{{ h.spent ? '✕' : '!' }}</span>
           </div>
+
+          <!-- 拖影：拖动中跟随指针，落到哪一格由服务端裁决 -->
+          <div
+            v-if="ghost"
+            class="bv-map__ghost"
+            :style="{ left: ghost.left, top: ghost.top }"
+          ></div>
 
           <!-- 地点：Host 点击即「前往」（切场景 + 记事实） -->
           <button
@@ -347,10 +481,14 @@ function travel(poiId: string): void {
               'bv-map__token--mon': !t.isPc,
               'bv-map__token--selected': selected === t.id,
               'bv-map__token--down': t.down,
+              'bv-map__token--draggable': canDragToken(t, isHost),
             }"
             :style="cellStyle(t.cell, grid, t.size)"
-            :title="t.label"
-            @click.stop="selected = t.id"
+            :title="canDragToken(t, isHost) ? t.label + '（可拖动）' : t.label"
+            @pointerdown.stop="onTokenPointerDown($event, t.id, t.mine)"
+            @pointermove.stop="onTokenPointerMove"
+            @pointerup.stop="onTokenPointerUp"
+            @click.stop
           >
             <span class="bv-map__token-label">{{ t.label.slice(0, 2) }}</span>
             <span
@@ -371,6 +509,33 @@ function travel(poiId: string): void {
           </li>
         </ul>
         <p v-if="distances.length === 0" class="bv-map__hint">先点一个棋子。</p>
+
+        <template v-if="isHost">
+          <h3 class="bv-map__sub">切换地图（Host）</h3>
+          <div class="bv-map__mark">
+            <select v-model="switchTarget">
+              <option value="">选择目标地图…</option>
+              <optgroup v-if="presets.length > 0" label="模组预设">
+                <option v-for="p in presets" :key="'preset-' + p.id" :value="'preset:' + p.id">
+                  {{ p.name }}（{{ p.cols }}×{{ p.rows }}）
+                </option>
+              </optgroup>
+              <optgroup v-if="mapLibrary.length > 0" label="本次会话用过的地图">
+                <option
+                  v-for="m in mapLibrary"
+                  :key="'library-' + (m.id ?? m.name)"
+                  :value="'library:' + (m.id ?? m.name)"
+                >
+                  {{ m.name }}{{ m.id === map.id ? '（当前）' : '' }}
+                </option>
+              </optgroup>
+            </select>
+            <button type="button" :disabled="switchTarget === ''" @click="doSwitchMap">切换</button>
+          </div>
+          <p class="bv-map__hint">
+            切换时会把当前图（含陷阱/地点标记）存进地图库；切回时标记还在，棋子重新摆位。
+          </p>
+        </template>
 
         <template v-if="isHost">
           <h3 class="bv-map__sub">添加标记（Host，点地图落点）</h3>
@@ -519,6 +684,31 @@ function travel(poiId: string): void {
   outline: 2px solid #ffd166;
   outline-offset: 1px;
 }
+.bv-map__token--draggable {
+  cursor: grab;
+  touch-action: none;
+}
+.bv-map__token--draggable:active {
+  cursor: grabbing;
+}
+.bv-map__ghost {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  border: 2px solid #ffd166;
+  background: rgba(255, 209, 102, 0.35);
+  pointer-events: none;
+  z-index: 5;
+}
+.bv-map__disengage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--bv-text-secondary, #666);
+}
 .bv-map__token--down {
   opacity: 0.4;
   filter: grayscale(1);
@@ -592,6 +782,22 @@ function travel(poiId: string): void {
 }
 .bv-map__mark input {
   width: 80px;
+}
+.bv-map__mark select {
+  flex: 1;
+}
+.bv-map__mark button {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--bv-border-subtle, #d0d0d0);
+  background: var(--bv-bg-raised, #fff);
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+.bv-map__mark button:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 .bv-map__distances,
 .bv-map__hazards {

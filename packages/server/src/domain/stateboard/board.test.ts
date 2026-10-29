@@ -158,4 +158,45 @@ describe('applyStatePatch（乐观锁，TC-FR-09-001 领域侧）', () => {
     const result = applyStatePatch(board, { facts: ['迟到的编辑'] }, 1);
     expect(result).toEqual({ ok: false, code: 'E-ST-01', current: board });
   });
+
+  it('map / mapLibrary 会被合并进新板（M17：漏合并会让切图后地图库丢失）', () => {
+    // 2026-10-29 实测踩过两次同一类坑：Schema 里加了字段、StatePatch 也放行了，
+    // 但 applyStatePatch 构造新板时没带这个字段 → 写盘成功、读回却是 undefined。
+    // 第一次是 map（建图后状态板没有地图），第二次是 mapLibrary（切走再切回找不到图）。
+    const map = {
+      id: 'road',
+      name: '小径',
+      asset: 'maps/road.webp',
+      grid: { cols: 12, rows: 8, ftPerCell: 5 },
+      tokens: [],
+      hazards: [],
+      pois: [],
+      playerVisible: true,
+    };
+    const result = applyStatePatch(baseBoard(), { map, mapLibrary: [map] }, 2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.next.map?.name).toBe('小径');
+    expect(result.next.mapLibrary).toHaveLength(1);
+    expect(result.next.mapLibrary?.[0]?.id).toBe('road');
+  });
+
+  it('patch 不带 map/mapLibrary 时保留原值', () => {
+    const map = {
+      id: 'road',
+      name: '小径',
+      asset: 'maps/road.webp',
+      grid: { cols: 12, rows: 8, ftPerCell: 5 },
+      tokens: [],
+      hazards: [],
+      pois: [],
+      playerVisible: true,
+    };
+    const withMap = baseBoard({ map, mapLibrary: [map] });
+    const result = applyStatePatch(withMap, { facts: ['只改事实'] }, 2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.next.map?.id).toBe('road');
+    expect(result.next.mapLibrary).toHaveLength(1);
+  });
 });

@@ -122,6 +122,10 @@ interface ClientToServerEvents {
     payload: { poiId: string },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
   ) => void;
+  'map:switch': (
+    payload: { presetId?: string; libraryId?: string },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
   'map:add-mark': (
     payload: {
       kind: 'poi' | 'hazard';
@@ -449,6 +453,15 @@ export const useSessionStore = defineStore('session', {
     revealHazard(hazardId: string, revealed: boolean): void {
       if (!this.activeSessionId) return;
       getSocket().emit('map:reveal', { hazardId, revealed });
+    },
+
+    /** 切换地图（M17 续作，Host）：切到模组预设或切回会话地图库 */
+    switchMap(
+      payload: { presetId?: string; libraryId?: string },
+      cb?: (resp: { ok?: boolean; message?: string }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('map:switch', payload, cb);
     },
 
     /** 在地图上加标记（M17，Host）：kind='hazard' 加陷阱、'poi' 加地点 */

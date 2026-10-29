@@ -90,6 +90,11 @@ export type MapPoi = z.infer<typeof MapPoiSchema>;
  * 通过既有 `GET /modules/:id/assets/*` 路由取图——不新开静态文件通道。
  */
 export const BattleMapStateSchema = z.object({
+  /**
+   * 地图 id（M17 续作）：用于「多地图切换」时把地图存进会话地图库并去重。
+   * 早期地图没有这个字段，切换时会补发一个。
+   */
+  id: z.string().min(1).max(40).optional(),
   /** 地图显示名 */
   name: z.string().min(1).max(80),
   /** 模组内资源相对路径 */

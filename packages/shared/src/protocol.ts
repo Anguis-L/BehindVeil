@@ -93,6 +93,8 @@ export const StatePatchSchema = z.object({
   monsters: MonstersSchema.optional(),
   /** 战术地图（M17）：整表替换（建图/移动/揭示都走这里） */
   map: BattleMapStateSchema.optional(),
+  /** 会话地图库（M17 续作）：整表替换 */
+  mapLibrary: z.array(BattleMapStateSchema).max(10).optional(),
 });
 export type StatePatch = z.infer<typeof StatePatchSchema>;
 
@@ -153,6 +155,23 @@ export const MapRevealSchema = z.object({
   revealed: z.boolean().default(true),
 });
 export type MapRevealPayload = z.infer<typeof MapRevealSchema>;
+
+/**
+ * 切换地图（M17 续作）：Host only。
+ *
+ * 两种来源二选一：切到模组预设（presetId），或切回会话里存过的地图（libraryId）。
+ * 切换会把**当前地图连同陷阱/地点标记**存进会话地图库，切回时标记还在；
+ * 棋子按新图重新摆位（换图本来就是重新布阵，保留旧坐标没有意义）。
+ */
+export const MapSwitchSchema = z
+  .object({
+    presetId: z.string().min(1).max(40).optional(),
+    libraryId: z.string().min(1).max(40).optional(),
+  })
+  .refine((v) => (v.presetId !== undefined) !== (v.libraryId !== undefined), {
+    message: 'presetId 与 libraryId 二选一',
+  });
+export type MapSwitchPayload = z.infer<typeof MapSwitchSchema>;
 
 /**
  * 前往地图上的兴趣点（M17 城镇交互）。
@@ -325,6 +344,7 @@ export const CLIENT_EVENTS = [
   'map:reveal',
   'map:travel',
   'map:add-mark',
+  'map:switch',
   'kp:previewPrompt',
   'kp:metrics',
   'synopsis:confirm',
@@ -360,6 +380,7 @@ export const CLIENT_EVENT_SCHEMAS = {
   'map:reveal': MapRevealSchema,
   'map:travel': MapTravelSchema,
   'map:add-mark': AddMapMarkSchema,
+  'map:switch': MapSwitchSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,
   'synopsis:confirm': SynopsisConfirmSchema,

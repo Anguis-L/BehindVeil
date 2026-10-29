@@ -335,6 +335,11 @@ export const StateBoardSchema = z.object({
    * 可选——没有地图的会话（纯叙事）照常运行。
    */
   map: BattleMapStateSchema.optional(),
+  /**
+   * 会话地图库（M17 续作）：切换地图时把上一张（连同陷阱/地点标记）存进来，
+   * 切回时标记还在、棋子重新摆位。上限由写路径控制（10 张）。
+   */
+  mapLibrary: z.array(BattleMapStateSchema).max(10).optional(),
   updatedAt: z.string(),
 });
 export type StateBoard = z.infer<typeof StateBoardSchema>;

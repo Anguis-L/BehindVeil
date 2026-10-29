@@ -286,3 +286,78 @@ export function visibleHazards(map: BattleMapState): MapHazard[] {
 export function monsterSpeed(monster: Monster): number {
   return monster.speedFt ?? DEFAULT_SPEED_FT;
 }
+
+// ---- 会话地图库（M17 续作：多地图切换）----
+
+/** 地图库上限：再多也没有实战价值，还会把状态板撑大 */
+export const MAP_LIBRARY_LIMIT = 10;
+
+/** 给没有 id 的老地图补一个稳定 id（基于名字，冲突时加序号） */
+export function ensureMapId(map: BattleMapState, existing: BattleMapState[] = []): string {
+  if (map.id !== undefined && map.id !== '') return map.id;
+  const base = map.name
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24);
+  const prefix = base === '' ? 'map' : base;
+  const taken = new Set(existing.map((m) => m.id).filter((id): id is string => id !== undefined));
+  if (!taken.has(prefix)) return prefix;
+  for (let i = 2; i < 100; i += 1) {
+    const candidate = `${prefix}-${i}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${prefix}-${Date.now().toString(36).slice(-4)}`;
+}
+
+/**
+ * 把当前地图归档进地图库。
+ *
+ * 去重按 id：同一张图反复切换只留最新版本（标记会更新）。超出上限时丢最旧的，
+ * 保留最近的战场——Old 战场很少会再切回去。
+ */
+export function archiveMap(
+  library: BattleMapState[],
+  map: BattleMapState,
+): { library: BattleMapState[]; archived: BattleMapState } {
+  const id = ensureMapId(map, library);
+  const archived: BattleMapState = { ...map, id };
+  const rest = library.filter((m) => m.id !== id);
+  return { library: [archived, ...rest].slice(0, MAP_LIBRARY_LIMIT), archived };
+}
+
+/** 从地图库取一张（切回用） */
+export function mapFromLibrary(
+  library: BattleMapState[],
+  libraryId: string,
+): BattleMapState | undefined {
+  return library.find((m) => m.id === libraryId);
+}
+
+/**
+ * 切图时重建棋子：新图沿用旧图的棋子集合，但位置重新分配。
+ *
+ * 刻意**不保留旧坐标**：换图（城镇 → 地城）本来就是重新布阵，硬套旧坐标
+ * 会把棋子摆到墙里。移动量清零，等同于新遭遇开始。
+ */
+export function rebuildTokens(
+  target: BattleMapState,
+  pcs: Array<{ id: string }>,
+  monsters: Array<{ id: string; speedFt?: number }>,
+): BattleMapState {
+  const placed = initMap({
+    name: target.name,
+    asset: target.asset,
+    grid: target.grid,
+    pcs,
+    monsters,
+    hazards: target.hazards,
+    pois: target.pois,
+    playerVisible: target.playerVisible,
+  });
+  return {
+    ...placed,
+    ...(target.id !== undefined ? { id: target.id } : {}),
+    ...(target.moduleId !== undefined ? { moduleId: target.moduleId } : {}),
+  };
+}

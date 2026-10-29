@@ -73,6 +73,9 @@ export function applyStatePatch(
     monsters: patch.monsters ?? board.monsters,
     // 战术地图（M17）：整表替换（建图/移动/揭示都走这里）
     map: patch.map ?? board.map,
+    // 会话地图库（M17 续作）：整表替换。漏了这一行会导致「切图后地图库丢失」——
+    // 表现为切走再切回找不到已存地图（与 map 当初漏合并同一个坑）。
+    mapLibrary: patch.mapLibrary ?? board.mapLibrary,
     updatedAt: new Date().toISOString(),
   });
   return { ok: true, next };
