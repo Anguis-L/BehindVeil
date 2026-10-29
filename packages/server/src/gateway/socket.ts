@@ -40,6 +40,7 @@ import { runAiTurn, type NarrativeEffectOutcome } from '../domain/ai-directive/l
 import { narrativeGuidanceOf } from '../domain/narrative/input.js';
 import type {
   AddMapMarkPayload,
+  CombatKpTurnPayload,
   MapCreatePayload,
   MapSwitchPayload,
   MapRevealPayload,
@@ -62,6 +63,8 @@ import {
   tokenIdOfPc,
 } from '../domain/battlemap/map.js';
 import { abilityModifier } from '../domain/dnd2024/progression.js';
+import { buildCombatSituation } from '../domain/combat/assessment.js';
+import { chooseOption, generateOptions } from '../domain/combat/tactics.js';
 import {
   armorClassOf,
   opportunityAttackers,
@@ -388,6 +391,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'map:switch':
         await handleMapSwitch(socket, payload as MapSwitchPayload, ack);
+        return;
+      case 'combat:kp-turn':
+        await handleCombatKpTurn(socket, payload as CombatKpTurnPayload, ack);
         return;
       case 'synopsis:confirm':
         await handleSynopsisConfirm(socket, payload as SynopsisConfirmPayload, ack);
@@ -1315,6 +1321,206 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
    * 为什么不做「预置坐标」：坐标必须对着图摆，凭空写会摆错，摆错的陷阱
    * 比没有更糟。所以预设只给网格与底图，标记由 Host 在界面点着加。
    */
+  /**
+   * KP 战斗回合（M18）：Host 触发，服务端为一只怪物做决策并执行。
+   *
+   * 分工（这是整个模型的关键）：
+   * - **代码**：态势评估、候选生成、打分、位置解析、命中与伤害掷骰
+   * - **LLM**：只负责把结果写成画面（它拿不到「自己选坐标」的权力）
+   * - **Host**：可以用 optionId 改选，最终裁决权仍在人手里
+   */
+  async function handleCombatKpTurn(
+    socket: Socket,
+    data: CombatKpTurnPayload,
+    ack: Ack,
+  ): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '仅 Host/副 Host 可驱动怪物回合' });
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    const combatSession = await readSession(layout, me.roomId, sessionId);
+    const combatRulebook = sessionRuleBook(combatSession);
+
+    let failure: { message: string } | null = null;
+    let planOut: unknown = null;
+
+    await enqueue(me.roomId, async () => {
+      let board = await boardFor(me.roomId, sessionId);
+      if (board.map === undefined) {
+        failure = { message: '当前没有地图，无法进行战术决策' };
+        return;
+      }
+
+      // 决定谁行动：显式 tokenId → 先攻当前行动者 → 第一只活着的怪物
+      const map = board.map;
+      let actorId = data.tokenId;
+      if (actorId === undefined) {
+        const initiative = board.scene.initiative;
+        const current = initiative?.order[initiative.currentIdx];
+        if (current !== undefined && map.tokens.some((tk) => tk.id === current.ref)) {
+          actorId = current.ref;
+        } else {
+          actorId = map.tokens.find(
+            (tk) =>
+              tk.id.startsWith('mon:') && (board.monsters?.[tk.id.slice(4)]?.hp.current ?? 0) > 0,
+          )?.id;
+        }
+      }
+      if (actorId === undefined) {
+        failure = { message: '场上没有可行动的怪物' };
+        return;
+      }
+
+      const situation = buildCombatSituation(board, map, actorId);
+      if (situation === null) {
+        failure = { message: `找不到这个棋子：${actorId}` };
+        return;
+      }
+      if (situation.actor.hp.current <= 0) {
+        failure = { message: `${situation.actor.name} 已经倒下，无法行动` };
+        return;
+      }
+      const actorCell = map.tokens.find((tk) => tk.id === actorId)!.cell;
+      const options = generateOptions({ situation, map, board, actorCell });
+      const option =
+        data.optionId !== undefined
+          ? (options.find((o) => o.id === data.optionId) ?? null)
+          : chooseOption(options);
+      if (option === null) {
+        failure = {
+          message:
+            data.optionId !== undefined ? `没有这个候选：${data.optionId}` : '没有可执行的战术候选',
+        };
+        return;
+      }
+      planOut = { actorTokenId: actorId, option, options };
+
+      const notes: string[] = [];
+
+      // ① 移动（域层已校验预算，这里仍走 moveToken，越界/占位会被拒）
+      if (option.toCell !== undefined) {
+        const moved = moveToken(map, actorId, option.toCell);
+        if (moved.ok) {
+          const lock = applyStatePatch(board, { map: moved.map }, board.version);
+          if (lock.ok) {
+            board = lock.next;
+            stateBoards.set(sessionId, board);
+            await saveStateBoard(layout, me.roomId, sessionId, board);
+            emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: board });
+            if (moved.movedFt > 0) {
+              notes.push(`移动 ${moved.movedFt} 尺到 (${option.toCell.col},${option.toCell.row})`);
+            }
+          }
+        } else {
+          notes.push(`移动被拒（${moved.message}）`);
+        }
+      }
+
+      // ② 攻击（命中与伤害都由服务端掷，走既有审计通道）
+      if (
+        (option.kind === 'attack-melee' || option.kind === 'attack-ranged') &&
+        option.targetTokenId !== undefined
+      ) {
+        const targetId = option.targetTokenId;
+        const targetAc = armorClassOf(board, targetId);
+        const bonus = situation.actor.attackBonus;
+        const attack = rollDice(`1d20${bonus >= 0 ? `+${bonus}` : bonus}>=${targetAc}`, {
+          random,
+          rulebook: combatRulebook,
+          kind: 'attack',
+        });
+        const attackDice = await recordDice(me.roomId, sessionId, attack, { hidden: false });
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'dice',
+          roll: attackDice,
+          hidden: false,
+        });
+        const outcome = attack.check?.outcome;
+        const hit = outcome === 'success' || outcome === 'critical';
+        const verb = outcome === 'critical' ? '重击' : hit ? '命中' : '未命中';
+        notes.push(
+          `攻击 ${situation.enemies.find((e) => e.tokenId === targetId)?.name ?? targetId} ${verb}（${attack.total} vs AC ${targetAc}）`,
+        );
+
+        if (hit && situation.actor.damageExpr !== undefined) {
+          const dmg = rollDice(situation.actor.damageExpr, {
+            random,
+            rulebook: combatRulebook,
+          });
+          const dmgDice = await recordDice(me.roomId, sessionId, dmg, { hidden: false });
+          await persistAndDeliver(me.roomId, sessionId, {
+            type: 'dice',
+            roll: dmgDice,
+            hidden: false,
+          });
+          if (targetId.startsWith('pc:')) {
+            const key = targetId.slice('pc:'.length);
+            const pc = board.pcs[key];
+            if (pc !== undefined && pc.sheet.rulebook === 'dnd5e') {
+              const patched = hpPatch(board, key, 'damage', dmg);
+              if (patched.ok) {
+                const lock = applyStatePatch(board, patched.patch, board.version);
+                if (lock.ok) {
+                  board = lock.next;
+                  stateBoards.set(sessionId, board);
+                  await saveStateBoard(layout, me.roomId, sessionId, board);
+                  emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
+                    stateBoard: board,
+                  });
+                  const after = board.pcs[key]?.sheet;
+                  const left =
+                    after !== undefined && after.rulebook === 'dnd5e' ? after.hp.current : 0;
+                  notes.push(`造成 ${patched.applied} 点伤害（剩余 ${left}）`);
+                }
+              }
+            }
+          } else {
+            const patched = monsterHpPatch(board, targetId, 'damage', dmg);
+            if (patched.ok) {
+              const lock = applyStatePatch(board, patched.patch, board.version);
+              if (lock.ok) {
+                board = lock.next;
+                stateBoards.set(sessionId, board);
+                await saveStateBoard(layout, me.roomId, sessionId, board);
+                emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
+                  stateBoard: board,
+                });
+                notes.push(`造成 ${dmg.total} 点伤害（${patched.before}→${patched.after}）`);
+              }
+            }
+          }
+        }
+      }
+
+      if (notes.length > 0) {
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'system',
+          subtype: 'notice',
+          content: `${situation.actor.name}：${option.label}——${notes.join('；')}`,
+        });
+      }
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true, plan: planOut });
+  }
+
   /**
    * 切换地图（M17 续作）：Host only。
    *

@@ -128,7 +128,8 @@ export function moveToken(
 
   const ft = distanceFt(token.cell, to, map.grid.ftPerCell);
   const remaining = Math.max(0, token.speedFt - token.movedFt);
-  if (!opts.force && ft > remaining) {
+  const overBudget = ft > remaining;
+  if (!opts.force && overBudget) {
     return {
       ok: false,
       reason: 'over-budget',
@@ -139,7 +140,10 @@ export function moveToken(
   const moved: TokenState = {
     ...token,
     cell: to,
-    movedFt: token.movedFt + ft,
+    // force 越过预算 = Host 摆位，不是生物自己走过去的：不记已移动量。
+    // 否则「摆到 PC 旁边」会把它的移动力扣光，KP 决策直接退化成「原地戒备」
+    // （2026-10-29 实测：地精被摆到 15 格远后，候选只剩 hold）。
+    movedFt: overBudget && opts.force === true ? 0 : token.movedFt + ft,
   };
   return {
     ok: true,

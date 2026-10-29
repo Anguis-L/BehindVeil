@@ -144,6 +144,27 @@ describe('moveToken', () => {
     expect(forced.ok).toBe(true);
   });
 
+  it('force 越过预算按「摆位」处理：不记已移动量（否则本回合移动力被扣光）', () => {
+    // 2026-10-29 实测：Host 把地精摆到 15 格外之后，它本回合剩余移动变成 0，
+    // KP 决策直接退化成「原地戒备」。摆位不是行走，不该消耗移动力。
+    const map = base();
+    const token = tokenOf(map, 'mon:goblin-1')!;
+    const far = { col: token.cell.col - 9, row: 5 };
+    const res = moveToken(map, 'mon:goblin-1', far, { force: true });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(tokenOf(res.map, 'mon:goblin-1')?.movedFt).toBe(0);
+  });
+
+  it('预算内的正常移动仍然累计', () => {
+    const map = base();
+    const token = tokenOf(map, 'pc:m1')!;
+    const res = moveToken(map, 'pc:m1', { col: token.cell.col + 2, row: token.cell.row });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(tokenOf(res.map, 'pc:m1')?.movedFt).toBe(10);
+  });
+
   it('不存在的令牌被拒', () => {
     expect(moveToken(base(), 'pc:ghost', { col: 0, row: 0 })).toMatchObject({
       ok: false,

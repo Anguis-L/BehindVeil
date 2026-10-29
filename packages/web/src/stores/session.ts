@@ -122,6 +122,32 @@ interface ClientToServerEvents {
     payload: { poiId: string },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
   ) => void;
+  'combat:kp-turn': (
+    payload: { tokenId?: string; optionId?: string },
+    ack?: (resp: {
+      ok?: boolean;
+      message?: string;
+      plan?: {
+        actorTokenId: string;
+        option: {
+          id: string;
+          kind: string;
+          label: string;
+          rationale: string;
+          score: number;
+          risk?: string;
+        };
+        options: Array<{
+          id: string;
+          kind: string;
+          label: string;
+          rationale: string;
+          score: number;
+          risk?: string;
+        }>;
+      };
+    }) => void,
+  ) => void;
   'map:switch': (
     payload: { presetId?: string; libraryId?: string },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
@@ -453,6 +479,41 @@ export const useSessionStore = defineStore('session', {
     revealHazard(hazardId: string, revealed: boolean): void {
       if (!this.activeSessionId) return;
       getSocket().emit('map:reveal', { hazardId, revealed });
+    },
+
+    /**
+     * 让 KP 为一只怪物执行战斗回合（M18，Host）。
+     *
+     * 决策（态势/候选/打分/坐标/掷骰）全在服务端，这里只传「谁行动」与「Host 改选哪条」。
+     */
+    kpCombatTurn(
+      payload: { tokenId?: string; optionId?: string },
+      cb?: (resp: {
+        ok?: boolean;
+        message?: string;
+        plan?: {
+          actorTokenId: string;
+          option: {
+            id: string;
+            kind: string;
+            label: string;
+            rationale: string;
+            score: number;
+            risk?: string;
+          };
+          options: Array<{
+            id: string;
+            kind: string;
+            label: string;
+            rationale: string;
+            score: number;
+            risk?: string;
+          }>;
+        };
+      }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:kp-turn', payload, cb);
     },
 
     /** 切换地图（M17 续作，Host）：切到模组预设或切回会话地图库 */

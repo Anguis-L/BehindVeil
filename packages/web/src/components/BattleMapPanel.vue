@@ -54,6 +54,13 @@ const drag = ref<{
 const stageRef = ref<HTMLElement | null>(null);
 /** 切图目标：'preset:<id>' 或 'library:<id>' */
 const switchTarget = ref('');
+/** KP 战斗回合：选中的怪物与最近一次决策结果 */
+const combatActor = ref('');
+const combatPlan = ref<{
+  actorTokenId: string;
+  option: { id: string; label: string; rationale: string; score: number; risk?: string };
+  options: Array<{ id: string; label: string; rationale: string; score: number; risk?: string }>;
+} | null>(null);
 const cols = ref(12);
 const rows = ref(8);
 const mapName = ref('遭遇战');
@@ -342,6 +349,30 @@ const ghost = computed(() => {
 /** 会话地图库（切图时归档的历史地图，带标记） */
 const mapLibrary = computed(() => store.stateBoard?.mapLibrary ?? []);
 
+/** 场上活着的怪物（KP 回合的可选行动者） */
+const aliveMonsters = computed(() => tokens.value.filter((t) => !t.isPc && !t.down));
+
+/** 让 KP 为选中的怪物做一次决策并执行；optionId 用于 Host 改选 */
+function runCombatTurn(optionId?: string): void {
+  if (!isHost.value) return;
+  const tokenId = combatActor.value !== '' ? combatActor.value : aliveMonsters.value[0]?.id;
+  if (tokenId === undefined) {
+    error.value = '场上没有可行动的怪物';
+    return;
+  }
+  error.value = '';
+  store.kpCombatTurn({ tokenId, ...(optionId !== undefined ? { optionId } : {}) }, (resp) => {
+    if (resp?.ok === false) {
+      error.value = resp.message ?? 'KP 决策失败';
+      return;
+    }
+    if (resp?.plan !== undefined) {
+      combatPlan.value = resp.plan;
+      combatActor.value = resp.plan.actorTokenId;
+    }
+  });
+}
+
 /** 切换地图（Host）：预设或地图库里的旧图 */
 function doSwitchMap(): void {
   if (!isHost.value || switchTarget.value === '') return;
@@ -509,6 +540,42 @@ function travel(poiId: string): void {
           </li>
         </ul>
         <p v-if="distances.length === 0" class="bv-map__hint">先点一个棋子。</p>
+
+        <template v-if="isHost">
+          <h3 class="bv-map__sub">KP 战斗回合（Host）</h3>
+          <div class="bv-map__mark">
+            <select v-model="combatActor">
+              <option v-if="aliveMonsters.length === 0" value="">（场上没有活着的怪物）</option>
+              <option v-for="m in aliveMonsters" :key="'actor-' + m.id" :value="m.id">
+                {{ m.label }}
+              </option>
+            </select>
+            <button type="button" :disabled="aliveMonsters.length === 0" @click="runCombatTurn()">
+              让 KP 行动
+            </button>
+          </div>
+          <template v-if="combatPlan">
+            <p class="bv-map__plan-head">
+              决策：{{ combatPlan.option.label }}
+              <span class="bv-map__plan-score">{{ combatPlan.option.score }} 分</span>
+            </p>
+            <p class="bv-map__hint">{{ combatPlan.option.rationale }}</p>
+            <p v-if="combatPlan.option.risk" class="bv-map__hint">⚠ {{ combatPlan.option.risk }}</p>
+            <ul class="bv-map__plans">
+              <li v-for="o in combatPlan.options" :key="'plan-' + o.id">
+                <span class="bv-map__plan-label">{{ o.label }}</span>
+                <span class="bv-map__plan-score">{{ o.score }}</span>
+                <button
+                  type="button"
+                  :disabled="o.id === combatPlan.option.id"
+                  @click="runCombatTurn(o.id)"
+                >
+                  改选
+                </button>
+              </li>
+            </ul>
+          </template>
+        </template>
 
         <template v-if="isHost">
           <h3 class="bv-map__sub">切换地图（Host）</h3>
@@ -798,6 +865,50 @@ function travel(poiId: string): void {
 .bv-map__mark button:disabled {
   cursor: default;
   opacity: 0.5;
+}
+.bv-map__plan-head {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 4px 0 0;
+}
+.bv-map__plan-score {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--bv-text-secondary, #666);
+  margin-left: 6px;
+}
+.bv-map__plans {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.bv-map__plans li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bv-map__plan-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bv-map__plans button {
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--bv-border-subtle, #d0d0d0);
+  background: var(--bv-bg-raised, #fff);
+  color: inherit;
+  cursor: pointer;
+  font-size: 11px;
+}
+.bv-map__plans button:disabled {
+  cursor: default;
+  opacity: 0.4;
 }
 .bv-map__distances,
 .bv-map__hazards {

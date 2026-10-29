@@ -157,6 +157,26 @@ export const MapRevealSchema = z.object({
 export type MapRevealPayload = z.infer<typeof MapRevealSchema>;
 
 /**
+ * 让 KP 为某只怪物执行一个战斗回合（M18，Host only）。
+ *
+ * 不带 tokenId 时取先攻表当前行动者（必须是怪物）。服务端会：
+ * 1) 评估态势（血量/距离/敌我/士气）
+ * 2) 生成候选战术并按规则打分
+ * 3) 执行得分最高的一项（移动 + 攻击 + 伤害），掷骰走既有审计通道
+ * 4) 把候选列表回给调用方，供 Host 改选
+ *
+ * 设计边界：**坐标与命中都不由 LLM 决定**。它只是「选哪条路」的执行器，
+ * 位置由域层算、骰子由服务端掷（见 ADR-2026-10-28 与 M18 设计）。
+ */
+export const CombatKpTurnSchema = z.object({
+  /** 指定令牌；缺省取先攻当前行动者 */
+  tokenId: z.string().min(1).max(80).optional(),
+  /** 强制指定候选（Host 改选）；缺省取最高分 */
+  optionId: z.string().min(1).max(40).optional(),
+});
+export type CombatKpTurnPayload = z.infer<typeof CombatKpTurnSchema>;
+
+/**
  * 切换地图（M17 续作）：Host only。
  *
  * 两种来源二选一：切到模组预设（presetId），或切回会话里存过的地图（libraryId）。
@@ -345,6 +365,7 @@ export const CLIENT_EVENTS = [
   'map:travel',
   'map:add-mark',
   'map:switch',
+  'combat:kp-turn',
   'kp:previewPrompt',
   'kp:metrics',
   'synopsis:confirm',
@@ -381,6 +402,7 @@ export const CLIENT_EVENT_SCHEMAS = {
   'map:travel': MapTravelSchema,
   'map:add-mark': AddMapMarkSchema,
   'map:switch': MapSwitchSchema,
+  'combat:kp-turn': CombatKpTurnSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,
   'synopsis:confirm': SynopsisConfirmSchema,
