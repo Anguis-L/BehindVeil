@@ -2701,3 +2701,99 @@ describe('反应法术（M24）', () => {
     ctx.sock.close();
   });
 });
+
+/**
+ * 怪物施法（M24）。
+ *
+ * 规则书里怪物施法写的是「每日 X 次 / 随意施展」，**没有法术位体系**。
+ * 所以怪物施法的成本由**动作槽**表达（一回合一个动作），与多重攻击同一口径；
+ * 法术必须在该怪物卡的 `spells` 列表里（不能凭空放）。
+ */
+describe('怪物施法（M24）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  interface CastAck {
+    ok?: boolean;
+    message?: string;
+    result?: { spell: string; slotLevelUsed: number; targets: string[] };
+  }
+
+  function castAck(sock: Socket, payload: unknown): Promise<CastAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (sock as unknown as { emit: (e: string, p: unknown, cb: (r: CastAck) => void) => void }).emit(
+        'combat:cast',
+        payload,
+        (resp: CastAck) => {
+          clearTimeout(timer);
+          resolve(resp ?? {});
+        },
+      );
+    });
+  }
+
+  /** 给桌上一只怪物挂上法术列表（Host 通道） */
+  async function giveMonsterSpells(ctx: Ctx, spells: string[]): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: { version: number; monsters: Record<string, Record<string, unknown>> };
+    };
+    const id = ctx.monsterTokenId.slice('mon:'.length);
+    const monsters = { ...st.stateBoard.monsters };
+    monsters[id] = { ...monsters[id], spells };
+    ctx.sock.emit('state:update', {
+      patch: { monsters },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  it('怪物卡上没有这道法术 → 拒绝（不能凭空放）', async () => {
+    const ctx = await setupCombat('怪物施法1');
+    const res = await castAck(ctx.sock, {
+      spell: 'fireball',
+      casterTokenId: ctx.monsterTokenId,
+      slotLevel: 3,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    expect(res.ok).toBe(false);
+    expect(String(res.message)).toContain('卡上没有');
+    ctx.sock.close();
+  });
+
+  it('卡上列了这道法术 → 可以施放，且不消耗法术位', async () => {
+    const ctx = await setupCombat('怪物施法2');
+    await giveMonsterSpells(ctx, ['fireball']);
+
+    const res = await castAck(ctx.sock, {
+      spell: 'fireball',
+      casterTokenId: ctx.monsterTokenId,
+      slotLevel: 3,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    expect(res.ok, `msg=${String(res.message ?? '')}`).toBe(true);
+    expect(res.result?.spell).toBe('火球术');
+    // 怪物没有法术位体系：slotLevelUsed 必须是 0
+    expect(res.result?.slotLevelUsed).toBe(0);
+    ctx.sock.close();
+  });
+
+  it('怪物施法消耗动作槽（一回合一个动作）', async () => {
+    const ctx = await setupCombat('怪物施法3');
+    await giveMonsterSpells(ctx, ['fireball']);
+
+    await castAck(ctx.sock, {
+      spell: 'fireball',
+      casterTokenId: ctx.monsterTokenId,
+      slotLevel: 3,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await sleep(400);
+
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: { map: { tokens: Array<{ id: string; slots?: { actionUsed?: boolean } }> } };
+    };
+    const token = st.stateBoard.map.tokens.find((t) => t.id === ctx.monsterTokenId);
+    expect(token?.slots?.actionUsed).toBe(true);
+    ctx.sock.close();
+  });
+});

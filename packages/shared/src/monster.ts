@@ -77,6 +77,15 @@ export const MonsterSchema = z.object({
   initiativeBonus: z.number().int().min(-10).max(30).optional(),
   /** 远程攻击射程；缺省则视为无远程攻击 */
   ranged: RangedSchema.optional(),
+  /**
+   * 这个怪物会施的法术（M24）：存法术 id（如 `fireball`），施放时按 `mechanics.json` 查。
+   *
+   * **刻意只存 id 列表，不存环阶与法术位**：规则书里怪物施法通常是
+   * 「每日 X 次」或「随意施展」，没有「法术位」这个概念——给怪物套上法术位
+   * 等于把玩家角色的资源体系强加给怪物数据卡。怪物施法的成本由
+   * **动作槽**表达（一个回合一个动作），这与怪物多重攻击同一口径。
+   */
+  spells: z.array(z.string().min(1).max(80)).max(20).optional(),
   /** 伤害抗性（减半，M19 战斗规则） */
   resistances: z.array(DamageTypeSchema).max(13).optional(),
   /** 伤害免疫（为 0） */
@@ -133,6 +142,11 @@ export const MonsterCardSchema = z.object({
   vulnerabilities: z.array(DamageTypeSchema).max(13).optional(),
   /** 远程攻击射程；缺省则视为该卡没有远程攻击 */
   ranged: RangedSchema.optional(),
+  /**
+   * 这张卡的怪物会施的法术（M24）：存法术 id 列表（如 `["fireball"]`）。
+   * 放桌时拷到实例；施放成本由**动作槽**表达，不套法术位（怪物没有法术位体系）。
+   */
+  spells: z.array(z.string().min(1).max(80)).max(20).optional(),
   notes: z.string().max(500).optional(),
   /** 来源标注（如 "LMoP 附录 B"），便于合规与追溯 */
   source: z.string().max(120).optional(),

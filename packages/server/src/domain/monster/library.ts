@@ -129,6 +129,7 @@ type CopiedCardFields = Partial<
     | 'immunities'
     | 'vulnerabilities'
     | 'ranged'
+    | 'spells'
     | 'notes'
   >
 >;
@@ -163,6 +164,9 @@ function copyCardFields(card: MonsterCard): CopiedCardFields {
     ...(card.immunities !== undefined ? { immunities: [...card.immunities] } : {}),
     ...(card.vulnerabilities !== undefined ? { vulnerabilities: [...card.vulnerabilities] } : {}),
     ...(card.ranged !== undefined ? { ranged: { ...card.ranged } } : {}),
+    // 法术 id 列表必须浅拷贝：同卡多只实例共用同一个数组，
+    // 任何一处改动都会污染全部实例（与 resistances 同一口径）
+    ...(card.spells !== undefined ? { spells: [...card.spells] } : {}),
     ...(card.notes !== undefined ? { notes: card.notes } : {}),
   };
 }

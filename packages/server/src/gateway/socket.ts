@@ -163,6 +163,7 @@ import type {
   StateUpdatePayload,
   TacticKind,
   TokenState,
+  Resource,
 } from '@behindveil/shared';
 
 /**
@@ -2356,23 +2357,57 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         failure = { message: `地图上没有这个棋子：${casterId}` };
         return;
       }
-      if (!casterId.startsWith('pc:')) {
-        failure = { message: '目前只有玩家角色能施法（怪物施法待后续工单）' };
-        return;
-      }
+      // ② 施法者画像：分玩家角色与怪物两条路（M24）
+      //
+      // PC：卡上的 classId → 职业数据 → 施法属性 → 调整值，法术位来自 resources。
+      // 怪物：规则书里怪物施法写的是「每日 X 次 / 随意施展」，**没有法术位体系**，
+      //       因此不套 PC 的资源模型；成本由**动作槽**表达（一回合一个动作），
+      //       与怪物多重攻击同一口径。法术必须在卡的 `spells` 列表里（不能凭空放）。
+      const isMonsterCaster = casterId.startsWith('mon:');
+      const casterKey = isMonsterCaster
+        ? casterId.slice('mon:'.length)
+        : casterId.slice('pc:'.length);
+      const casterPc = isMonsterCaster ? undefined : board.pcs[casterKey];
+      const casterMonster = isMonsterCaster ? board.monsters?.[casterKey] : undefined;
 
-      // ② 施法者画像：卡上的 classId → 职业数据 → 施法属性 → 调整值
-      const casterKey = casterId.slice('pc:'.length);
-      const casterPc = board.pcs[casterKey];
-      if (casterPc === undefined || casterPc.sheet.rulebook !== 'dnd5e') {
-        failure = { message: '施法者不是 5e 角色卡' };
-        return;
-      }
-      const dnd = await loadDnd2024Data(layout);
-      const profile = spellcasterOf(casterPc.sheet, dnd.classes.get(casterPc.sheet.classId!));
-      if (!profile.ok) {
-        failure = { message: profile.reason };
-        return;
+      let castingMod: number;
+      let proficiencyBonus: number;
+      let characterLevel: number;
+      let resources: readonly Resource[];
+
+      if (isMonsterCaster) {
+        if (casterMonster === undefined) {
+          failure = { message: `状态板上没有这个怪物：${casterKey}` };
+          return;
+        }
+        if (!(casterMonster.spells ?? []).includes(spell.id)) {
+          failure = {
+            message: `${casterMonster.name}的卡上没有${spell.name}（卡上的法术：${(casterMonster.spells ?? []).join('、') || '无'}）`,
+          };
+          return;
+        }
+        // 怪物没有施法属性；规则书用「法术豁免 DC」直接写在数据卡上。
+        // 本项目怪物卡暂无该字段，按「攻击加值 - 熟练加值」反推施法调整值，
+        // 缺省按 0（= DC 8 + PB，与 CR 无关的保守值）。这是有意的最小口径。
+        proficiencyBonus = 2;
+        castingMod = casterMonster.attackBonus - proficiencyBonus;
+        characterLevel = 1;
+        resources = [];
+      } else {
+        if (casterPc === undefined || casterPc.sheet.rulebook !== 'dnd5e') {
+          failure = { message: '施法者不是 5e 角色卡' };
+          return;
+        }
+        const dnd = await loadDnd2024Data(layout);
+        const profile = spellcasterOf(casterPc.sheet, dnd.classes.get(casterPc.sheet.classId!));
+        if (!profile.ok) {
+          failure = { message: profile.reason };
+          return;
+        }
+        castingMod = profile.profile.spellcastingMod;
+        proficiencyBonus = profile.profile.proficiencyBonus;
+        characterLevel = profile.profile.characterLevel;
+        resources = casterPc.resources;
       }
 
       const casterConditions = conditionsOf(board, map, casterId);
@@ -2382,13 +2417,13 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       }
 
-      // ③ 环阶与法术位
+      // ③ 环阶与法术位（怪物没有法术位：只校验环阶与动作槽）
       const slotLevel =
         data.slotLevel ??
-        (data.useRitual === true ? spell.level : bestSlotLevelFor(spell, casterPc.resources));
-      const slotToSpend = spellSlotLevelFor(spell, data.useRitual === true);
+        (data.useRitual === true ? spell.level : bestSlotLevelFor(spell, resources));
+      const slotToSpend = isMonsterCaster ? 0 : spellSlotLevelFor(spell, data.useRitual === true);
       if (slotToSpend > 0) {
-        const balance = slotBalanceOf(casterPc.resources, slotToSpend);
+        const balance = slotBalanceOf(resources, slotToSpend);
         if (balance.current <= 0) {
           failure = {
             message: `没有可用的${SPELL_LEVEL_LABELS[slotToSpend] ?? ''}法术位（当前 ${balance.current}/${balance.max}）`,
@@ -2455,10 +2490,11 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       const resolution = resolveCast({
         spell,
         caster: {
-          spellcastingMod: profile.profile.spellcastingMod,
-          proficiencyBonus: profile.profile.proficiencyBonus,
+          spellcastingMod: castingMod,
+          proficiencyBonus,
           conditions: casterConditions,
-          characterLevel: profile.profile.characterLevel,
+          characterLevel,
+          ...(isMonsterCaster ? { usesSpellSlots: false } : {}),
           ...(slotsNow !== undefined && slotsNow.spellSlotUsed > 0
             ? { slotUsedThisTurn: slotsNow.spellSlotUsed }
             : {}),
@@ -2554,7 +2590,10 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       board = afterSlots;
 
       // ⑦ 掷骰与落血
-      const casterName = casterPc.sheet.playerName;
+      // 施法者名：PC 用角色名，怪物用怪物名（怪物施法也要能在战报里读得通）
+      const casterName = isMonsterCaster
+        ? (casterMonster?.name ?? casterKey)
+        : (casterPc?.sheet.playerName ?? casterKey);
       const rolled: string[] = [];
       let totalDamage = 0;
 

@@ -59,6 +59,15 @@ export interface CasterInput {
   characterLevel: number;
   /** 本回合已消耗的法术位环阶（用于「每回合至多一个法术位」限速）；无则 undefined */
   slotUsedThisTurn?: number;
+  /**
+   * 这个施法者是否走**法术位**体系（M24）。
+   *
+   * 缺省 `true`（玩家角色）。**怪物施法传 `false`**：规则书里怪物施法写的是
+   * 「每日 X 次 / 随意施展」，没有法术位这个概念，成本由动作槽表达。
+   * 若不给这个开关，怪物施放三环法术会被记成「消耗了三环法术位」——
+   * 而怪物根本没有法术位，账目会凭空多出一项。
+   */
+  usesSpellSlots?: boolean;
 }
 
 /** 目标侧：与攻击/豁免判定所需的最小集合 */
@@ -351,7 +360,14 @@ export function resolveCast(input: CastInput): CastResolution {
 
   return {
     ...base,
-    slotLevelUsed: slotUsed,
+    /**
+     * 实际消耗的法术位环阶。
+     *
+     * 由 `CasterInput.usesSpellSlots` 决定：怪物施法**没有法术位体系**
+     * （规则书写的是「每日 X 次 / 随意施展」），因此对它们恒为 0；
+     * 玩家角色才按 `spellSlotLevelFor` 记账（戏法/仪式为 0）。
+     */
+    slotLevelUsed: caster.usesSpellSlots === false ? 0 : slotUsed,
     concentration: spell.duration.concentration,
     ...(spell.duration.concentration && spell.duration.rounds !== undefined
       ? { concentrationRounds: spell.duration.rounds }
