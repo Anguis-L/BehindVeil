@@ -2,7 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MonsterSchema, type MonsterCardInput } from '@behindveil/shared';
+import {
+  MonsterSchema,
+  type Monster,
+  type MonsterCard,
+  type MonsterCardInput,
+} from '@behindveil/shared';
 import { createDataLayout, type DataLayout } from '../../adapters/storage/layout.js';
 import {
   deleteMonsterCard,
@@ -306,5 +311,205 @@ describe('放桌时拷贝数据卡字段（T-M22-05）', () => {
     expect(m.initiativeBonus).toBe(-1);
     expect(m).not.toHaveProperty('ranged');
     expect(m).not.toHaveProperty('resistances');
+  });
+});
+
+/**
+ * T-M22-06：spawnMonsters 全量拷贝 + 消除引用共享。
+ *
+ * 两件事必须钉住，否则都是「不报错、只是悄悄坏掉」的坑：
+ * 1. **引用独立**：`resistances`/`immunities`/`vulnerabilities`/`ranged` 若直接拷引用，
+ *    同卡多只实例会与卡本身共用同一个数组/对象，任何一处 `push`/改属性都会污染
+ *    全部实例与卡（卡还落盘在 `data/monster-cards/`，污染会持久化）。
+ * 2. **逐字段对齐**：新增卡字段漏拷不会编译报错。用「循环字段名」的写法，
+ *    而不是手写一堆 `expect`——以后再漏，只要字段名进了清单就会立刻红。
+ */
+describe('放桌时的引用独立与逐字段对齐（T-M22-06）', () => {
+  const FULL_CARD_INPUT: MonsterCardInput = {
+    ...GOBLIN_INPUT,
+    damageType: 'slashing',
+    speedFt: 40,
+    attacksPerTurn: 2,
+    reachFt: 10,
+    size: 2,
+    initiativeBonus: 3,
+    resistances: ['fire', 'cold'],
+    immunities: ['poison'],
+    vulnerabilities: ['radiant'],
+    ranged: { normalFt: 80, longFt: 320 },
+  };
+
+  /**
+   * 「卡上有、实例上就该一模一样」的字段清单。
+   *
+   * 用 `satisfies readonly (keyof Monster & keyof MonsterCard)[]` 让编译器保证
+   * 清单里每个名字在卡与实例上都真实存在——写错字段名会直接编译失败，
+   * 而不是在运行时悄悄跳过。
+   *
+   * 注意：`cardId` 不在这里——卡上是 `id`、实例上是 `cardId`，两边**字段名不同**
+   * （实例的 `id` 是带序号的实例 id，不能拿卡的 id 覆盖）。它单独断言。
+   */
+  const COPIED_FIELDS = [
+    'cr',
+    'damageType',
+    'damageExpr',
+    'speedFt',
+    'attacksPerTurn',
+    'reachFt',
+    'size',
+    'initiativeBonus',
+    'resistances',
+    'immunities',
+    'vulnerabilities',
+    'ranged',
+    'notes',
+    'ac',
+    'attackBonus',
+  ] as const satisfies readonly (keyof Monster & keyof MonsterCard)[];
+
+  it('引用独立：push 第 1 只的 resistances，第 2 只与卡都不受影响', async () => {
+    const saved = await saveMonsterCard(layout, FULL_CARD_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 2, undefined);
+    const [first, second] = added as [Monster, Monster];
+
+    // 先确认「不是同一个引用」——这是本条用例的核心断言
+    expect(first.resistances).not.toBe(saved.card.resistances);
+    expect(first.resistances).not.toBe(second.resistances);
+
+    // 往第 1 只的数组里塞一个新值：只有它自己该变
+    first.resistances!.push('acid');
+    expect(first.resistances).toEqual(['fire', 'cold', 'acid']);
+    expect(second.resistances).toEqual(['fire', 'cold']);
+    expect(saved.card.resistances).toEqual(['fire', 'cold']);
+  });
+
+  it('引用独立：改第 1 只的 ranged 属性，第 2 只与卡都不受影响', async () => {
+    const saved = await saveMonsterCard(layout, FULL_CARD_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 2, undefined);
+    const [first, second] = added as [Monster, Monster];
+
+    expect(first.ranged).not.toBe(saved.card.ranged);
+    expect(first.ranged).not.toBe(second.ranged);
+
+    first.ranged!.normalFt = 10;
+    expect(first.ranged).toEqual({ normalFt: 10, longFt: 320 });
+    expect(second.ranged).toEqual({ normalFt: 80, longFt: 320 });
+    expect(saved.card.ranged).toEqual({ normalFt: 80, longFt: 320 });
+  });
+
+  it('引用独立：immunities / vulnerabilities 同样不与卡共享引用', async () => {
+    const saved = await saveMonsterCard(layout, FULL_CARD_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 2, undefined);
+    const [first, second] = added as [Monster, Monster];
+
+    for (const key of ['immunities', 'vulnerabilities'] as const) {
+      expect(first[key]).not.toBe(saved.card[key]);
+      expect(first[key]).not.toBe(second[key]);
+    }
+
+    first.immunities!.push('fire');
+    expect(first.immunities).toEqual(['poison', 'fire']);
+    expect(second.immunities).toEqual(['poison']);
+    expect(saved.card.immunities).toEqual(['poison']);
+
+    first.vulnerabilities!.push('cold');
+    expect(first.vulnerabilities).toEqual(['radiant', 'cold']);
+    expect(second.vulnerabilities).toEqual(['radiant']);
+    expect(saved.card.vulnerabilities).toEqual(['radiant']);
+  });
+
+  it('逐字段对齐：全字段卡放桌 2 只，循环字段名断言实例与卡一致', async () => {
+    const saved = await saveMonsterCard(layout, FULL_CARD_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 2, undefined);
+    expect(added).toHaveLength(2);
+    for (const m of added) {
+      for (const key of COPIED_FIELDS) {
+        // 循环断言：新增卡字段若忘了拷，这里会直接报出是哪个 key
+        expect(m[key]).toEqual(saved.card[key]);
+      }
+      // cardId 是唯一「字段名不同」的拷贝（卡上叫 id），单独断言
+      expect(m.cardId).toBe(saved.card.id);
+      // 拷完的实例必须过 schema 校验（不是把卡上乱七八糟的东西塞进来）
+      expect(MonsterSchema.safeParse(m).success).toBe(true);
+    }
+  });
+
+  it('逐字段对齐：多只实例之间也逐字段一致（不是只有第 1 只对）', async () => {
+    const saved = await saveMonsterCard(layout, FULL_CARD_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 3, undefined);
+    const [first, ...rest] = added as [Monster, ...Monster[]];
+    for (const m of rest) {
+      for (const key of COPIED_FIELDS) {
+        expect(m[key]).toEqual(first[key]);
+      }
+    }
+  });
+
+  /**
+   * 自动覆盖检测：不靠人手维护 `COPIED_FIELDS`。
+   *
+   * 做法是反过来——枚举**卡上真实存在**的所有 key，凡是不在排除清单里的，
+   * 实例上就必须有且值相同。这样以后 `MonsterCardSchema` 加一个字段、而
+   * `copyCardFields` 忘了拷，这条测试会自动红，不需要谁记得回来补清单。
+   */
+  it('自动覆盖：卡上每个非「卡专用」字段都必须出现在实例上（防未来漏拷）', async () => {
+    const saved = await saveMonsterCard(layout, FULL_CARD_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 1, undefined);
+    const m = added[0]!;
+
+    // 卡专用字段（不该出现在实例上）：hpExpr 已掷成 hp，source/createdAt 是卡库元数据。
+    const CARD_ONLY_KEYS = new Set<keyof MonsterCard>(['hpExpr', 'source', 'createdAt']);
+    // `id` 两边同名但语义不同：卡上是卡 id、实例上是带序号的实例 id，
+    // 所以既不能按同名比对，也不该断言「实例上没有 id」。单独处理。
+    const SAME_NAME_DIFFERENT_MEANING = new Set<keyof MonsterCard>(['id']);
+
+    for (const key of Object.keys(saved.card) as (keyof MonsterCard)[]) {
+      if (CARD_ONLY_KEYS.has(key) || SAME_NAME_DIFFERENT_MEANING.has(key)) continue;
+      // 漏拷时这里会直接报出是哪个 key 没被 copyCardFields 收进来
+      expect(m).toHaveProperty(key);
+      expect(m[key as keyof Monster]).toEqual(saved.card[key]);
+    }
+    // 反向钉：卡专用字段确实没泄漏到实例上
+    for (const key of CARD_ONLY_KEYS) {
+      expect(m).not.toHaveProperty(key);
+    }
+    // id 语义不同：实例 id 是带序号的新 id，卡的 id 只以 cardId 出现
+    expect(m.id).toBe(`${saved.card.id}-1`);
+    expect(m.cardId).toBe(saved.card.id);
+  });
+
+  it('卡上缺字段时实例上也没有（回归钉，含本批涉及的复合字段）', async () => {
+    // GOBLIN_INPUT 是老卡形态：只有 damageExpr/notes/cr 这几个可选字段
+    const { cr: _cr, ...oldCard } = GOBLIN_INPUT;
+    const saved = await saveMonsterCard(layout, oldCard);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 2, undefined);
+    expect(added).toHaveLength(2);
+    for (const m of added) {
+      for (const key of [
+        'cr',
+        'damageType',
+        'speedFt',
+        'attacksPerTurn',
+        'reachFt',
+        'size',
+        'initiativeBonus',
+        'resistances',
+        'immunities',
+        'vulnerabilities',
+        'ranged',
+      ] as const) {
+        expect(m).not.toHaveProperty(key);
+      }
+      // 老卡上有的字段照常拷到
+      expect(m.damageExpr).toBe('1d6+2');
+      expect(m.notes).toBe('敏捷，喜欢躲藏');
+    }
   });
 });

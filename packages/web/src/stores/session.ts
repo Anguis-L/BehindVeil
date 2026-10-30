@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { io, type Socket } from 'socket.io-client';
 import {
   PROTOCOL_VERSION,
+  type CombatConditionPayload,
   type KpMetricsPayload,
   type KpMetricsResultPayload,
   type Member,
@@ -166,6 +167,11 @@ interface ClientToServerEvents {
   /** 协助急救（M19 续作）：稳定一个 0 血角色；DC10 医药检定由服务端掷 */
   'combat:stabilize': (
     payload: { tokenId: string },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
+  /** 施加/解除结构化状态（M21 / T-M21-07）：Host/副 Host only；写 PC 状态板或怪物令牌由服务端分流 */
+  'combat:condition': (
+    payload: CombatConditionPayload,
     ack?: (resp: { ok?: boolean; message?: string }) => void,
   ) => void;
   /**
@@ -587,6 +593,31 @@ export const useSessionStore = defineStore('session', {
     stabilize(tokenId: string, cb?: (resp: { ok?: boolean; message?: string }) => void): void {
       if (!this.activeSessionId) return;
       getSocket().emit('combat:stabilize', { tokenId }, cb);
+    },
+
+    /**
+     * 施加结构化状态（M21 / T-M21-07）：Host/副 Host 专用。
+     *
+     * 往哪写由服务端按 `tokenId` 前缀决定（pc → 状态板、mon → 地图令牌）；
+     * 同 id 重复施加是替换而不是追加。
+     */
+    applyCondition(
+      tokenId: string,
+      condition: CombatConditionPayload['condition'],
+      cb?: (resp: { ok?: boolean; message?: string }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:condition', { op: 'apply', tokenId, condition }, cb);
+    },
+
+    /** 解除结构化状态（M21 / T-M21-07）：remove 按 condition.id 优先、否则按 label 匹配 */
+    removeCondition(
+      tokenId: string,
+      condition: CombatConditionPayload['condition'],
+      cb?: (resp: { ok?: boolean; message?: string }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:condition', { op: 'remove', tokenId, condition }, cb);
     },
 
     /**

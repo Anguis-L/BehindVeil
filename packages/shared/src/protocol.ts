@@ -9,6 +9,7 @@ import {
   StateBoardSchema,
 } from './domain.js';
 import { MonstersSchema } from './monster.js';
+import { ConditionStateSchema } from './combat-rules.js';
 import { AddMapMarkSchema } from './battlemap-preset.js';
 import {
   BattleMapStateSchema,
@@ -214,6 +215,28 @@ export const CombatStabilizeSchema = z.object({
   tokenId: z.string().min(1).max(80),
 });
 export type CombatStabilizePayload = z.infer<typeof CombatStabilizeSchema>;
+
+/**
+ * 施加 / 解除结构化状态（M21 / T-M21-07）：Host/副 Host 专用。
+ *
+ * 状态的两处来源是历史原因（PC 在状态板、怪物在地图令牌），本事件把「往哪写」
+ * 收敛到网关一处，Host 不必再手改 state:update。`condition` 带 `id` 才参与机制计算。
+ */
+export const CombatConditionSchema = z
+  .object({
+    /** apply=施加/覆盖；remove=解除 */
+    op: z.enum(['apply', 'remove']),
+    /** 目标令牌：pc:<memberId> / mon:<monsterId> */
+    tokenId: z.string().min(1).max(80),
+    /** 状态本体；remove 时按 id（优先）或 label 匹配删除 */
+    condition: ConditionStateSchema,
+  })
+  // remove 至少要给一个可匹配的键：结构化 id，或非空 label（自由文本状态只有 label）
+  .refine((v) => v.op === 'apply' || v.condition.id !== undefined || v.condition.label.length > 0, {
+    message: 'remove 需要 condition.id 或 condition.label 之一',
+    path: ['condition'],
+  });
+export type CombatConditionPayload = z.infer<typeof CombatConditionSchema>;
 
 /**
  * 攻击（M20 / T-M20-04）：客户端声明「我用这个棋子打那个棋子」。
@@ -428,6 +451,7 @@ export const CLIENT_EVENTS = [
   'combat:action',
   'combat:attack',
   'combat:stabilize',
+  'combat:condition',
   'kp:previewPrompt',
   'kp:metrics',
   'synopsis:confirm',
@@ -469,6 +493,7 @@ export const CLIENT_EVENT_SCHEMAS = {
   'combat:action': CombatActionSchema,
   'combat:attack': CombatAttackSchema,
   'combat:stabilize': CombatStabilizeSchema,
+  'combat:condition': CombatConditionSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,
   'synopsis:confirm': SynopsisConfirmSchema,

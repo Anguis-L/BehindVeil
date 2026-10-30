@@ -109,6 +109,65 @@ export async function deleteMonsterCard(layout: DataLayout, id: string): Promise
 }
 
 /**
+ * 从怪物卡并入实例的字段集合。
+ *
+ * `id`/`name`/`ac`/`hp`/`attackBonus`/`cardId` 不在这里——它们不是「原样拷贝」，
+ * 而是在 `spawnMonsters` 里按实例语义重新生成（名字带序号、HP 由骰式掷出）。
+ */
+type CopiedCardFields = Partial<
+  Pick<
+    Monster,
+    | 'cr'
+    | 'damageExpr'
+    | 'damageType'
+    | 'speedFt'
+    | 'attacksPerTurn'
+    | 'reachFt'
+    | 'size'
+    | 'initiativeBonus'
+    | 'resistances'
+    | 'immunities'
+    | 'vulnerabilities'
+    | 'ranged'
+    | 'notes'
+  >
+>;
+
+/**
+ * 收集「卡 → 实例」要拷贝的字段（**唯一一处**）。
+ *
+ * 以后卡上加字段，只改这里 + `CopiedCardFields` 的类型清单，`spawnMonsters`
+ * 的循环不用动——这样不会再出现「加了卡字段但忘了拷到实例」的静默漏拷
+ * （T-M20-11 / T-M22-05 连续两批都是这么漏的）。
+ *
+ * 两点约定：
+ * 1. **逐字段条件展开**，不要整对象展开（`...card` 会把 `id`/`createdAt`/`hpExpr`/
+ *    `source` 这些卡专用字段带进实例，且会让实例多出 schema 里没有的属性）；
+ *    条件展开同时保证「卡上没有的字段，实例上也不出现」——老卡/老存档读回时
+ *    不会凭空长出属性。
+ * 2. **复合字段必须浅拷贝**（数组 `[...]`、对象 `{...}`）：卡上只有原始值，
+ *    一层就够。不拷引用的话，同卡多只实例会与卡本身共用同一个数组/对象，
+ *    任何一处 `push` / 改属性都会污染全部实例（T-M22-06）。
+ */
+function copyCardFields(card: MonsterCard): CopiedCardFields {
+  return {
+    ...(card.damageExpr !== undefined ? { damageExpr: card.damageExpr } : {}),
+    ...(card.damageType !== undefined ? { damageType: card.damageType } : {}),
+    ...(card.cr !== undefined ? { cr: card.cr } : {}),
+    ...(card.speedFt !== undefined ? { speedFt: card.speedFt } : {}),
+    ...(card.attacksPerTurn !== undefined ? { attacksPerTurn: card.attacksPerTurn } : {}),
+    ...(card.reachFt !== undefined ? { reachFt: card.reachFt } : {}),
+    ...(card.size !== undefined ? { size: card.size } : {}),
+    ...(card.initiativeBonus !== undefined ? { initiativeBonus: card.initiativeBonus } : {}),
+    ...(card.resistances !== undefined ? { resistances: [...card.resistances] } : {}),
+    ...(card.immunities !== undefined ? { immunities: [...card.immunities] } : {}),
+    ...(card.vulnerabilities !== undefined ? { vulnerabilities: [...card.vulnerabilities] } : {}),
+    ...(card.ranged !== undefined ? { ranged: { ...card.ranged } } : {}),
+    ...(card.notes !== undefined ? { notes: card.notes } : {}),
+  };
+}
+
+/**
  * 把一张怪物卡放到桌上 → 生成 count 只实例。
  *
  * HP 由**服务端**按卡上的 `hpExpr` 掷出（`2d6` → 实际血量），AI 与玩家都不传数值。
@@ -136,25 +195,9 @@ export function spawnMonsters(
       ac: card.ac,
       hp: { max, current: max },
       attackBonus: card.attackBonus,
-      ...(card.damageExpr !== undefined ? { damageExpr: card.damageExpr } : {}),
-      // 伤害类型与 CR 也是「卡 → 实例」的单向拷贝：漏掉它们，抗性/免疫/易伤
-      // 判定在真实攻击路径上就永远拿不到伤害类型（见 T-M20-11）。
-      ...(card.damageType !== undefined ? { damageType: card.damageType } : {}),
-      ...(card.cr !== undefined ? { cr: card.cr } : {}),
-      // 以下为 T-M22-05 补齐的数据卡字段。**逐个条件展开**，不要整对象展开
-      // （`...card` 会把 `id`/`createdAt`/`hpExpr`/`source` 这些卡专用字段带进实例，
-      // 且会让实例多出 schema 里没有的属性）。条件展开同时保证了「卡上没有的字段，
-      // 实例上也不出现」——老卡/老存档读回时不会凭空长出属性。
-      ...(card.speedFt !== undefined ? { speedFt: card.speedFt } : {}),
-      ...(card.attacksPerTurn !== undefined ? { attacksPerTurn: card.attacksPerTurn } : {}),
-      ...(card.reachFt !== undefined ? { reachFt: card.reachFt } : {}),
-      ...(card.size !== undefined ? { size: card.size } : {}),
-      ...(card.initiativeBonus !== undefined ? { initiativeBonus: card.initiativeBonus } : {}),
-      ...(card.resistances !== undefined ? { resistances: card.resistances } : {}),
-      ...(card.immunities !== undefined ? { immunities: card.immunities } : {}),
-      ...(card.vulnerabilities !== undefined ? { vulnerabilities: card.vulnerabilities } : {}),
-      ...(card.ranged !== undefined ? { ranged: card.ranged } : {}),
-      ...(card.notes !== undefined ? { notes: card.notes } : {}),
+      // 卡字段全量并入。**每只实例各调一次**（不能提到循环外只调一次）：
+      // 复合字段的浅拷贝正是靠每次调用产生新数组/新对象来做到「实例之间不共享引用」。
+      ...copyCardFields(card),
       cardId: card.id,
     };
     current[id] = monster;

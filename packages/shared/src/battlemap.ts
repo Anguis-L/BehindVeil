@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ConditionStateSchema } from './combat-rules.js';
+import { COVER_KINDS, ConditionStateSchema } from './combat-rules.js';
 import { TurnSlotsSchema } from './combat-actions.js';
 
 /**
@@ -49,6 +49,11 @@ export const TokenStateSchema = z.object({
   slots: TurnSlotsSchema.optional(),
   /** 伤害抗性（PC 走角色卡，怪物走怪物卡；这里只给令牌级覆盖用，缺省不覆盖） */
   conditions: z.array(ConditionStateSchema).max(20).optional(),
+  /**
+   * 该令牌当前所处的掩体档位（T-M20-12），由 Host 在界面上设置，缺失=无掩体。
+   * 刻意**不加 default**：老存档没有这个字段，读回 undefined 即可，行为与改造前一致。
+   */
+  cover: z.enum(COVER_KINDS).optional(),
 });
 export type TokenState = z.infer<typeof TokenStateSchema>;
 

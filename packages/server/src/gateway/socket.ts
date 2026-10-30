@@ -120,6 +120,8 @@ import {
 import { MetricsCollector } from '../observability/metrics.js';
 import type {
   ActionKind,
+  CombatConditionPayload,
+  ConditionState,
   DiceRollPayload,
   MsgSendPayload,
   RoomJoinPayload,
@@ -453,6 +455,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'combat:stabilize':
         await handleCombatStabilize(socket, payload as CombatStabilizePayload, ack);
+        return;
+      case 'combat:condition':
+        await handleCombatCondition(socket, payload as CombatConditionPayload, ack);
         return;
       case 'synopsis:confirm':
         await handleSynopsisConfirm(socket, payload as SynopsisConfirmPayload, ack);
@@ -1652,8 +1657,8 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             ? { vulnerabilities: targetMonster.vulnerabilities }
             : {}),
         },
-        // 掩体来源是 T-M20-12（令牌级 cover 字段）；本工单先按无掩体处理
-        cover: 'none',
+        // 掩体来自目标令牌的 cover 字段（T-M20-12）；没有该字段 = 无掩体（老行为不变）
+        cover: targetToken.cover ?? 'none',
         distanceFt,
         reachFt: 5,
         ...(weapon?.rangeFt !== undefined ? { ranged: weapon.rangeFt } : {}),
@@ -1957,6 +1962,117 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
   }
 
   /**
+   * 状态列表的 apply/remove 归一（T-M21-07）。
+   *
+   * apply：同 id（无 id 时同 label）已存在则**替换**而不是重复追加——重复 append 会让
+   * 「倒地」这种可叠加无意义的状态越叠越多，且 effectsOf 会重复计算。
+   * remove：按 id 优先、否则按 label 删掉匹配的那一条；找不到即 no-op。
+   * 上限沿用 ConditionStateSchema 的 20 条：超出时丢弃最早的一条。
+   */
+  function normalizeConditionList(
+    current: readonly ConditionState[],
+    op: 'apply' | 'remove',
+    condition: ConditionState,
+  ): ConditionState[] {
+    const matches = (c: ConditionState): boolean =>
+      condition.id !== undefined ? c.id === condition.id : c.label === condition.label;
+    const index = current.findIndex(matches);
+    if (op === 'remove') {
+      if (index < 0) return [...current];
+      return current.filter((_, i) => i !== index);
+    }
+    if (index >= 0) {
+      const next = [...current];
+      next[index] = condition;
+      return next;
+    }
+    return [...current, condition].slice(-20);
+  }
+
+  /**
+   * 施加 / 解除结构化状态（M21 / T-M21-07）：Host / 副 Host only。
+   *
+   * 状态的权威来源一直是两处（PC 在状态板 `pcs[k].conditions`、怪物在地图令牌
+   * `tokens[].conditions`，见 condition-source.ts）；本事件把「往哪写」收敛到网关，
+   * Host 不必再手改 state:update。落板走 commitBoard（乐观锁 + 广播）。
+   */
+  async function handleCombatCondition(
+    socket: Socket,
+    data: CombatConditionPayload,
+    ack: Ack,
+  ): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '仅 Host/副 Host 可施加/解除状态' });
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+
+    let failure: { message: string } | null = null;
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+
+      // PC：状态写状态板（PC 的数值权威在状态板）
+      if (data.tokenId.startsWith('pc:')) {
+        const key = data.tokenId.slice('pc:'.length);
+        const pc = board.pcs[key];
+        if (pc === undefined) {
+          failure = { message: `找不到这个角色：${data.tokenId}` };
+          return;
+        }
+        const conditions = normalizeConditionList(pc.conditions, data.op, data.condition);
+        const next = await commitBoard(me.roomId, sessionId, board, {
+          pcs: { [key]: { ...pc, conditions } },
+        });
+        if (next === null) failure = { message: '状态板已被他人更新，请重试' };
+        return;
+      }
+
+      // 怪物：状态写地图令牌（怪物没有角色卡）
+      if (data.tokenId.startsWith('mon:')) {
+        const map = board.map;
+        if (map === undefined) {
+          failure = { message: '当前没有地图' };
+          return;
+        }
+        const token = map.tokens.find((tk) => tk.id === data.tokenId);
+        if (token === undefined) {
+          failure = { message: `地图上没有这个棋子：${data.tokenId}` };
+          return;
+        }
+        const conditions = normalizeConditionList(token.conditions ?? [], data.op, data.condition);
+        const next = await commitBoard(me.roomId, sessionId, board, {
+          map: {
+            ...map,
+            tokens: map.tokens.map((tk) => (tk.id === data.tokenId ? { ...tk, conditions } : tk)),
+          },
+        });
+        if (next === null) failure = { message: '状态板已被他人更新，请重试' };
+        return;
+      }
+
+      failure = { message: `令牌 id 必须以 pc: 或 mon: 开头：${data.tokenId}` };
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true });
+  }
+
+  /**
    * KP 战斗回合（M18）：Host 触发，服务端为一只怪物做决策并执行。
    *
    * 分工（这是整个模型的关键）：
@@ -2147,7 +2263,8 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
               // 目标本回合执行过「回避」→ 对它的攻击有劣势（来源：令牌 slots.dodging）
               dodging: targetToken?.slots?.dodging === true,
             },
-            cover: 'none',
+            // 掩体来自目标令牌的 cover 字段（T-M20-12）；没有该字段 = 无掩体
+            cover: targetToken?.cover ?? 'none',
             distanceFt,
             reachFt: situation.actor.reachFt,
           });

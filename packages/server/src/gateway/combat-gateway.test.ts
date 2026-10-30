@@ -1275,3 +1275,280 @@ describe('陷阱豁免走 resolveSave（T-M21-06）', () => {
     ctx.sock.close();
   });
 });
+
+/**
+ * 掩体来源（M20 / T-M20-12）。
+ *
+ * 掩体档位挂在令牌上（Host 在界面设），攻击时按目标令牌读取：半掩体 AC +2、
+ * 四分之三 +5、全掩体不可瞄准。缺字段 = 无掩体，老行为不变。
+ */
+describe('掩体来源（T-M20-12）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  type DiceMsg = { msg?: { type?: string; roll?: { expr: string; total: number } } };
+  type CoverKind4 = 'none' | 'half' | 'three-quarters' | 'total';
+
+  interface AttackResult {
+    hit: boolean;
+    critical: boolean;
+    effectiveAc: number;
+    damage: number;
+    steps: string[];
+  }
+  interface AttackAck {
+    ok?: boolean;
+    message?: string;
+    result?: AttackResult;
+  }
+
+  function attackAck(sock: Socket, payload: unknown): Promise<AttackAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (
+        sock as unknown as {
+          emit: (e: string, p: unknown, cb: (r: AttackAck) => void) => void;
+        }
+      ).emit('combat:attack', payload, (resp: AttackAck) => {
+        clearTimeout(timer);
+        resolve(resp ?? {});
+      });
+    });
+  }
+
+  function collectDice(sock: Socket): Array<{ expr: string; total: number }> {
+    const rolls: Array<{ expr: string; total: number }> = [];
+    sock.on('msg:broadcast', (p: DiceMsg) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+    });
+    return rolls;
+  }
+
+  async function setTokenCover(ctx: Ctx, tokenId: string, cover: CoverKind4): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        map: { tokens: Array<Record<string, unknown> & { id: string }>; [k: string]: unknown };
+      };
+    };
+    const map = st.stateBoard.map;
+    ctx.sock.emit('state:update', {
+      patch: {
+        map: {
+          ...map,
+          tokens: map.tokens.map((tk) => (tk.id === tokenId ? { ...tk, cover } : tk)),
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  it('目标半掩体 → effectiveAc +2，且 steps 含「掩体」', async () => {
+    const ctx = await setupCombat('掩体房1');
+    await setTokenCover(ctx, ctx.monsterTokenId, 'half');
+    const res = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
+    expect(res.ok).toBe(true);
+    expect(res.result?.effectiveAc).toBe(17); // 地精 AC 15 + 2
+    expect(res.result?.steps.some((s) => s.includes('掩体'))).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('目标全掩体 → ack 失败、message 含「全掩体」，且不掷骰', async () => {
+    const ctx = await setupCombat('掩体房2');
+    await setTokenCover(ctx, ctx.monsterTokenId, 'total');
+    const dice = collectDice(ctx.sock);
+    const res = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
+    expect(res.ok).toBe(false);
+    expect(String(res.message)).toContain('全掩体');
+    await sleep(300);
+    expect(dice.filter((d) => /^1d20/.test(d.expr))).toHaveLength(0);
+    ctx.sock.close();
+  });
+
+  it('回归钉：目标无 cover 字段 → effectiveAc 不变（AC 15）', async () => {
+    const ctx = await setupCombat('掩体房3');
+    const res = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
+    expect(res.ok).toBe(true);
+    expect(res.result?.effectiveAc).toBe(15);
+    ctx.sock.close();
+  });
+
+  it('KP 回合：PC 半掩体 → 怪物攻击骰式里的 AC 比原来高 2（1d20+4>=10）', async () => {
+    const ctx = await setupCombat('掩体房4');
+    await setTokenCover(ctx, `pc:${ctx.memberId}`, 'half');
+    const dice = collectDice(ctx.sock);
+    const res = await ackOf<PlanShape>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+      optionId: `attack-pc:${ctx.memberId}`,
+    });
+    expect(res.ok).toBe(true);
+    await sleep(500);
+    const attackRolls = dice.filter((d) => /^1d20/.test(d.expr));
+    expect(attackRolls.length).toBeGreaterThanOrEqual(1);
+    expect(attackRolls[0]!.expr).toContain('>=10'); // PC AC 8 + 2
+    ctx.sock.close();
+  });
+});
+
+/**
+ * 施加 / 解除结构化状态（M21 / T-M21-07）。
+ *
+ * 在它之前，状态只能靠 Host 手改 `state:update`，而且怪物状态在令牌、PC 状态在状态板，
+ * 两处口径不统一。这条链的价值不只是「少点几次」——它让**状态立刻能被攻击判定吃到**：
+ * 最后一例就是「施加倒地 → 5 尺内攻击带优势」的端到端证明。
+ */
+describe('combat:condition（Host 施加/解除状态）', () => {
+  interface CondAck {
+    ok?: boolean;
+    message?: string;
+  }
+  interface StateShape {
+    stateBoard: {
+      version: number;
+      pcs: Record<string, { conditions: Array<Record<string, unknown>> }>;
+      map: {
+        tokens: Array<{ id: string; conditions?: Array<Record<string, unknown>> }>;
+      };
+    };
+  }
+
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  function condAck(sock: Socket, payload: unknown): Promise<CondAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (sock as unknown as { emit: (e: string, p: unknown, cb: (r: CondAck) => void) => void }).emit(
+        'combat:condition',
+        payload,
+        (resp: CondAck) => {
+          clearTimeout(timer);
+          resolve(resp ?? {});
+        },
+      );
+    });
+  }
+
+  async function readBoard(roomId: string): Promise<StateShape> {
+    return (
+      await app.inject({
+        method: 'GET',
+        url: `/rooms/${roomId}/state`,
+      })
+    ).json() as StateShape;
+  }
+
+  /** 以普通玩家身份加入已有房间（不带 hostToken） */
+  async function connectPlayer(inviteCode: string, name: string): Promise<Socket> {
+    const sock = await connect();
+    const syncP = new Promise((r) => sock.once('room:sync', r as never));
+    sock.emit('room:join', { inviteCode, name } as never);
+    await syncP;
+    return sock;
+  }
+
+  it('给怪物施加倒地 → 落在令牌上；重复施加只有一条（替换不追加）', async () => {
+    const ctx = await setupCombat('状态房1');
+    const first = await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: ctx.monsterTokenId,
+      condition: { id: 'prone', label: '倒地' },
+    });
+    expect(first.ok).toBe(true);
+    await sleep(400);
+
+    let token = (await readBoard(ctx.roomId)).stateBoard.map.tokens.find(
+      (t) => t.id === ctx.monsterTokenId,
+    );
+    expect(token?.conditions?.filter((c) => c['id'] === 'prone')).toHaveLength(1);
+
+    const second = await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: ctx.monsterTokenId,
+      condition: { id: 'prone', label: '倒地', rounds: 2 },
+    });
+    expect(second.ok).toBe(true);
+    await sleep(400);
+
+    token = (await readBoard(ctx.roomId)).stateBoard.map.tokens.find(
+      (t) => t.id === ctx.monsterTokenId,
+    );
+    const prone = token?.conditions?.filter((c) => c['id'] === 'prone') ?? [];
+    expect(prone).toHaveLength(1);
+    expect(prone[0]?.['rounds']).toBe(2);
+    ctx.sock.close();
+  });
+
+  it('解除状态 → 令牌上不再有它', async () => {
+    const ctx = await setupCombat('状态房2');
+    await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: ctx.monsterTokenId,
+      condition: { id: 'poisoned', label: '中毒' },
+    });
+    await sleep(400);
+    const removed = await condAck(ctx.sock, {
+      op: 'remove',
+      tokenId: ctx.monsterTokenId,
+      condition: { id: 'poisoned', label: '中毒' },
+    });
+    expect(removed.ok).toBe(true);
+    await sleep(400);
+    const token = (await readBoard(ctx.roomId)).stateBoard.map.tokens.find(
+      (t) => t.id === ctx.monsterTokenId,
+    );
+    expect(token?.conditions?.some((c) => c['id'] === 'poisoned')).toBe(false);
+    ctx.sock.close();
+  });
+
+  it('给 PC 施加中毒 → 落在状态板 pcs（不是令牌）', async () => {
+    const ctx = await setupCombat('状态房3');
+    const res = await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: `pc:${ctx.memberId}`,
+      condition: { id: 'poisoned', label: '中毒' },
+    });
+    expect(res.ok).toBe(true);
+    await sleep(400);
+    const pc = (await readBoard(ctx.roomId)).stateBoard.pcs[ctx.memberId];
+    expect(pc?.conditions.some((c) => c['id'] === 'poisoned')).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('非 Host 调用被拒', async () => {
+    const ctx = await setupCombat('状态房4');
+    const intruder = await connectPlayer(ctx.inviteCode, '路人');
+    const res = await condAck(intruder, {
+      op: 'apply',
+      tokenId: ctx.monsterTokenId,
+      condition: { id: 'prone', label: '倒地' },
+    });
+    expect(res.ok).toBe(false);
+    expect(String(res.message)).toContain('Host');
+    intruder.close();
+    ctx.sock.close();
+  });
+
+  it('施加倒地后攻击 5 尺内目标 → 攻击骰带优势（kh1）', async () => {
+    const ctx = await setupCombat('状态房5');
+    const dice: Array<{ expr: string }> = [];
+    ctx.sock.on('msg:broadcast', (p: { msg?: { type?: string; roll?: { expr: string } } }) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) dice.push(p.msg.roll);
+    });
+
+    await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: ctx.monsterTokenId,
+      condition: { id: 'prone', label: '倒地' },
+    });
+    await sleep(400);
+
+    const res = await ackOf<PlanShape>(ctx.sock, 'combat:attack', {
+      targetTokenId: ctx.monsterTokenId,
+    });
+    expect(res.ok).toBe(true);
+    await sleep(500);
+    const attackRolls = dice.filter((d) => /^2d20/.test(d.expr));
+    expect(attackRolls.length).toBeGreaterThanOrEqual(1);
+    expect(attackRolls[0]!.expr).toContain('kh1');
+    ctx.sock.close();
+  });
+});
