@@ -239,6 +239,35 @@ export const CombatConditionSchema = z
 export type CombatConditionPayload = z.infer<typeof CombatConditionSchema>;
 
 /**
+ * 遭遇开始 / 结束（M23 / T-M23-03）：Host 手动给一场战斗划边界。
+ *
+ * 为什么需要：在此之前没有任何「遭遇开始了」的信号——动作槽只能靠回合推进被动
+ * 重置，打完也没有收尾与 XP 结算。这两个事件**只做 Host 已经决定的事**：
+ * 开始 = 清空全部令牌的回合槽 + 记一条事实；结束 = 判断是否全灭 + 结算 XP。
+ * 服务端不自动清怪物、不自动推进回合（ADR-3-06：推进与收尾一律 Host 手动）。
+ */
+export const COMBAT_SURPRISE_SIDES = ['none', 'pc', 'mon'] as const;
+export type CombatSurpriseSide = (typeof COMBAT_SURPRISE_SIDES)[number];
+
+export const CombatStartSchema = z.object({
+  /**
+   * 哪一方被突袭：none=无突袭 / pc=PC 方被突袭 / mon=怪物方被突袭。
+   * 只作为战斗开始的事实记录与后续先攻掷骰口径，本事件不掷骰。
+   */
+  surprise: z.enum(COMBAT_SURPRISE_SIDES).default('none'),
+});
+export type CombatStartPayload = z.infer<typeof CombatStartSchema>;
+
+export const CombatEndSchema = z.object({
+  /**
+   * 是否把 XP 发到角色卡（默认发）。
+   * false 用于「Host 想自己决定奖励」的场合：返回里仍给出建议数值，但不改档。
+   */
+  awardXp: z.boolean().default(true),
+});
+export type CombatEndPayload = z.infer<typeof CombatEndSchema>;
+
+/**
  * 攻击（M20 / T-M20-04）：客户端声明「我用这个棋子打那个棋子」。
  *
  * 为什么需要：在此之前**玩家侧的攻击根本不过引擎**——只能靠 KP 发 `check` 指令，
@@ -452,6 +481,8 @@ export const CLIENT_EVENTS = [
   'combat:attack',
   'combat:stabilize',
   'combat:condition',
+  'combat:start',
+  'combat:end',
   'kp:previewPrompt',
   'kp:metrics',
   'synopsis:confirm',
@@ -494,6 +525,8 @@ export const CLIENT_EVENT_SCHEMAS = {
   'combat:attack': CombatAttackSchema,
   'combat:stabilize': CombatStabilizeSchema,
   'combat:condition': CombatConditionSchema,
+  'combat:start': CombatStartSchema,
+  'combat:end': CombatEndSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,
   'synopsis:confirm': SynopsisConfirmSchema,

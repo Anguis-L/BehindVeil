@@ -1884,3 +1884,185 @@ describe('state:update（回合推进的燃烧/窒息结算）', () => {
     ctx.sock.close();
   });
 });
+
+/**
+ * 遭遇开始 / 结束（M23 / T-M23-03）。
+ *
+ * 病史：此前没有任何「遭遇开始了」的信号——动作槽只能靠回合推进被动重置；
+ * 打完也没有收尾，XP 从来没结算过。
+ *
+ * 这两个事件只做 Host 已经决定的事：开始 = 清空回合槽 + 记事实；
+ * 结束 = 判全灭 + 结算 XP。**不清怪物、不推进回合**。
+ */
+describe('combat:start / combat:end（遭遇边界与 XP 结算）', () => {
+  interface CombatStateShape {
+    stateBoard: {
+      version: number;
+      facts: string[];
+      pcs: Record<
+        string,
+        { sheet: { xp?: number; rulebook?: string }; conditions: Array<Record<string, unknown>> }
+      >;
+      monsters?: Record<string, { id: string; name: string; hp: { max: number; current: number } }>;
+      map: {
+        tokens: Array<{
+          id: string;
+          slots?: { actionUsed?: boolean; bonusUsed?: boolean; reactionUsed?: boolean };
+          movedFt?: number;
+        }>;
+      };
+    };
+  }
+
+  interface BoundaryAck {
+    ok?: boolean;
+    message?: string;
+    surprise?: string;
+    totalXp?: number;
+    perPc?: number;
+    awarded?: string[];
+    skipped?: string[];
+  }
+
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  function boundaryAck(sock: Socket, event: string, payload: unknown): Promise<BoundaryAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (
+        sock as unknown as {
+          emit: (e: string, p: unknown, cb: (r: BoundaryAck) => void) => void;
+        }
+      ).emit(event, payload, (resp: BoundaryAck) => {
+        clearTimeout(timer);
+        resolve(resp ?? {});
+      });
+    });
+  }
+
+  async function readBoard(roomId: string): Promise<CombatStateShape> {
+    return (
+      await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })
+    ).json() as CombatStateShape;
+  }
+
+  async function connectPlayer(inviteCode: string, name: string): Promise<Socket> {
+    const sock = await connect();
+    const syncP = new Promise((r) => sock.once('room:sync', r as never));
+    sock.emit('room:join', { inviteCode, name } as never);
+    await syncP;
+    return sock;
+  }
+
+  /** 直接把怪物打到 0 血（省掉掷骰的随机性：全灭判定只读 hp.current） */
+  async function killAllMonsters(ctx: Ctx): Promise<void> {
+    const st = await readBoard(ctx.roomId);
+    const monsters = st.stateBoard.monsters ?? {};
+    const next: typeof monsters = {};
+    for (const [id, monster] of Object.entries(monsters)) {
+      next[id] = { ...monster, hp: { ...monster.hp, current: 0 } };
+    }
+    ctx.sock.emit('state:update', {
+      patch: { monsters: next },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  it('combat:start 清空所有令牌的回合槽，并写一条「遭遇开始」事实', async () => {
+    const ctx = await setupCombat('遭遇房1');
+    // 先花掉一个动作，让槽位有东西可清
+    const used = await ackOf<{ ok?: boolean; message?: string }>(ctx.sock, 'combat:action', {
+      action: 'attack',
+    });
+    expect(used.ok).toBe(true);
+    await sleep(400);
+    const before = await readBoard(ctx.roomId);
+    const pcToken = before.stateBoard.map.tokens.find((t) => t.id === `pc:${ctx.memberId}`);
+    expect(pcToken?.slots?.actionUsed).toBe(true);
+
+    const res = await boundaryAck(ctx.sock, 'combat:start', { surprise: 'pc' });
+    expect(res.ok).toBe(true);
+    expect(res.surprise).toBe('pc');
+
+    const after = await readBoard(ctx.roomId);
+    const pcAfter = after.stateBoard.map.tokens.find((t) => t.id === `pc:${ctx.memberId}`);
+    expect(pcAfter?.slots?.actionUsed).toBe(false);
+    expect(pcAfter?.movedFt).toBe(0);
+    expect(after.stateBoard.facts.some((f) => f.includes('遭遇开始'))).toBe(true);
+    expect(after.stateBoard.facts.some((f) => f.includes('PC 方'))).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('combat:start 省略 surprise 时按「无突袭」（Zod 默认值生效）', async () => {
+    const ctx = await setupCombat('遭遇房2');
+    const res = await boundaryAck(ctx.sock, 'combat:start', {});
+    expect(res.ok).toBe(true);
+    expect(res.surprise).toBe('none');
+    const after = await readBoard(ctx.roomId);
+    expect(after.stateBoard.facts.some((f) => f.includes('无'))).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('还有活怪时 combat:end 被拒，message 说明剩余数量', async () => {
+    const ctx = await setupCombat('遭遇房3');
+    const res = await boundaryAck(ctx.sock, 'combat:end', {});
+    expect(res.ok).toBe(false);
+    expect(String(res.message)).toContain('1');
+    expect(String(res.message)).toContain('不能结束');
+    ctx.sock.close();
+  });
+
+  it('全灭后 combat:end → totalXp=50（地精 CR 1/4），PC 的 sheet.xp 增加', async () => {
+    const ctx = await setupCombat('遭遇房4');
+    await killAllMonsters(ctx);
+    const before = await readBoard(ctx.roomId);
+    expect(before.stateBoard.pcs[ctx.memberId]!.sheet.xp ?? 0).toBe(0);
+
+    const res = await boundaryAck(ctx.sock, 'combat:end', {});
+    expect(res.ok).toBe(true);
+    expect(res.totalXp).toBe(50);
+    expect(res.perPc).toBe(50); // 只有 1 个 PC
+    expect(res.awarded).toEqual([ctx.memberId]);
+    expect(res.skipped).toEqual([]);
+
+    const after = await readBoard(ctx.roomId);
+    expect(after.stateBoard.pcs[ctx.memberId]!.sheet.xp).toBe(50);
+    expect(after.stateBoard.facts.some((f) => f.includes('战斗结束'))).toBe(true);
+    // 不自动清怪物：尸体留在桌上
+    expect(Object.keys(after.stateBoard.monsters ?? {})).toHaveLength(1);
+    ctx.sock.close();
+  });
+
+  it('回归钉：awardXp=false → perPc 仍有值但 sheet.xp 不变', async () => {
+    const ctx = await setupCombat('遭遇房5');
+    await killAllMonsters(ctx);
+    const before = await readBoard(ctx.roomId);
+
+    const res = await boundaryAck(ctx.sock, 'combat:end', { awardXp: false });
+    expect(res.ok).toBe(true);
+    expect(res.totalXp).toBe(50);
+    expect(res.perPc).toBe(50);
+    expect(res.awarded).toEqual([]);
+
+    const after = await readBoard(ctx.roomId);
+    expect(after.stateBoard.pcs[ctx.memberId]!.sheet.xp ?? 0).toBe(
+      before.stateBoard.pcs[ctx.memberId]!.sheet.xp ?? 0,
+    );
+    expect(after.stateBoard.facts.some((f) => f.includes('未发放'))).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('非 Host 调用 combat:start / combat:end 都被拒', async () => {
+    const ctx = await setupCombat('遭遇房6');
+    const intruder = await connectPlayer(ctx.inviteCode, '路人');
+    const start = await boundaryAck(intruder, 'combat:start', { surprise: 'mon' });
+    expect(start.ok).toBe(false);
+    expect(String(start.message)).toContain('Host');
+    const end = await boundaryAck(intruder, 'combat:end', {});
+    expect(end.ok).toBe(false);
+    expect(String(end.message)).toContain('Host');
+    intruder.close();
+    ctx.sock.close();
+  });
+});

@@ -2,9 +2,11 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useSessionStore } from '../stores/session';
 import {
+  attackCandidates,
   cellFromPoint,
   cellStyle,
   distanceList,
+  formatAttackResult,
   gridBackground,
   mapImageUrl,
   mapVisibleToPlayer,
@@ -404,6 +406,50 @@ const selectedDeathSaves = computed(() => {
 const myPc = computed(() => tokens.value.find((t) => t.mine && t.isPc) ?? null);
 const myPcDown = computed(() => myPc.value?.down === true);
 
+// ---- 攻击（T-M23-06a）：选目标 → combat:attack ----
+// 客户端**只声明打谁**：攻击加值、目标 AC、掩体、状态、距离与伤害全由服务端算，
+// 掷骰与落血也在服务端。面板这边只做「谁可选」与「结果怎么读」。
+
+/** 选中的自己棋子可攻击的目标（敌对 + 未倒下，按距离升序） */
+const attackTargets = computed(() => {
+  if (!selectedIsMine.value || selected.value === null) return [];
+  const ftPerCell = grid.value.ftPerCell;
+  return attackCandidates(tokens.value, selected.value, ftPerCell);
+});
+
+/** 目标下拉的选中项；默认取最近的一个敌方 */
+const attackTarget = ref('');
+watch(
+  attackTargets,
+  (list) => {
+    if (list.length === 0) {
+      attackTarget.value = '';
+      return;
+    }
+    if (list.some((c) => c.id === attackTarget.value)) return;
+    attackTarget.value = list[0]?.id ?? '';
+  },
+  { immediate: true },
+);
+
+/** 攻击进行中（防连点；服务端串行，但界面别一次发两次） */
+const attacking = ref(false);
+/** 最近一次攻击结果的一行中文（来自 formatAttackResult，不做任何规则计算） */
+const attackLine = ref('');
+
+function doAttack(): void {
+  const target = attackTarget.value;
+  if (target === '') return;
+  error.value = '';
+  attackLine.value = '';
+  attacking.value = true;
+  store.attack(target, undefined, (resp) => {
+    attacking.value = false;
+    attackLine.value = formatAttackResult(resp);
+    if (resp?.ok === false) error.value = resp.message ?? '攻击失败';
+  });
+}
+
 /** 选中角色是否可以掷死亡豁免：0 血、未稳定未死亡，且是自己或 Host */
 const canRollSelectedDeathSave = computed(
   () =>
@@ -671,6 +717,27 @@ function travel(poiId: string): void {
               </button>
             </div>
             <p v-if="selectedActionHint !== ''" class="bv-map__hint">{{ selectedActionHint }}</p>
+
+            <!-- 攻击（T-M23-06a）：只声明打谁，命中/伤害/AC 全由服务端算 -->
+            <template v-if="attackTargets.length > 0">
+              <h3 class="bv-map__sub">攻击 · {{ selectedView.label }}</h3>
+              <div class="bv-map__mark">
+                <select v-model="attackTarget" title="攻击目标（按距离由近到远）">
+                  <option v-for="c in attackTargets" :key="'atk-' + c.id" :value="c.id">
+                    {{ c.label }}（{{ c.ft }} 尺 · {{ c.band }}）
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  :disabled="attacking || attackTarget === ''"
+                  @click="doAttack"
+                >
+                  {{ attacking ? '结算中…' : '攻击' }}
+                </button>
+              </div>
+              <p v-if="attackLine !== ''" class="bv-map__attack-line">{{ attackLine }}</p>
+            </template>
+            <p v-else class="bv-map__hint">附近没有可攻击的敌对目标。</p>
           </template>
 
           <!-- 死亡豁免 / 协助急救（0 血角色） -->
@@ -1167,5 +1234,11 @@ function travel(poiId: string): void {
 .bv-map__pip--on {
   background: var(--bv-judge-fail, #b3261e);
   border-color: var(--bv-judge-fail, #b3261e);
+}
+.bv-map__attack-line {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
 }
 </style>

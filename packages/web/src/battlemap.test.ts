@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { BattleMapState } from '@behindveil/shared';
 import {
+  attackCandidates,
   cellFromPoint,
   cellStyle,
   distanceList,
+  formatAttackResult,
   gridBackground,
   mapImageUrl,
   mapVisibleToPlayer,
@@ -214,5 +216,141 @@ describe('mapVisibleToPlayer', () => {
     expect(mapVisibleToPlayer(MAP, true)).toBe(true);
     expect(mapVisibleToPlayer(MAP, false)).toBe(true);
     expect(mapVisibleToPlayer({ ...MAP, playerVisible: false }, false)).toBe(false);
+  });
+});
+
+// ---- 攻击（T-M23-06a）----
+// 目标候选与结果文案：界面只负责「选谁」与「把服务端结果读出来」，
+// 命中/伤害/AC 一律不在这里算。
+
+const FIGHT: BattleMapState = {
+  name: '遭遇',
+  asset: 'maps/fight.webp',
+  grid: { cols: 12, rows: 8, ftPerCell: 5 },
+  tokens: [
+    { id: 'pc:m1', cell: { col: 0, row: 0 }, size: 1, speedFt: 30, movedFt: 0 },
+    { id: 'pc:m2', cell: { col: 1, row: 1 }, size: 1, speedFt: 30, movedFt: 0 },
+    { id: 'mon:near', cell: { col: 1, row: 0 }, size: 1, speedFt: 30, movedFt: 0 },
+    { id: 'mon:mid', cell: { col: 3, row: 0 }, size: 1, speedFt: 30, movedFt: 0 },
+    { id: 'mon:far', cell: { col: 6, row: 0 }, size: 1, speedFt: 30, movedFt: 0 },
+    { id: 'mon:down', cell: { col: 0, row: 1 }, size: 1, speedFt: 30, movedFt: 0 },
+  ],
+  hazards: [],
+  pois: [],
+  playerVisible: true,
+};
+
+const FIGHT_BOARD = {
+  pcs: {
+    m1: { sheet: { playerName: '阿尔德里克', hp: { current: 20, max: 28 } } },
+    m2: { sheet: { playerName: '莉亚', hp: { current: 9, max: 9 } } },
+  },
+  monsters: {
+    near: { name: '近处地精', hp: { current: 7, max: 7 } },
+    mid: { name: '中距地精', hp: { current: 7, max: 7 } },
+    far: { name: '远处地精', hp: { current: 7, max: 7 } },
+    down: { name: '倒地地精', hp: { current: 0, max: 7 } },
+  },
+};
+
+const FIGHT_VIEWS = tokenViews(FIGHT, FIGHT_BOARD, 'm1');
+
+describe('attackCandidates', () => {
+  it('只把敌对且未倒下的目标算进候选（排除自己与队友）', () => {
+    const ids = attackCandidates(FIGHT_VIEWS, 'pc:m1').map((c) => c.id);
+    expect(ids).toEqual(['mon:near', 'mon:mid', 'mon:far']);
+    expect(ids).not.toContain('pc:m2'); // 队友
+    expect(ids).not.toContain('mon:down'); // 0 血
+  });
+
+  it('按距离升序，并给出与距离列表同口径的档位', () => {
+    const list = attackCandidates(FIGHT_VIEWS, 'pc:m1');
+    expect(list.map((c) => c.ft)).toEqual([5, 15, 30]);
+    // 30 尺仍算「中距」（与 distanceList 的 ≤30 口径一致）
+    expect(list.map((c) => c.band)).toEqual(['近身', '中距', '中距']);
+    expect(list[0]?.label).toBe('近处地精');
+  });
+
+  it('怪物视角对称：敌人是 PC，且不含同阵营的怪物', () => {
+    const ids = attackCandidates(FIGHT_VIEWS, 'mon:near').map((c) => c.id);
+    expect(new Set(ids)).toEqual(new Set(['pc:m1', 'pc:m2']));
+    expect(ids).not.toContain('mon:mid');
+  });
+
+  it('同距离按名字稳定排序（避免下拉顺序随机）', () => {
+    const tieMap: BattleMapState = {
+      ...FIGHT,
+      tokens: [
+        { id: 'pc:m1', cell: { col: 0, row: 0 }, size: 1, speedFt: 30, movedFt: 0 },
+        { id: 'mon:yi', cell: { col: 0, row: 1 }, size: 1, speedFt: 30, movedFt: 0 },
+        { id: 'mon:jia', cell: { col: 1, row: 0 }, size: 1, speedFt: 30, movedFt: 0 },
+      ],
+    };
+    const tieBoard = {
+      pcs: { m1: { sheet: { playerName: '阿尔德里克', hp: { current: 20, max: 28 } } } },
+      monsters: {
+        yi: { name: '乙怪', hp: { current: 5, max: 5 } },
+        jia: { name: '甲怪', hp: { current: 5, max: 5 } },
+      },
+    };
+    const list = attackCandidates(tokenViews(tieMap, tieBoard, 'm1'), 'pc:m1');
+    expect(list.map((c) => c.id)).toEqual(['mon:jia', 'mon:yi']);
+  });
+
+  it('未知攻击者返回空（不瞎猜）', () => {
+    expect(attackCandidates(FIGHT_VIEWS, 'pc:nobody')).toEqual([]);
+  });
+
+  it('ftPerCell 可覆盖：一格 10 尺时距离与档位一起变', () => {
+    const list = attackCandidates(FIGHT_VIEWS, 'pc:m1', 10);
+    expect(list.map((c) => c.ft)).toEqual([10, 30, 60]);
+    expect(list.map((c) => c.band)).toEqual(['近身', '中距', '远距离']);
+  });
+});
+
+describe('formatAttackResult', () => {
+  it('未命中：伤害按 0 显示', () => {
+    expect(
+      formatAttackResult({
+        ok: true,
+        result: { hit: false, critical: false, effectiveAc: 15, damage: 0 },
+      }),
+    ).toBe('未命中 · 伤害 0 · AC 15');
+  });
+
+  it('命中：带伤害与含掩体的有效 AC', () => {
+    expect(
+      formatAttackResult({
+        ok: true,
+        result: { hit: true, critical: false, effectiveAc: 17, damage: 7 },
+      }),
+    ).toBe('命中 · 伤害 7 · AC 17');
+  });
+
+  it('重击：用重击后的伤害', () => {
+    expect(
+      formatAttackResult({
+        ok: true,
+        result: { hit: true, critical: true, effectiveAc: 13, damage: 14 },
+      }),
+    ).toBe('重击 · 伤害 14 · AC 13');
+  });
+
+  it('失败：直接显示服务端 message', () => {
+    expect(formatAttackResult({ ok: false, message: '目标不在攻击范围' })).toBe('目标不在攻击范围');
+  });
+
+  it('失败但没有 message：给兜底文案', () => {
+    expect(formatAttackResult({ ok: false })).toBe('攻击失败');
+  });
+
+  it('成功但没带 result：优先显示 message', () => {
+    expect(formatAttackResult({ ok: true, message: '已结算' })).toBe('已结算');
+    expect(formatAttackResult({ ok: true })).toContain('未返回结算结果');
+  });
+
+  it('根本没有回包（null/undefined）：不崩，给可读提示', () => {
+    expect(formatAttackResult(null)).toBe('攻击未返回结果');
+    expect(formatAttackResult(undefined)).toBe('攻击未返回结果');
   });
 });

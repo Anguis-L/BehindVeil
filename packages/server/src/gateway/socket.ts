@@ -7,6 +7,7 @@ import {
   StateBoardSchema,
   isClientEvent,
   readCardExtensions,
+  xpForCr,
   type ClientEventName,
   type ErrorCode,
   type KpMetricsPayload,
@@ -123,6 +124,9 @@ import { MetricsCollector } from '../observability/metrics.js';
 import type {
   ActionKind,
   CombatConditionPayload,
+  CombatEndPayload,
+  CombatStartPayload,
+  CombatSurpriseSide,
   ConditionState,
   DiceRollPayload,
   MsgSendPayload,
@@ -186,6 +190,13 @@ const SUFFOCATION_LABEL = '窒息';
  * 在提示里说明 6 级即死的后果，让 Host 决定何时推进到那一步。
  */
 const SUFFOCATION_MAX_LEVEL = 5;
+
+/** 突袭方 → 事实文案（M23 / T-M23-03：写进 facts 供 KP prompt 注入） */
+const SURPRISE_LABEL: Record<CombatSurpriseSide, string> = {
+  none: '无',
+  pc: 'PC 方',
+  mon: '怪物方',
+};
 
 /**
  * 战术候选 kind → 行动经济的动作 kind（T-M20-05）。
@@ -480,6 +491,12 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'combat:condition':
         await handleCombatCondition(socket, payload as CombatConditionPayload, ack);
+        return;
+      case 'combat:start':
+        await handleCombatStart(socket, payload as CombatStartPayload, ack);
+        return;
+      case 'combat:end':
+        await handleCombatEnd(socket, payload as CombatEndPayload, ack);
         return;
       case 'synopsis:confirm':
         await handleSynopsisConfirm(socket, payload as SynopsisConfirmPayload, ack);
@@ -2238,6 +2255,185 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       return;
     }
     ack?.({ ok: true });
+  }
+
+  /**
+   * 遭遇开始（M23 / T-M23-03）：Host / 副 Host only。
+   *
+   * 只做 Host 已经决定的事：把**全部令牌**的回合槽清空（`resetMovement`，与回合推进
+   * 分支同一个函数，口径不会分叉），并写一条事实记下突袭方。**不掷先攻、不摆位、
+   * 不清怪物**——那些仍是 Host 的手动操作（ADR-3-06：推进与收尾一律 Host 手动）。
+   *
+   * 清槽的意义：遭遇开始时上一场残留的 `actionUsed` / `dashBonusFt` / `disengaged`
+   * 不该带进新战斗——否则玩家开局就「动作已经用过了」。
+   */
+  async function handleCombatStart(
+    socket: Socket,
+    data: CombatStartPayload,
+    ack: Ack,
+  ): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '仅 Host/副 Host 可宣布遭遇开始' });
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+
+    let failure: { message: string } | null = null;
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      const map = board.map;
+      if (map === undefined) {
+        failure = { message: '当前没有地图，无法开始遭遇' };
+        return;
+      }
+      const next = await commitBoard(me.roomId, sessionId, board, {
+        map: resetMovement(map),
+        facts: [...board.facts, `遭遇开始（突袭：${SURPRISE_LABEL[data.surprise]}）`],
+      });
+      if (next === null) failure = { message: '状态板已被他人更新，请重试' };
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true, surprise: data.surprise });
+  }
+
+  /**
+   * 遭遇结束（M23 / T-M23-03）：Host / 副 Host only。
+   *
+   * 两件事，顺序不可换：
+   * 1. **先判全灭**：场上还有 `hp.current > 0` 的怪物就拒绝——「怪还站着就发 XP」会让
+   *    结算变得可刷。返回里说明还剩几只，Host 好去收尾。
+   * 2. **再结算 XP**：总 XP = Σ `xpForCr(monster.cr)`。注意 `cr` 是**字符串**（"1/4"），
+   *    `xpForCr` 就是按字符串查表——`Number("1/4")` 会得到 NaN，这条坑踩过一次。
+   *    缺 `cr` 或无法识别的实例进 `skipped`（不静默吞掉，Host 能看到谁没算上）。
+   *
+   * `awardXp === true` 时按**在场 5e 卡数**均分（向下取整）写进各 PC 的 `sheet.xp`；
+   * false 时返回里仍给 `perPc`（Host 可以拿去自己发），但**一个 xp 都不改**。
+   *
+   * 不做的事：不清怪物、不移出令牌、不推进回合。战斗收尾后桌上留尸体是正常的。
+   */
+  async function handleCombatEnd(socket: Socket, data: CombatEndPayload, ack: Ack): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '仅 Host/副 Host 可宣布遭遇结束' });
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+
+    let failure: { message: string } | null = null;
+    let outcome: {
+      totalXp: number;
+      perPc: number;
+      awarded: string[];
+      skipped: string[];
+    } | null = null;
+
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      const monsters = Object.values(board.monsters ?? {});
+
+      // ① 还有活怪 → 拒绝（全灭才允许收尾）
+      const alive = monsters.filter((m) => m.hp.current > 0);
+      if (alive.length > 0) {
+        failure = {
+          message: `还有 ${alive.length} 只怪物存活（${alive
+            .map((m) => m.name)
+            .join('、')}），不能结束遭遇`,
+        };
+        return;
+      }
+
+      // ② 总 XP：按字符串 CR 查表（不 Number）
+      const skipped: string[] = [];
+      let totalXp = 0;
+      for (const monster of monsters) {
+        const cr = monster.cr;
+        const xp = cr === undefined ? null : xpForCr(cr);
+        if (xp === null) {
+          skipped.push(
+            cr === undefined ? `${monster.name}（无 CR）` : `${monster.name}（CR ${cr}）`,
+          );
+          continue;
+        }
+        totalXp += xp;
+      }
+
+      // ③ 均分：只算在场 5e 角色卡（COC 卡没有 xp 字段，不参与分配）
+      const pcKeys = Object.keys(board.pcs).filter((key) => {
+        const pc = board.pcs[key];
+        return pc !== undefined && pc.sheet.rulebook === 'dnd5e';
+      });
+      const perPc = pcKeys.length === 0 ? 0 : Math.floor(totalXp / pcKeys.length);
+
+      // ④ 落板：awardXp 时给每张 5e 卡加 perPc（无 xp 字段则 0 起算）
+      const pcs: StateBoard['pcs'] = {};
+      if (data.awardXp) {
+        for (const key of pcKeys) {
+          const pc = board.pcs[key];
+          if (pc === undefined || pc.sheet.rulebook !== 'dnd5e') continue;
+          pcs[key] = {
+            ...pc,
+            sheet: { ...pc.sheet, xp: (pc.sheet.xp ?? 0) + perPc },
+          };
+        }
+      }
+      const fact =
+        data.awardXp && pcKeys.length > 0
+          ? `战斗结束（获得 ${totalXp} XP，每人 ${perPc}）`
+          : `战斗结束（共 ${totalXp} XP，未发放）`;
+      const next = await commitBoard(me.roomId, sessionId, board, {
+        ...(Object.keys(pcs).length > 0 ? { pcs } : {}),
+        facts: [...board.facts, fact],
+      });
+      if (next === null) {
+        failure = { message: '状态板已被他人更新，请重试' };
+        return;
+      }
+      outcome = {
+        totalXp,
+        perPc,
+        awarded: data.awardXp ? pcKeys : [],
+        skipped,
+      };
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    const out = outcome as {
+      totalXp: number;
+      perPc: number;
+      awarded: string[];
+      skipped: string[];
+    } | null;
+    ack?.({ ok: true, ...(out ?? { totalXp: 0, perPc: 0, awarded: [], skipped: [] }) });
   }
 
   /**

@@ -1,3 +1,4 @@
+import { distanceFt } from '@behindveil/shared';
 import type { BattleMapState, Cell } from '@behindveil/shared';
 import { assetUrl } from './module-gallery.js';
 
@@ -176,4 +177,78 @@ export function visibleHazardCells(
 export function mapVisibleToPlayer(map: BattleMapState | undefined, isHost: boolean): boolean {
   if (map === undefined) return false;
   return isHost || map.playerVisible;
+}
+
+// ---- 攻击（T-M23-06a）：目标候选与结果文案 ----
+
+/** 可攻击的目标（界面下拉用） */
+export interface AttackCandidate {
+  id: string;
+  label: string;
+  /** 与攻击者的距离（尺） */
+  ft: number;
+  /** 距离档位（与距离列表同一口径：近身 / 中距 / 远距离） */
+  band: string;
+}
+
+/**
+ * 攻击候选：**敌对 + 未倒下**，按距离升序（同距离按名字稳定排序）。
+ *
+ * 「敌对」按阵营判：PC 的敌人是怪物，怪物的敌人是 PC（Host 也能拿怪物当攻击者）。
+ * 距离复用共享包的 `distanceFt`（对角按一格算的 2024 简化口径），不另写一套。
+ * 这里只是「谁能被选」，命中与否全由服务端裁决。
+ */
+export function attackCandidates(
+  tokens: readonly TokenView[],
+  myTokenId: string,
+  ftPerCell = 5,
+): AttackCandidate[] {
+  const me = tokens.find((t) => t.id === myTokenId);
+  if (me === undefined) return [];
+  const cellFt = ftPerCell > 0 ? ftPerCell : 5;
+  return tokens
+    .filter((t) => t.id !== me.id && !t.down && t.isPc !== me.isPc)
+    .map((t) => {
+      const ft = distanceFt(me.cell, t.cell, cellFt);
+      return { id: t.id, label: t.label, ft, band: distanceBandOf(ft, cellFt) };
+    })
+    .sort((a, b) => a.ft - b.ft || a.label.localeCompare(b.label, 'zh-Hans-CN'));
+}
+
+/** 距离档位（与 distanceList / movePreview 同一口径，避免界面出现两套说法） */
+function distanceBandOf(ft: number, ftPerCell: number): string {
+  if (ft <= ftPerCell) return '近身';
+  return ft <= 30 ? '中距' : '远距离';
+}
+
+/** 攻击结算结果（与服务端 combat:attack ack 的 result 对齐） */
+export interface AttackResultLike {
+  hit: boolean;
+  critical: boolean;
+  effectiveAc: number;
+  damage: number;
+}
+
+/** combat:attack 的 ack 形状（失败时只有 message，成功时带 result） */
+export interface AttackAckLike {
+  ok?: boolean;
+  message?: string;
+  result?: AttackResultLike;
+}
+
+/**
+ * 攻击结果 → 一行中文。
+ *
+ * 四种分支：重击 / 命中 / 未命中 / 失败（message）。
+ * **不在这里判定命中**——hit/critical/damage/effectiveAc 全部来自服务端，
+ * 这里只做排版。未命中时服务端给 damage 通常为 0，统一显示成「伤害 0」。
+ */
+export function formatAttackResult(resp: AttackAckLike | null | undefined): string {
+  if (resp === null || resp === undefined) return '攻击未返回结果';
+  if (resp.ok === false) return resp.message ?? '攻击失败';
+  const result = resp.result;
+  if (result === undefined) return resp.message ?? '攻击已提交（未返回结算结果）';
+  if (!result.hit) return `未命中 · 伤害 0 · AC ${result.effectiveAc}`;
+  if (result.critical) return `重击 · 伤害 ${result.damage} · AC ${result.effectiveAc}`;
+  return `命中 · 伤害 ${result.damage} · AC ${result.effectiveAc}`;
 }
