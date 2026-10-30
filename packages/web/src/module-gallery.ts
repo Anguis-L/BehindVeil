@@ -136,3 +136,106 @@ export function groupsOfKind(
   if (manifest === null) return [];
   return manifest.groups.filter((g) => g.kind === kind);
 }
+
+// ---- 剧本选择界面用：只给一张简介图（M25） ----
+
+/** 一张「简介图」：图片 URL + 标题 + 一句说明 */
+export interface CoverImage {
+  src: string;
+  title: string;
+  /** 这句说明来自素材索引的 `desc`，没有就空串 */
+  desc: string;
+}
+
+/**
+ * 选剧本时要展示的**那一张**图（M25）。
+ *
+ * 用户反馈：选剧本界面把 7 张地图（DM/玩家两版）+ 5 张角色卡全铺出来，
+ * 一屏全是缩略图，反而看不清「这个剧本讲什么」。选剧本只需要一张印象图；
+ * 其余地图应当**在游戏内按时机展示**（KP 演到那个地点时再开），
+ * 提前全铺出来既是噪音也是剧透（DM 版还标了玩家尚未发现的地点）。
+ *
+ * 选图优先级（都不满足就返回 null，组件显示无图态）：
+ * 1. 索引里显式标注的封面（`cover: true` 或 `kind: 'cover'` 的分组）
+ * 2. 第一个 `map` 分组的第一项**玩家版**（无剧透）
+ * 3. 该项的 DM 版（没有玩家版时退化）
+ * 4. 第一个 `character` 分组的首页
+ *
+ * 刻意优先玩家版：选剧本界面是**玩家也会看到**的地方，
+ * DM 版标注了未发现的地点，不该在这一步泄露。
+ */
+export function coverImageOf(
+  moduleId: string,
+  manifest: ModuleAssetManifest | null,
+): CoverImage | null {
+  if (manifest === null) return null;
+
+  // ① 显式封面：分组 id 为 cover，或 items 里第一项 id 为 cover
+  for (const group of manifest.groups) {
+    if (group.id !== 'cover' && group.id !== 'intro') continue;
+    const first = group.items[0];
+    if (first === undefined) continue;
+    const rel = first.player ?? first.dm ?? first.pages?.[0];
+    if (rel !== undefined && rel !== '') {
+      return { src: assetUrl(moduleId, rel), title: first.title, desc: first.desc ?? '' };
+    }
+  }
+
+  // ② 地图分组第一项：玩家版优先（无剧透）
+  const mapGroup = groupsOfKind(manifest, 'map')[0];
+  const mapItem = mapGroup?.items[0];
+  if (mapItem !== undefined) {
+    const rel = mapItem.player ?? mapItem.dm;
+    if (rel !== undefined && rel !== '') {
+      return { src: assetUrl(moduleId, rel), title: mapItem.title, desc: mapItem.desc ?? '' };
+    }
+  }
+
+  // ③ 角色卡首页
+  const charItem = groupsOfKind(manifest, 'character')[0]?.items[0];
+  const page = charItem?.pages?.[0];
+  if (charItem !== undefined && page !== undefined) {
+    return { src: assetUrl(moduleId, page), title: charItem.title, desc: charItem.desc ?? '' };
+  }
+
+  return null;
+}
+
+/**
+ * 游戏内可用的地图素材清单（M25）。
+ *
+ * 与 `coverImageOf` 互补：封面只给选剧本时用，**其余地图留给游戏内**。
+ * 返回全部地图项（含 DM/玩家两版），供战斗地图面板在建图时选底图。
+ *
+ * 这是修一个真 bug：`BattleMapPanel` 此前读的是 `data.assets`，
+ * 但 `GET /modules/:id/assets` 返回的是 `{ groups }`——所以底图选项一直是空的。
+ */
+export interface GameMapAsset {
+  id: string;
+  title: string;
+  /** DM 版 URL（无则为 null） */
+  dmUrl: string | null;
+  /** 玩家版 URL（无则为 null） */
+  playerUrl: string | null;
+}
+
+export function gameMapAssetsOf(
+  moduleId: string,
+  manifest: ModuleAssetManifest | null,
+): GameMapAsset[] {
+  const out: GameMapAsset[] = [];
+  for (const group of groupsOfKind(manifest, 'map')) {
+    for (const item of group.items) {
+      const dm = mapPathFor(item, 'dm');
+      const player = mapPathFor(item, 'player');
+      if (dm === null && player === null) continue;
+      out.push({
+        id: item.id,
+        title: item.title,
+        dmUrl: dm === null ? null : assetUrl(moduleId, dm),
+        playerUrl: player === null ? null : assetUrl(moduleId, player),
+      });
+    }
+  }
+  return out;
+}

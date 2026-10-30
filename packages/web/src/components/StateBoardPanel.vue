@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { useSessionStore } from '../stores/session';
 import { conditionText } from '@behindveil/shared';
 import type {
@@ -20,6 +20,7 @@ import {
   toConditionRow,
   type ConditionRow,
 } from '../stateboard-edit';
+import PcSheetPanel from './PcSheetPanel.vue';
 
 /**
  * 状态板面板（T-M5-10 / T-M8-07，FR-09/24）：全房可见的场景/事实/PC 状态展示；
@@ -64,6 +65,16 @@ const draft = reactive<{
   newFact: '',
   pcs: {},
 });
+
+/**
+ * 当前展开详情的 PC 键（同时只展开一个：多开会把面板撑得没法读）。
+ * 只读视图，与 `draft`（Host 编辑态）互不相干——看卡不该进编辑态。
+ */
+const openSheet = ref<string | null>(null);
+
+function toggleSheet(id: string): void {
+  openSheet.value = openSheet.value === id ? null : id;
+}
 
 watch(
   () => store.stateBoard,
@@ -516,7 +527,26 @@ function hpPercent(current: number, max: number): number {
           <span class="bv-board__pc-system">{{
             pc.sheet.rulebook === 'dnd5e' ? 'D&D 5e' : 'COC7'
           }}</span>
+          <!-- 详情：默认收起，点开看整张卡（含法师的法术书） -->
+          <button
+            class="bv-board__btn bv-board__btn--ghost bv-board__btn--detail"
+            type="button"
+            :title="openSheet === id ? '收起人物卡详情' : '查看人物卡详情（含法术书）'"
+            @click="toggleSheet(id)"
+          >
+            {{ openSheet === id ? '收起详情' : '详情' }}
+          </button>
         </div>
+
+        <PcSheetPanel
+          v-if="openSheet === id"
+          :pc-key="id"
+          :sheet="pc.sheet"
+          :resources="pc.resources"
+          :conditions="pc.conditions"
+          :admin-token="store.adminToken"
+          @close="openSheet = null"
+        />
 
         <!-- COC7：数值面与 v1 一致（渲染不回归） -->
         <div v-if="pc.sheet.rulebook === 'coc7'" class="bv-board__pc-stats">

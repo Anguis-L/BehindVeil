@@ -311,6 +311,11 @@ async function startHarness(script: MockScriptStep[]): Promise<Harness> {
     initialSeqs: new Map(),
     llm: mock,
     chat: { model: 'mock', temperature: 0.7, maxTokens: 2048 },
+    // 关掉开场白（M24 起开团会自动排一轮 AI）。
+    // 本用例靠 `mock.calls` 与叙事条数判断「这一轮跑完了」，开场那轮同样走这个 mock，
+    // 会把计数提前推到达标值 → 测试以为第 1 轮结束就发下一轮 ai:invoke
+    // → 撞「每人每轮只能请求一次」限流（E-ROOM-01）。显式声明前提，不让统计被开场白污染。
+    openingNarration: false,
   });
   await new Promise<void>((resolve) => {
     server.listen(0, '127.0.0.1', resolve);

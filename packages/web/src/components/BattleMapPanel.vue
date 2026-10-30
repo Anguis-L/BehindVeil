@@ -18,6 +18,7 @@ import {
   withTokenCover,
 } from '../battlemap';
 import { canDragToken, dragCellAt, dragGhostStyle, exceededDragThreshold } from '../battlemap-drag';
+import { gameMapAssetsOf, parseManifest } from '../module-gallery';
 import type { ActionKind, Cell, CombatSurpriseSide, CoverKind, Spell } from '@behindveil/shared';
 import {
   actionButtons,
@@ -210,16 +211,20 @@ async function loadAssets(): Promise<void> {
     // 没预置不影响手动建图
   }
   try {
+    // M25 修复：`GET /modules/:id/assets` 返回的是 `{ groups }`，不是 `{ assets }`。
+    // 此前这里读 `data.assets`，永远是 undefined → 底图选项一直为空，
+    // 「选一张底图建图」这条路其实从来没通过。改用与图册同一套解析（parseManifest）。
     const res = await fetch(`/modules/${encodeURIComponent(moduleId)}/assets`);
     if (!res.ok) return;
-    const data = (await res.json()) as {
-      assets?: Array<{ key?: string; dm?: string; player?: string; label?: string }>;
-    };
+    const raw: unknown = await res.json().catch(() => null);
+    const manifest = parseManifest(raw);
+    const maps = gameMapAssetsOf(moduleId, manifest);
+    // 默认给玩家版（无剧透）；Host 想看 DM 版可在下拉里切
     const opts: Array<{ label: string; path: string }> = [];
-    for (const item of data.assets ?? []) {
-      const path = item.player ?? item.dm;
-      if (path === undefined) continue;
-      opts.push({ label: item.label ?? item.key ?? path, path });
+    for (const item of maps) {
+      const path = item.playerUrl ?? item.dmUrl;
+      if (path === null) continue;
+      opts.push({ label: item.title, path });
     }
     assetOptions.value = opts;
     if (chosenAsset.value === '' && opts[0] !== undefined) chosenAsset.value = opts[0].path;
