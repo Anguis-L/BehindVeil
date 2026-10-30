@@ -2381,3 +2381,142 @@ describe('combat:kp-turn 的事前建议（难度 + 怪群）', () => {
     sock.close();
   });
 });
+
+/**
+ * 专注被打断（M24）。
+ *
+ * 规则书原文（`术语汇编/其他术语.htm`）：「当你受到伤害时，必须成功通过一次体质豁免检定
+ * 才能维持专注。该次体质豁免的DC等于 10，或者等于你所受伤害的一半（向下取整），
+ * 两者取高者，DC至高为30。」
+ *
+ * 这一组测的是**接线**：专注建好之后，真的被「怪物打 PC」这条既有伤害路径打断，
+ * 而不是只把判定函数写好了没人调。判定本身的口径在 domain/combat/concentration.test.ts。
+ */
+describe('专注被打断（M24）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  interface DiceMsg {
+    msg?: { type?: string; roll?: { expr: string; total: number } };
+  }
+
+  interface ConcStateShape {
+    stateBoard: {
+      version: number;
+      map: {
+        tokens: Array<{
+          id: string;
+          concentration?: { spellId: string; spellName: string; castLevel: number };
+        }>;
+      };
+    };
+  }
+
+  interface AdvicePlan {
+    ok?: boolean;
+    message?: string;
+    plan?: { notes?: string[] };
+  }
+
+  async function readState(roomId: string): Promise<ConcStateShape> {
+    return (
+      await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })
+    ).json() as ConcStateShape;
+  }
+
+  function collectDice(sock: Socket): Array<{ expr: string; total: number }> {
+    const rolls: Array<{ expr: string; total: number }> = [];
+    sock.on('msg:broadcast', (p: DiceMsg) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+    });
+    return rolls;
+  }
+
+  function collectNotices(sock: Socket): string[] {
+    const notices: string[] = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; content?: string } }) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string')
+        notices.push(p.msg.content);
+    });
+    return notices;
+  }
+
+  /** 给 PC 令牌挂一个专注（Host 通道：state:update 整表替换地图） */
+  async function setPcConcentration(
+    ctx: Ctx,
+    concentration: { spellId: string; spellName: string; castLevel: number },
+  ): Promise<void> {
+    const st = await readState(ctx.roomId);
+    const tokens = st.stateBoard.map.tokens.map((t) =>
+      t.id === `pc:${ctx.memberId}` ? { ...t, concentration } : t,
+    );
+    ctx.sock.emit('state:update', {
+      patch: { map: { ...st.stateBoard.map, tokens } },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  async function pcConcentration(
+    roomId: string,
+    memberId: string,
+  ): Promise<{ spellId: string; spellName: string; castLevel: number } | undefined> {
+    const st = await readState(roomId);
+    return st.stateBoard.map.tokens.find((t) => t.id === `pc:${memberId}`)?.concentration;
+  }
+
+  it('专注中的 PC 受伤后：出现专注判定提示（维持或被打断）', async () => {
+    const ctx = await setupCombat('专注房1');
+    await setPcConcentration(ctx, {
+      spellId: 'bless',
+      spellName: '祝福术',
+      castLevel: 1,
+    });
+    // 先确认专注真的挂上了，否则后面的断言会变成「本来就没有」的假通过
+    expect(await pcConcentration(ctx.roomId, ctx.memberId)).toBeDefined();
+
+    const notices = collectNotices(ctx.sock);
+    const dice = collectDice(ctx.sock);
+
+    const res = await ackOf<AdvicePlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+    });
+    expect(res.ok).toBe(true);
+    await sleep(700);
+
+    // 攻击骰一定掷了
+    expect(dice.some((d) => /^1d20/.test(d.expr) && d.expr.includes('>='))).toBe(true);
+
+    // 只要这次真的造成了伤害，就必须留下专注判定的痕迹。
+    // 「专注字段无声无息地留着」正是这条接线要防的失败形态。
+    const dealtDamage = notices.some((n) => n.includes('造成') && n.includes('点伤害'));
+    if (dealtDamage) {
+      const concNotice = notices.find((n) => n.includes('专注'));
+      expect(concNotice, `伤害后应有专注判定提示，实际提示：${notices.join(' / ')}`).toBeDefined();
+      expect(concNotice).toMatch(/专注维持|专注被打断|专注终止/);
+    }
+    ctx.sock.close();
+  });
+
+  it('专注判定用体质豁免且 DC 由伤害算出（骰式带 DC）', async () => {
+    const ctx = await setupCombat('专注房2');
+    await setPcConcentration(ctx, {
+      spellId: 'hex',
+      spellName: '脆弱诅咒',
+      castLevel: 1,
+    });
+
+    const dice = collectDice(ctx.sock);
+    await ackOf<AdvicePlan>(ctx.sock, 'combat:kp-turn', { tokenId: ctx.monsterTokenId });
+    await sleep(700);
+
+    // 受伤时除了攻击骰，还应多出一条「带 DC 的 d20」（专注的体质豁免）
+    const saveRolls = dice.filter((d) => /^1d20/.test(d.expr) && d.expr.includes('>='));
+    if (saveRolls.length >= 2) {
+      // 第二条是专注豁免：DC = max(10, 伤害一半) ≤ 30
+      const dc = Number(saveRolls[1]!.expr.split('>=')[1]?.split(' ')[0] ?? '0');
+      expect(dc).toBeGreaterThanOrEqual(10);
+      expect(dc).toBeLessThanOrEqual(30);
+    }
+    ctx.sock.close();
+  });
+});

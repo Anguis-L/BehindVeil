@@ -98,6 +98,10 @@ import {
   beginConcentration,
   breaksPrevious,
   canConcentrate,
+  concentrationSaveDc,
+  endConcentration,
+  resolveConcentrationDamage,
+  tickConcentration,
 } from '../domain/combat/concentration.js';
 import { resolveCast, type CastTargetInput } from '../domain/combat/cast.js';
 import { tokensInArea } from '../domain/combat/area.js';
@@ -1292,7 +1296,14 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
           const tokens = board.map.tokens.map((token) => {
             const ticked = tickConditionRounds(token.conditions ?? []);
             expiredLabels.push(...ticked.expired);
-            return { ...token, conditions: ticked.next };
+            // 专注轮数同步递减（M24）：专注有规则书时长（「至多1分钟」这类），
+            // 到期终止是规则本身；触发点仍是 Host 手动推进——没有定时器，
+            // 与「状态不自动解除」的看板红线不冲突。
+            const conc = tickConcentration(token);
+            if (conc.expired !== undefined) {
+              hazardNotices.push(`${conc.expired.spellName} 的专注已到期`);
+            }
+            return { ...conc.token, conditions: ticked.next };
           });
           working = { ...working, map: { ...board.map, tokens } };
         }
@@ -2083,6 +2094,21 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             if (applied !== undefined && applied.steps.length > 0) {
               notes.push(applied.steps.join('；'));
             }
+            // 受伤维持专注（规则书：体质豁免 DC = max(10, 伤害一半)，上限 30）
+            const mapNow = board.map;
+            if (mapNow !== undefined) {
+              const conc = await rollConcentrationOnDamage({
+                roomId: me.roomId,
+                sessionId,
+                board,
+                map: mapNow,
+                tokenId: data.targetTokenId,
+                damageTaken: planned.applied,
+                rulebook,
+              });
+              board = conc.board;
+              if (conc.note !== undefined) notes.push(conc.note);
+            }
           }
         } else {
           notes.push('目标已不在状态板上，伤害未结算');
@@ -2126,6 +2152,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     targetTokenId: string,
     damage: number,
     notes: string[],
+    rulebook: RuleBook,
   ): Promise<{ board: StateBoard; applied: number }> {
     if (damage <= 0) {
       notes.push('目标没有受到伤害');
@@ -2145,7 +2172,20 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       return { board, applied: 0 };
     }
     notes.push(`造成 ${planned.applied} 点伤害（${planned.before}→${planned.after}）`);
-    return { board: next, applied: planned.applied };
+    // 受伤维持专注（规则书：体质豁免 DC = max(10, 伤害一半)，上限 30）
+    const mapNow = next.map;
+    if (mapNow === undefined) return { board: next, applied: planned.applied };
+    const conc = await rollConcentrationOnDamage({
+      roomId,
+      sessionId,
+      board: next,
+      map: mapNow,
+      tokenId: targetTokenId,
+      damageTaken: planned.applied,
+      rulebook,
+    });
+    if (conc.note !== undefined) notes.push(conc.note);
+    return { board: conc.board, applied: planned.applied };
   }
 
   /**
@@ -2177,6 +2217,74 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         ? { vulnerabilities: monster.vulnerabilities }
         : {}),
     };
+  }
+
+  /**
+   * 受伤后维持专注的判定（M24）。
+   *
+   * 规则书（`术语汇编/其他术语.htm`）：「当你受到伤害时，必须成功通过一次体质豁免检定
+   * 才能维持专注。该次体质豁免的DC等于 10，或者等于你所受伤害的一半（向下取整），
+   * 两者取高者，DC至高为30。」
+   *
+   * 为什么单独抽一个函数：伤害落点有多处（攻击、法术、KP 回合、陷阱、坠落、燃烧 tick），
+   * 每处各写一遍判定必然漂移；这里统一「掷骰 + 记审计 + 清专注 + 返回那句提示」。
+   *
+   * 返回更新后的状态板；未在专注或无需判定时原样返回（不改板、不掷骰）。
+   */
+  async function rollConcentrationOnDamage(opts: {
+    roomId: string;
+    sessionId: string;
+    board: StateBoard;
+    map: BattleMapState;
+    tokenId: string;
+    damageTaken: number;
+    rulebook: RuleBook;
+  }): Promise<{ board: StateBoard; note?: string }> {
+    const { roomId, sessionId, board, map, tokenId, damageTaken, rulebook: book } = opts;
+    const token = map.tokens.find((t) => t.id === tokenId);
+    if (token?.concentration === undefined || damageTaken <= 0) return { board };
+
+    const conditions = conditionsOf(board, map, tokenId);
+    // 体质豁免修正：属性调整值 +（该属性熟练 ? 熟练加值 : 0）；怪物没有角色卡，按 0 算
+    let base = 0;
+    if (tokenId.startsWith('pc:')) {
+      const sheet = board.pcs[tokenId.slice('pc:'.length)]?.sheet;
+      if (sheet !== undefined && sheet.rulebook === 'dnd5e') {
+        base =
+          abilityModifier(sheet.abilities.con) +
+          (sheet.proficientSaves.includes('con') ? sheet.proficiencyBonus : 0);
+      }
+    }
+
+    const dc = concentrationSaveDc(damageTaken);
+    const plan = resolveSave({ base, ability: 'con', conditions, dc });
+
+    // 不能掷骰的情况（失能等）：失能本就该终止专注，直接清掉
+    if (plan.expr === '') {
+      const cleaned = endConcentration(token);
+      const next = await commitBoard(roomId, sessionId, board, {
+        map: { ...map, tokens: map.tokens.map((t) => (t.id === tokenId ? cleaned : t)) },
+      });
+      if (next === null) return { board };
+      return {
+        board: next,
+        note: `${token.concentration.spellName} 的专注终止（${plan.autoFail ?? plan.blocked ?? '无法豁免'}）`,
+      };
+    }
+
+    const roll = rollDice(plan.expr, { random, rulebook: book, kind: 'save' });
+    const dice = await recordDice(roomId, sessionId, roll, { hidden: false });
+    await persistAndDeliver(roomId, sessionId, { type: 'dice', roll: dice, hidden: false });
+
+    const succeeded = roll.check?.outcome === 'success' || roll.check?.outcome === 'critical';
+    const outcome = resolveConcentrationDamage(token, damageTaken, succeeded, roll.total);
+    if (outcome === undefined) return { board };
+
+    const next = await commitBoard(roomId, sessionId, board, {
+      map: { ...map, tokens: map.tokens.map((t) => (t.id === tokenId ? outcome.token : t)) },
+    });
+    if (next === null) return { board };
+    return { board: next, note: outcome.check.note };
   }
 
   /**
@@ -2479,6 +2587,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
               targetResolution.tokenId,
               applied.hpDamage,
               rolled,
+              rulebook,
             );
             board = landed.board;
             totalDamage += landed.applied;
@@ -2509,6 +2618,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                 targetResolution.tokenId,
                 applied.hpDamage,
                 rolled,
+                rulebook,
               );
               board = landed.board;
               totalDamage += landed.applied;
@@ -2545,6 +2655,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                 targetResolution.tokenId,
                 applied.hpDamage,
                 rolled,
+                rulebook,
               );
               board = landed.board;
               totalDamage += landed.applied;
@@ -2571,6 +2682,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             targetResolution.tokenId,
             applied.hpDamage,
             rolled,
+            rulebook,
           );
           board = landed.board;
           totalDamage += landed.applied;
@@ -3497,6 +3609,23 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                     ? `造成 ${planned.applied} 点伤害（剩余 ${planned.after}）`
                     : `造成 ${dmg.total} 点伤害（${planned.before}→${planned.after}）`,
                 );
+                // 受伤维持专注（规则书：体质豁免 DC = max(10, 伤害一半)，上限 30）。
+                // 这条必须接在这里：KP 回合的怪物攻击是玩家最常受伤的路径，
+                // 漏了它会让「专注被打断」在实战中几乎永不发生（实测踩过）。
+                const mapNow = board.map;
+                if (mapNow !== undefined) {
+                  const conc = await rollConcentrationOnDamage({
+                    roomId: me.roomId,
+                    sessionId,
+                    board,
+                    map: mapNow,
+                    tokenId: targetId,
+                    damageTaken: planned.applied,
+                    rulebook: combatRulebook,
+                  });
+                  board = conc.board;
+                  if (conc.note !== undefined) notes.push(conc.note);
+                }
               }
             }
           }
