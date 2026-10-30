@@ -482,7 +482,14 @@ describe('施法时间（M24：动作 / 附赠动作 / 反应）', () => {
     id: 'shield',
     name: '护盾术',
     level: 1,
-    castingTime: { kind: 'reaction', text: '反应，当你被攻击命中时执行' },
+    // 护盾术是自身法术（AC+5 加在自己身上），不是「指定一名生物」
+    range: { kind: 'self', text: '自身' },
+    targeting: 'self',
+    castingTime: {
+      kind: 'reaction',
+      text: '反应，当你被攻击命中时执行',
+      triggerKind: 'hit-by-attack',
+    },
     resolution: 'utility',
     damage: undefined,
     attackKind: undefined,
@@ -511,6 +518,46 @@ describe('施法时间（M24：动作 / 附赠动作 / 反应）', () => {
     expect(r.blocked).toContain('反应');
     expect(r.blocked).toContain('触发条件');
     expect(r.slotLevelUsed).toBe(0);
+  });
+
+  it('反应法术：给出匹配的触发事件时**可以**施放', () => {
+    const r = resolveCast({
+      spell: reactionSpell(),
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [],
+      reactionEvent: { event: 'hit-by-attack' },
+    });
+    expect(r.blocked).toBeUndefined();
+    expect(r.slotLevelUsed).toBe(1);
+    expect(r.steps.join()).toContain('反应触发');
+  });
+
+  it('反应法术：触发事件不匹配时拒绝', () => {
+    const r = resolveCast({
+      spell: reactionSpell(),
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [],
+      reactionEvent: { event: 'falling' },
+    });
+    expect(r.blocked).toContain('只能在');
+    expect(r.slotLevelUsed).toBe(0);
+  });
+
+  it('反应法术：本轮反应已用则拒绝（每轮只有一个）', () => {
+    const r = resolveCast({
+      spell: reactionSpell(),
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [],
+      reactionEvent: { event: 'hit-by-attack' },
+      reactionUsed: true,
+    });
+    expect(r.blocked).toContain('每轮只有一个反应');
   });
 
   it('施法时间超过一个动作的法术在战斗中拒绝（交 Host 裁决）', () => {

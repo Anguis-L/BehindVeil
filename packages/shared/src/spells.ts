@@ -53,6 +53,31 @@ export const SpellSchoolSchema = z.enum(SPELL_SCHOOLS);
 export const CASTING_TIME_KINDS = ['action', 'bonus', 'reaction', 'longer'] as const;
 export type CastingTimeKind = (typeof CASTING_TIME_KINDS)[number];
 
+/**
+ * 反应法术的触发条件（M24）。
+ *
+ * 规则书里施法时间为「反应」的法术**全库只有 4 条**（已逐条核对数据文件），
+ * 每个对应一个触发时机。把它结构化的理由：反应法术的规则是「只在触发条件满足时可用」，
+ * 用一段中文去 `includes('命中')` 判既不可测，也无法表达「谁对谁」。
+ */
+export const REACTION_TRIGGERS = [
+  'hit-by-attack',
+  'targeted-by-magic-missile',
+  'damaged-by-visible-creature',
+  'falling',
+  'creature-casts-spell',
+] as const;
+export type ReactionTrigger = (typeof REACTION_TRIGGERS)[number];
+
+/** 触发条件的中文说明（给玩家看的解释；与 `CastingTime.text` 的原文短语分开） */
+export const REACTION_TRIGGER_LABELS: Record<ReactionTrigger, string> = {
+  'hit-by-attack': '当你被攻击命中时',
+  'targeted-by-magic-missile': '当你成为魔法飞弹的目标时',
+  'damaged-by-visible-creature': '当你受到 60 尺内可见生物的伤害时',
+  falling: '当你或 60 尺内可见生物坠落时',
+  'creature-casts-spell': '当你看见 60 尺内生物施展法术时',
+};
+
 export const CastingTimeSchema = z.object({
   kind: z.enum(CASTING_TIME_KINDS),
   /**
@@ -62,6 +87,8 @@ export const CastingTimeSchema = z.object({
   text: z.string().max(80).default(''),
   /** 触发条件摘要（仅反应/附赠且原文带触发条件时有值），供网关校验「现在能不能施」 */
   trigger: z.string().max(80).optional(),
+  /** 结构化触发条件（仅反应法术有值）；见 `REACTION_TRIGGERS` */
+  triggerKind: z.enum(REACTION_TRIGGERS).optional(),
 });
 export type CastingTime = z.infer<typeof CastingTimeSchema>;
 

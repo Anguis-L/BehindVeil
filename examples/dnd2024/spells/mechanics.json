@@ -1,6 +1,6 @@
 {
   "source": "PHB24 / 不全书 玩家手册2024 法术详述",
-  "generatedAt": "2026-10-30T15:52:45.514Z",
+  "generatedAt": "2026-10-30T17:33:03.817Z",
   "spells": [
     {
       "id": "acid-splash",
@@ -1115,7 +1115,11 @@
       "level": 1,
       "school": "变化",
       "classes": ["bard", "sorcerer", "wizard"],
-      "castingTime": { "kind": "reaction", "text": "反应，你或距你60尺内的可见生物坠落时可用" },
+      "castingTime": {
+        "kind": "reaction",
+        "text": "反应，你或距你60尺内的可见生物坠落时可用",
+        "triggerKind": "falling"
+      },
       "range": { "kind": "ranged", "ft": 60, "text": "60尺" },
       "components": { "v": true, "s": false, "m": true },
       "duration": { "concentration": false, "rounds": 10, "text": "1分钟" },
@@ -1257,7 +1261,8 @@
       "classes": [],
       "castingTime": {
         "kind": "reaction",
-        "text": "反应，当你受到来自60尺内你可见生物的伤害时执行"
+        "text": "反应，当你受到来自60尺内你可见生物的伤害时执行",
+        "triggerKind": "damaged-by-visible-creature"
       },
       "range": { "kind": "ranged", "ft": 60, "text": "60尺" },
       "components": { "v": true, "s": true, "m": false },
@@ -1552,7 +1557,8 @@
       "classes": ["sorcerer", "wizard"],
       "castingTime": {
         "kind": "reaction",
-        "text": "反应，当你被攻击命中或被作为魔法飞弹MagicMissile法术的目标时执行"
+        "text": "反应，当你被攻击命中或被作为魔法飞弹MagicMissile法术的目标时执行",
+        "triggerKind": "hit-by-attack"
       },
       "range": { "kind": "self", "text": "自身" },
       "components": { "v": true, "s": true, "m": false },
@@ -3018,7 +3024,8 @@
       "classes": ["sorcerer", "wizard"],
       "castingTime": {
         "kind": "reaction",
-        "text": "反应，当你看见60尺内一名生物施展一道具有言语、姿势或材料成分的法术时可用"
+        "text": "反应，当你看见60尺内一名生物施展一道具有言语、姿势或材料成分的法术时可用",
+        "triggerKind": "creature-casts-spell"
       },
       "range": { "kind": "ranged", "ft": 60, "text": "60尺" },
       "components": { "v": false, "s": true, "m": false },

@@ -241,6 +241,28 @@ function parseMeta(block) {
   return { school, classes };
 }
 
+/**
+ * 反应法术的触发条件归一（M24）。
+ *
+ * 规则书里施法时间为「反应」的法术全库只有 4 条，逐条核对过：
+ *   护盾术      → 被攻击命中 / 被当作魔法飞弹的目标（两种触发，取前者的枚举）
+ *   羽落术      → 你或 60 尺内可见生物坠落
+ *   炼狱叱喝    → 受到 60 尺内可见生物的伤害
+ *   法术反制    → 看见 60 尺内生物施法
+ *
+ * 判据用原文短语的关键词；认不出返回 undefined（不猜），调用方会把它当「无法自动判定」。
+ */
+function reactionTriggerOf(text) {
+  // 顺序按「原文先说什么」排：护盾术原文是「当你被攻击命中**或被**作为魔法飞弹的目标时」，
+  // 首要触发是「被攻击命中」，魔法飞弹是附加情形。把魔法飞弹排在前面会判错（实测踩过）。
+  if (/攻击命中/.test(text)) return 'hit-by-attack';
+  if (/魔法飞弹/.test(text)) return 'targeted-by-magic-missile';
+  if (/坠落/.test(text)) return 'falling';
+  if (/受到[^。；]{0,20}伤害|受到来自/.test(text)) return 'damaged-by-visible-creature';
+  if (/施展[^。；]{0,20}法术|施展一道/.test(text)) return 'creature-casts-spell';
+  return undefined;
+}
+
 function castingTime(text) {
   if (!text) return null;
   const kind = /反应/.test(text)
@@ -250,7 +272,12 @@ function castingTime(text) {
       : /仪式|分钟|小时|日|轮/.test(text)
         ? 'longer'
         : 'action';
-  return { kind, text };
+  const out = { kind, text };
+  if (kind === 'reaction') {
+    const triggerKind = reactionTriggerOf(text);
+    if (triggerKind !== undefined) out.triggerKind = triggerKind;
+  }
+  return out;
 }
 
 function rangeField(text) {

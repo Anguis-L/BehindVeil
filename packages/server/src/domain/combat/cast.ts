@@ -16,6 +16,7 @@ import {
   type SpellTargeting,
 } from '@behindveil/shared';
 import { critDamageExpr, type DamageRulesInput } from './attack.js';
+import { canCastReaction, type ReactionEventContext } from './reaction.js';
 import { resolveAttack, type ResolutionDefender } from './resolve-attack.js';
 import { resolveSave } from './resolve-save.js';
 
@@ -103,6 +104,16 @@ export interface CastInput {
   area?: SpellArea;
   /** 区域内的令牌（用于提示「波及 N 个」） */
   areaTargetCount?: number;
+  /**
+   * 反应法术的触发事件（M24，仅反应法术需要）。
+   *
+   * **必须由网关在真实动作发生后构造**（如「怪物刚命中了 PC」），不能让客户端声明——
+   * 否则玩家可以随时声称「我刚被命中」，等于白送一次护盾术。
+   * 不给 = 不是反应时机 → 引擎拒绝并说明原因。
+   */
+  reactionEvent?: ReactionEventContext;
+  /** 本回合/本轮反应是否已用（来自令牌 `slots.reactionUsed`） */
+  reactionUsed?: boolean;
 }
 
 // ---- 产出 ----
@@ -235,10 +246,32 @@ export function resolveCast(input: CastInput): CastResolution {
   //    用动作去施放等于绕开触发条件白送一次效果。
   //    反应窗口本身尚未实现（见 ADR「不做」清单），因此这里明确拒绝并说明原因，
   //    而不是静默把它当动作法术结算。
+  // ①b 反应法术（M24）：只在触发条件满足时可用，且每轮只有一个反应。
+  //    调用方必须给出**刚刚发生的触发事件**（由网关在真实动作后构造，客户端不能声明，
+  //    否则玩家可以随时声称「我刚被命中」白嫖一次护盾术）。
+  //    没给触发事件 = 不是反应时机 → 拒绝并说明。
   if (spell.castingTime.kind === 'reaction') {
-    const reason = `${spell.name}的施法时间是反应，只能在触发条件满足时使用（${spell.castingTime.text}）`;
-    steps.push(`无法施法：${reason}`);
-    return { ...base, blocked: reason, slotLevelUsed: 0, concentration: false };
+    const availability = canCastReaction({
+      spell,
+      ctx: input.reactionEvent ?? { event: 'hit-by-attack' },
+      ...(input.reactionUsed !== undefined ? { reactionUsed: input.reactionUsed } : {}),
+      incapacitated: false,
+    });
+    if (input.reactionEvent === undefined) {
+      const reason = `${spell.name}的施法时间是反应，只能在触发条件满足时使用（${spell.castingTime.text}）`;
+      steps.push(`无法施法：${reason}`);
+      return { ...base, blocked: reason, slotLevelUsed: 0, concentration: false };
+    }
+    if (!availability.allowed) {
+      steps.push(`无法施法：${availability.reason}`);
+      return {
+        ...base,
+        blocked: availability.reason,
+        slotLevelUsed: 0,
+        concentration: false,
+      };
+    }
+    steps.push(`反应触发：${availability.triggerLabel ?? spell.castingTime.text}`);
   }
   // 施法时间超过一个动作的法术（1 分钟以上）：规则书要求「每个自己的回合都执行魔法动作
   // 并保持专注」，无法在一回合内结算完，交 Host 裁决。
