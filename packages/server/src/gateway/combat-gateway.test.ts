@@ -2250,3 +2250,134 @@ describe('combat:roll-initiative（服务端掷先攻）', () => {
     ctx.sock.close();
   });
 });
+
+/**
+ * 遭遇工具进游戏内（M23 / T-M23-04）。
+ *
+ * 边界：本组钉的是「**只加提示**」——难度与怪群建议都进 ack 的 `plan.notes` 给 Host 看，
+ * 不额外广播、不改任何掷骰与落血。怪群结算表给的是期望值，拿它当实际伤害落板会绕过
+ * 「每次伤害必须有 CSPRNG 骰值与审计流水」的铁律。
+ */
+describe('combat:kp-turn 的事前建议（难度 + 怪群）', () => {
+  interface AdvicePlan {
+    actorTokenId: string;
+    option: { id: string; kind: string };
+    options: unknown[];
+    notes?: string[];
+  }
+
+  interface AdviceStateShape {
+    stateBoard: {
+      version: number;
+      monsters?: Record<string, Record<string, unknown> & { id: string; name: string }>;
+    };
+  }
+
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  async function readState(roomId: string): Promise<AdviceStateShape> {
+    return (
+      await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })
+    ).json() as AdviceStateShape;
+  }
+
+  /** 整体替换怪物集合（Host 通道；本组用例需要精确控制存活数量与 CR 字段） */
+  async function setMonsters(
+    ctx: Ctx,
+    monsters: Record<string, Record<string, unknown>>,
+  ): Promise<void> {
+    const st = await readState(ctx.roomId);
+    ctx.sock.emit('state:update', {
+      patch: { monsters },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(450);
+  }
+
+  function monsterIdOf(ctx: Ctx): string {
+    return ctx.monsterTokenId.slice('mon:'.length);
+  }
+
+  it('1 只地精：plan.notes 有一条含「难度」与预算数字，且没有怪群建议（回归钉）', async () => {
+    const ctx = await setupCombat('建议房1');
+    const res = await ackOf<AdvicePlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+    });
+    expect(res.ok).toBe(true);
+    const notes = res.plan!.notes ?? [];
+    const difficulty = notes.find((n) => n.includes('难度'));
+    expect(difficulty).toBeDefined();
+    expect(difficulty).toContain('预算');
+    expect(/预算 \d+ 已用 \d+/.test(difficulty!)).toBe(true);
+    // 不足 8 只 → 不该出现怪群/结算建议
+    expect(notes.some((n) => n.includes('怪群') || n.includes('结算'))).toBe(false);
+    ctx.sock.close();
+  });
+
+  it('8 只同卡地精：出现含「怪群」且带命中数 N/8 的提示', async () => {
+    const ctx = await setupCombat('建议房2');
+    const st = await readState(ctx.roomId);
+    const base = st.stateBoard.monsters![monsterIdOf(ctx)]!;
+    // 保留原实例（地图上有它的令牌），再补 7 只同卡（同 cardId）
+    const monsters: Record<string, Record<string, unknown>> = { [monsterIdOf(ctx)]: base };
+    for (let i = 1; i <= 7; i += 1) {
+      monsters[`${monsterIdOf(ctx)}-copy-${i}`] = {
+        ...base,
+        id: `${monsterIdOf(ctx)}-copy-${i}`,
+        name: `地精 ${i + 1}`,
+      };
+    }
+    await setMonsters(ctx, monsters);
+
+    const res = await ackOf<AdvicePlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+    });
+    expect(res.ok).toBe(true);
+    const notes = res.plan!.notes ?? [];
+    const mob = notes.find((n) => n.includes('怪群') || n.includes('结算'));
+    expect(mob).toBeDefined();
+    expect(/命中 \d+\/8/.test(mob!)).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('CR 缺失：不崩，且不加「难度」那条（其它建议可保留）', async () => {
+    const ctx = await setupCombat('建议房3');
+    const st = await readState(ctx.roomId);
+    const base = st.stateBoard.monsters![monsterIdOf(ctx)]!;
+    const { cr: _cr, ...withoutCr } = base;
+    await setMonsters(ctx, { [monsterIdOf(ctx)]: withoutCr });
+
+    const res = await ackOf<AdvicePlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+    });
+    expect(res.ok).toBe(true);
+    const notes = res.plan!.notes ?? [];
+    expect(notes.some((n) => n.includes('难度'))).toBe(false);
+    ctx.sock.close();
+  });
+
+  it('回归钉：无地图时 combat:kp-turn 仍按既有行为失败', async () => {
+    const room = await createRoom(layout, {
+      name: '建议房4',
+      memberLimit: 4,
+      hostName: 'Host',
+    } as never);
+    const sock = await connect();
+    const syncP = new Promise<{ members: Array<{ id: string; name: string }> }>((r) =>
+      sock.once('room:sync', r as never),
+    );
+    sock.emit('room:join', {
+      inviteCode: room.inviteCode,
+      name: 'Host',
+      hostToken: room.hostToken,
+    } as never);
+    await syncP;
+    await ackOf(sock, 'session:start', { moduleId: MODULE_ID, settings: SETTINGS });
+    await sleep(600);
+
+    const res = await ackOf<AdvicePlan>(sock, 'combat:kp-turn', {});
+    expect(res.ok).toBe(false);
+    expect(String(res.message)).toContain('地图');
+    sock.close();
+  });
+});

@@ -2,10 +2,12 @@ import {
   ACTION_KINDS,
   ACTION_SPECS,
   availableActionKinds,
+  COMBAT_SURPRISE_SIDES,
   ENCOUNTER_DIFFICULTY_LABELS,
 } from '@behindveil/shared';
 import type {
   ActionKind,
+  CombatSurpriseSide,
   EncounterAssessment,
   EncounterDifficulty,
   EncounterInput,
@@ -374,4 +376,82 @@ export async function fetchMobResolve(
   deps: FetchDeps,
 ): Promise<ApiResult<MobResolveResult>> {
   return callJson<MobResolveResult>('/combat/mob/resolve', body, deps);
+}
+
+// ---- 遭遇开始/结束与掷先攻（M23 / T-M23-06c，含突袭标记 T-M23-02） ----
+//
+// 三件事全部由服务端裁决（开始与否、XP 怎么算、先攻怎么掷），
+// 这里只做「下拉选项」与「把 ack 排版成人话」——不在前端算任何数值。
+
+/** 突袭下拉的一项 */
+export interface SurpriseOption {
+  side: CombatSurpriseSide;
+  label: string;
+}
+
+/** 突袭三档的中文名（口径与 shared 的 COMBAT_SURPRISE_SIDES 一一对应） */
+const SURPRISE_LABELS: Record<CombatSurpriseSide, string> = {
+  none: '无突袭',
+  pc: 'PC 方被突袭',
+  mon: '怪物方被突袭',
+};
+
+/** 突袭下拉选项（顺序取自 shared，避免两处枚举漂移） */
+export const SURPRISE_OPTIONS: SurpriseOption[] = COMBAT_SURPRISE_SIDES.map((side) => ({
+  side,
+  label: SURPRISE_LABELS[side],
+}));
+
+/** 先攻名单条目（与服务端 ack 的 entries 对齐） */
+export interface InitiativeEntryLike {
+  ref: string;
+  label: string;
+  roll: number;
+}
+
+/**
+ * 先攻名单 → 可复制的多行文本。
+ *
+ * 顺序**原样保留**（服务端已按先攻降序排好），前端不重排——重排等于替 Host
+ * 决定先手顺序。空名单给一句提示（通常意味着场上没有 5e 角色卡与怪物）。
+ */
+export function formatInitiativeEntries(
+  entries: readonly InitiativeEntryLike[] | null | undefined,
+): string {
+  if (entries === null || entries === undefined || entries.length === 0) {
+    return '场上没有可掷先攻的参战者';
+  }
+  return entries.map((entry, i) => `${i + 1}. ${entry.label} ${entry.roll}`).join('\n');
+}
+
+/** combat:end 的 ack 形状（失败时只有 message） */
+export interface CombatEndAckLike {
+  ok?: boolean;
+  message?: string;
+  totalXp?: number;
+  perPc?: number;
+  /** 已发放 XP 的 PC key；未发放时为空数组 */
+  awarded?: string[];
+  /** 缺 CR / CR 无法识别的怪物名（未计入 XP 总额） */
+  skipped?: string[];
+}
+
+/**
+ * 结束遭遇结果 → 一行中文。
+ *
+ * 分支：失败（message）／已发放 XP（人数取 awarded.length）／未发放（awardXp=false）／
+ * 有 skipped 时附注几只没计入。**数值全部来自 ack**，前端不做任何计算。
+ */
+export function formatCombatEnd(resp: CombatEndAckLike | null | undefined): string {
+  if (resp === null || resp === undefined) return '结束遭遇未返回结果';
+  if (resp.ok === false) return resp.message ?? '结束遭遇失败';
+  const totalXp = resp.totalXp ?? 0;
+  const perPc = resp.perPc ?? 0;
+  const awarded = resp.awarded ?? [];
+  const skipped = resp.skipped ?? [];
+  const base =
+    awarded.length > 0
+      ? `共 ${totalXp} XP，每人 ${perPc}（已发放给 ${awarded.length} 人）`
+      : `共 ${totalXp} XP（未发放）`;
+  return skipped.length > 0 ? `${base}；${skipped.length} 只缺 CR 未计入` : base;
 }

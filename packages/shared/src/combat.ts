@@ -122,6 +122,14 @@ export const CombatPlanSchema = z.object({
   /** 全部候选（供 Host 改选） */
   options: z.array(TacticalOptionSchema).min(1).max(8),
   situation: CombatSituationSchema,
+  /**
+   * 事前建议（M23 / T-M23-04，可选）：遭遇难度、怪群结算表建议等。
+   *
+   * 刻意与「执行结果」分开：这里的**只是给人看的建议文本**，不参与任何裁决
+   * （怪群结算表给的是期望值而非掷骰，拿它当伤害会绕过审计铁律）。
+   * 放 ack 而不是广播，避免每次 KP 回合都往消息流里塞建议。
+   */
+  notes: z.array(z.string().max(200)).max(10).optional(),
 });
 export type CombatPlan = z.infer<typeof CombatPlanSchema>;
 

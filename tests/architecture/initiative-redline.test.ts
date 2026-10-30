@@ -45,6 +45,12 @@ const ALLOWLIST: Record<string, string> = {
     '骰子卡「加入先攻」：玩家发起 → 密语 Host（不经看板写入）',
   'packages/web/src/components/StateBoardPanel.vue':
     'Host 手动看板：全部推进/推进回退/清除都是 @click 处理器',
+  'packages/web/src/stores/session.ts':
+    'M23 / T-M23-06c：combat:roll-initiative 的客户端事件类型与 rollInitiative 动作——只把 Host 的点击转成一次请求，随后展示服务端返回的名单**供 Host 自己录入**；不写看板字段',
+  'packages/web/src/combat-tools.ts':
+    'M23 / T-M23-06c：formatInitiativeEntries 只把服务端返回的名单排版成多行文本（纯展示），不读写看板字段',
+  'packages/web/src/components/BattleMapPanel.vue':
+    'M23 / T-M23-06c：Host 侧「掷先攻」按钮与名单展示（含复制）——点击触发服务端掷骰，结果供 Host 手抄；本组件不写 scene 的看板字段',
   'packages/shared/src/combat-hazards.ts':
     'M19 续作：initiativeModeFor / surpriseInitiativeMode 只算「先攻掷骰的优/劣势」（突袭=劣势、隐形=优势），是掷骰口径，不含看板字段、不推进',
   'packages/shared/src/monster.ts':

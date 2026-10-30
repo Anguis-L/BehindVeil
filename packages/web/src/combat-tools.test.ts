@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ACTION_KINDS,
+  COMBAT_SURPRISE_SIDES,
   ENCOUNTER_DIFFICULTY_LABELS,
   emptyTurnSlots,
   type EncounterAssessment,
@@ -13,13 +14,16 @@ import {
   deathSaveSummary,
   fetchEncounterAssessment,
   fetchMobResolve,
+  formatCombatEnd,
   formatEncounterAssessment,
+  formatInitiativeEntries,
   formatMobResult,
   INCAPACITATED_HINT,
   isIncapacitated,
   mobResolveRequest,
   parseMonsterDrafts,
   parsePartyLevels,
+  SURPRISE_OPTIONS,
   turnStatusRows,
 } from './combat-tools.js';
 
@@ -395,5 +399,99 @@ describe('HTTP 调用', () => {
     );
     expect(res.ok).toBe(false);
     expect(res.message).toBe('Failed to fetch');
+  });
+});
+
+// ---- 遭遇开始/结束与先攻（M23 / T-M23-06c）----
+
+describe('SURPRISE_OPTIONS', () => {
+  it('三档突袭与 shared 枚举一一对应', () => {
+    expect(SURPRISE_OPTIONS.map((o) => o.side)).toEqual([...COMBAT_SURPRISE_SIDES]);
+    expect(SURPRISE_OPTIONS).toHaveLength(3);
+  });
+
+  it('每档都有可读中文名', () => {
+    expect(SURPRISE_OPTIONS[0]).toEqual({ side: 'none', label: '无突袭' });
+    expect(SURPRISE_OPTIONS[1]?.label).toContain('PC');
+    expect(SURPRISE_OPTIONS[2]?.label).toContain('怪物');
+  });
+});
+
+describe('formatInitiativeEntries', () => {
+  it('按给定顺序编号成多行文本（服务端已降序，前端不重排）', () => {
+    const text = formatInitiativeEntries([
+      { ref: 'pc:m1', label: '阿尔德里克', roll: 18 },
+      { ref: 'mon:g1', label: '地精', roll: 12 },
+      { ref: 'mon:g2', label: '地精', roll: 7 },
+    ]);
+    expect(text).toBe('1. 阿尔德里克 18\n2. 地精 12\n3. 地精 7');
+  });
+
+  it('单条也编号', () => {
+    expect(formatInitiativeEntries([{ ref: 'pc:m1', label: '莉亚', roll: 3 }])).toBe('1. 莉亚 3');
+  });
+
+  it('空数组给提示（场上没有可掷先攻的参战者）', () => {
+    expect(formatInitiativeEntries([])).toBe('场上没有可掷先攻的参战者');
+  });
+
+  it('null/undefined（没回包）也走空名单提示，不崩', () => {
+    expect(formatInitiativeEntries(null)).toBe('场上没有可掷先攻的参战者');
+    expect(formatInitiativeEntries(undefined)).toBe('场上没有可掷先攻的参战者');
+  });
+
+  it('负数/零先攻照样显示（不替服务端过滤）', () => {
+    expect(formatInitiativeEntries([{ ref: 'mon:x', label: '僵尸', roll: -1 }])).toBe('1. 僵尸 -1');
+  });
+});
+
+describe('formatCombatEnd', () => {
+  it('已发放：总额 + 每人 + 人数（人数取 awarded.length）', () => {
+    expect(
+      formatCombatEnd({ ok: true, totalXp: 50, perPc: 50, awarded: ['m1'], skipped: [] }),
+    ).toBe('共 50 XP，每人 50（已发放给 1 人）');
+    expect(
+      formatCombatEnd({ ok: true, totalXp: 120, perPc: 30, awarded: ['m1', 'm2', 'm3'] }),
+    ).toBe('共 120 XP，每人 30（已发放给 3 人）');
+  });
+
+  it('未发放（awardXp=false）：只报总额', () => {
+    expect(formatCombatEnd({ ok: true, totalXp: 50, perPc: 50, awarded: [], skipped: [] })).toBe(
+      '共 50 XP（未发放）',
+    );
+    expect(formatCombatEnd({ ok: true, totalXp: 0, perPc: 0 })).toBe('共 0 XP（未发放）');
+  });
+
+  it('有 skipped 时附注几只没计入', () => {
+    expect(
+      formatCombatEnd({
+        ok: true,
+        totalXp: 200,
+        perPc: 100,
+        awarded: ['m1', 'm2'],
+        skipped: ['史莱姆（无 CR）', '巨魔（CR ???）'],
+      }),
+    ).toBe('共 200 XP，每人 100（已发放给 2 人）；2 只缺 CR 未计入');
+  });
+
+  it('未发放且有 skipped：两个附注同时出现', () => {
+    expect(formatCombatEnd({ ok: true, totalXp: 10, perPc: 0, skipped: ['老鼠（无 CR）'] })).toBe(
+      '共 10 XP（未发放）；1 只缺 CR 未计入',
+    );
+  });
+
+  it('失败：直接显示服务端 message（例如还有活怪）', () => {
+    expect(
+      formatCombatEnd({ ok: false, message: '还有 2 只怪物存活（地精、地精），不能结束遭遇' }),
+    ).toBe('还有 2 只怪物存活（地精、地精），不能结束遭遇');
+  });
+
+  it('失败但没 message：给兜底文案', () => {
+    expect(formatCombatEnd({ ok: false })).toBe('结束遭遇失败');
+  });
+
+  it('没有回包：给可读提示，不崩', () => {
+    expect(formatCombatEnd(null)).toBe('结束遭遇未返回结果');
+    expect(formatCombatEnd(undefined)).toBe('结束遭遇未返回结果');
   });
 });

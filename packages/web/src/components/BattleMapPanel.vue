@@ -9,7 +9,6 @@ import {
   distanceList,
   formatAttackResult,
   gridBackground,
-  isDifficultCell,
   mapImageUrl,
   mapVisibleToPlayer,
   movePreview,
@@ -19,12 +18,15 @@ import {
   withTokenCover,
 } from '../battlemap';
 import { canDragToken, dragCellAt, dragGhostStyle, exceededDragThreshold } from '../battlemap-drag';
-import type { ActionKind, Cell, CoverKind } from '@behindveil/shared';
+import type { ActionKind, Cell, CombatSurpriseSide, CoverKind } from '@behindveil/shared';
 import {
   actionButtons,
   deathSaveSummary,
+  formatCombatEnd,
+  formatInitiativeEntries,
   INCAPACITATED_HINT,
   isIncapacitated,
+  SURPRISE_OPTIONS,
   turnStatusRows,
 } from '../combat-tools';
 
@@ -312,10 +314,73 @@ function toggleTerrainAt(cell: Cell): void {
   store.updateState({ map: toggleDifficultCell(current, cell) });
 }
 
-/** 该格是否困难地形（渲染标记用） */
-function isTerrainCell(cell: Cell): boolean {
-  const current = map.value;
-  return current === undefined ? false : isDifficultCell(current, cell);
+// ---- 遭遇开始/结束与掷先攻（M23，含突袭标记 T-M23-02）----
+// 全部 Host 动作；开始/结束/掷骰都由服务端裁决，这里只发意图、把回包排版。
+
+/** 突袭档位（同时喂给 combat:start 与 combat:roll-initiative，口径不分叉） */
+const combatSurprise = ref<CombatSurpriseSide>('none');
+const combatBusy = ref(false);
+/** 开始遭遇的结果行 */
+const startLine = ref('');
+/** 结束遭遇的结果行（含失败原因，如还有活怪） */
+const endLine = ref('');
+/** 先攻名单多行文本（服务端已降序，原样展示供 Host 抄进看板） */
+const initiativeText = ref('');
+const initiativeCopied = ref(false);
+
+function doStartCombat(): void {
+  combatBusy.value = true;
+  startLine.value = '';
+  store.startCombat(combatSurprise.value, (resp) => {
+    combatBusy.value = false;
+    if (resp?.ok === false) {
+      error.value = resp.message ?? '开始遭遇失败';
+      return;
+    }
+    error.value = '';
+    startLine.value = '遭遇已开始（移动账已重置）。';
+  });
+}
+
+function doRollInitiative(): void {
+  combatBusy.value = true;
+  initiativeText.value = '';
+  initiativeCopied.value = false;
+  store.rollInitiative(combatSurprise.value, (resp) => {
+    combatBusy.value = false;
+    initiativeText.value =
+      resp?.ok === false
+        ? (resp.message ?? '掷先攻失败')
+        : formatInitiativeEntries(resp?.entries ?? []);
+  });
+}
+
+function doEndCombat(): void {
+  combatBusy.value = true;
+  endLine.value = '';
+  store.endCombat(true, (resp) => {
+    combatBusy.value = false;
+    endLine.value = formatCombatEnd(resp);
+    if (resp?.ok === false) error.value = resp.message ?? '结束遭遇失败';
+  });
+}
+
+/**
+ * 复制先攻名单（Host 拿去粘贴进看板；看板写入只有 Host 能做）。
+ *
+ * 「已复制」不做定时回退：看板红线禁止白名单文件里出现定时器
+ * （`tests/architecture/initiative-redline.test.ts` 的单一异步向量禁令），
+ * 而一个只为改文案的 1.6 秒定时器无法与该红线区分开，不值得为它开例外。
+ * 状态在下一次掷骰时随 `initiativeText` 一起重置。
+ */
+async function copyInitiative(): Promise<void> {
+  if (initiativeText.value === '') return;
+  try {
+    await navigator.clipboard.writeText(initiativeText.value);
+    initiativeCopied.value = true;
+  } catch {
+    initiativeCopied.value = false;
+  }
 }
 
 /** 舞台矩形（换算像素用） */
@@ -328,7 +393,7 @@ function stageRect(): { width: number; height: number } {
 
 /** 按下棋子：记下起点，准备拖拽 */
 function onTokenPointerDown(ev: PointerEvent, tokenId: string, mine: boolean): void {
-  if (markMode.value !== 'none') return; // 标记模式下点格子加标记，不拖棋子
+  if (markMode.value !== 'none' || terrainMode.value) return; // 编辑模式下点格子改地图，不拖棋子
   if (!canDragToken({ mine }, isHost.value)) return;
   const target = ev.currentTarget as HTMLElement | null;
   target?.setPointerCapture?.(ev.pointerId);
@@ -666,6 +731,15 @@ function travel(poiId: string): void {
           <img v-if="imgUrl" class="bv-map__art" :src="imgUrl" alt="地图底图" />
           <div class="bv-map__grid" :style="gridBackground(grid)"></div>
 
+          <!-- 困难地形格（T-M23-06b）：移动进入该格按 2 倍计费，服务端读这个字段 -->
+          <div
+            v-for="(c, di) in difficultCells"
+            :key="'diff-' + di + '-' + c.col + '-' + c.row"
+            class="bv-map__difficult"
+            :style="cellStyle(c, grid)"
+            title="困难地形：进入该格移动消耗 2 倍"
+          ></div>
+
           <!-- 危险格 -->
           <div
             v-for="h in hazards"
@@ -829,6 +903,34 @@ function travel(poiId: string): void {
         </template>
 
         <template v-if="isHost">
+          <h3 class="bv-map__sub">遭遇（Host）</h3>
+          <div class="bv-map__mark">
+            <select v-model="combatSurprise" title="哪一方被突袭（决定掷先攻时的优劣势）">
+              <option v-for="o in SURPRISE_OPTIONS" :key="'sur-' + o.side" :value="o.side">
+                {{ o.label }}
+              </option>
+            </select>
+            <button type="button" :disabled="combatBusy" @click="doStartCombat">开始遭遇</button>
+            <button type="button" :disabled="combatBusy" @click="doEndCombat">结束遭遇</button>
+          </div>
+          <div class="bv-map__mark">
+            <button type="button" :disabled="combatBusy" @click="doRollInitiative">掷先攻</button>
+            <button v-if="initiativeText !== ''" type="button" @click="copyInitiative">
+              {{ initiativeCopied ? '已复制' : '复制名单' }}
+            </button>
+          </div>
+          <p v-if="startLine !== ''" class="bv-map__hint">{{ startLine }}</p>
+          <p v-if="endLine !== ''" class="bv-map__hint">{{ endLine }}</p>
+          <pre v-if="initiativeText !== ''" class="bv-map__initiative">{{ initiativeText }}</pre>
+          <p
+            v-if="initiativeText === '' && startLine === '' && endLine === ''"
+            class="bv-map__hint"
+          >
+            开始遭遇会重置移动账并记一条事实；掷先攻只掷骰，先攻表要你自己录入（服务端不写看板）。
+          </p>
+        </template>
+
+        <template v-if="isHost">
           <h3 class="bv-map__sub">KP 战斗回合（Host）</h3>
           <div class="bv-map__mark">
             <select v-model="combatActor">
@@ -891,6 +993,25 @@ function travel(poiId: string): void {
           </p>
         </template>
 
+        <!-- 掩体（Host，T-M23-06b）：planAttack 直接读该令牌的 cover -->
+        <template v-if="isHost && selectedView">
+          <h3 class="bv-map__sub">掩体 · {{ selectedView.label }}</h3>
+          <div class="bv-map__mark">
+            <select
+              :value="selectedCover"
+              title="掩体档位（半掩体 +2 AC、四分之三 +5 AC、全掩体不可被直接瞄准）"
+              @change="setSelectedCover(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="o in COVER_OPTIONS" :key="'cover-' + o.kind" :value="o.kind">
+                {{ o.label }}
+              </option>
+            </select>
+          </div>
+          <p class="bv-map__hint">
+            改完立即生效：服务端下一次攻击/豁免就会按这个档位算。选「无掩体」即清除。
+          </p>
+        </template>
+
         <template v-if="isHost">
           <h3 class="bv-map__sub">添加标记（Host，点地图落点）</h3>
           <div class="bv-map__mark">
@@ -911,6 +1032,18 @@ function travel(poiId: string): void {
           </div>
           <p v-if="markMode !== 'none'" class="bv-map__hint">
             点地图上的格子即可添加；添加后自动关闭不关闭由你决定。
+          </p>
+        </template>
+
+        <!-- 困难地形编辑（Host，T-M23-06b）：开启后点格子增删 -->
+        <template v-if="isHost">
+          <h3 class="bv-map__sub">困难地形（Host）</h3>
+          <label class="bv-map__disengage">
+            <input v-model="terrainMode" type="checkbox" />
+            <span>点格子切换困难地形（已标 {{ difficultCells.length }} 格）</span>
+          </label>
+          <p v-if="terrainMode" class="bv-map__hint">
+            点地图上的格子增删标记；移动进入困难地形格按 2 倍尺数计费。
           </p>
         </template>
 
@@ -1091,6 +1224,19 @@ function travel(poiId: string): void {
 }
 .bv-map__hazard--spent {
   color: #888;
+}
+.bv-map__difficult {
+  position: absolute;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    45deg,
+    rgba(120, 90, 40, 0.35),
+    rgba(120, 90, 40, 0.35) 4px,
+    rgba(120, 90, 40, 0.12) 4px,
+    rgba(120, 90, 40, 0.12) 8px
+  );
+  border: 1px dashed rgba(255, 209, 102, 0.8);
+  box-sizing: border-box;
 }
 .bv-map__poi {
   position: absolute;
@@ -1287,5 +1433,15 @@ function travel(poiId: string): void {
   font-size: 13px;
   font-weight: 600;
   line-height: 1.6;
+}
+.bv-map__initiative {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bv-bg-elevated, #f6f6f6);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  user-select: text;
 }
 </style>

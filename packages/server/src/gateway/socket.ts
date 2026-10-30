@@ -8,6 +8,8 @@ import {
   isClientEvent,
   readCardExtensions,
   initiativeModeFor,
+  coverAcBonus,
+  ENCOUNTER_DIFFICULTY_LABELS,
   xpForCr,
   type ClientEventName,
   type ErrorCode,
@@ -75,6 +77,8 @@ import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/a
 import { conditionsOf } from '../domain/combat/condition-source.js';
 import { effectsOf, tickConditionRounds } from '../domain/combat/conditions.js';
 import { burningTick, suffocationExhaustionGain } from '../domain/combat/hazards.js';
+import { assessEncounter } from '../domain/encounter/assess.js';
+import { resolveMobAttack } from '../domain/mob/resolve.js';
 import { applyResolvedDamage, resolveAttack } from '../domain/combat/resolve-attack.js';
 import { resolveSave } from '../domain/combat/resolve-save.js';
 import {
@@ -130,7 +134,9 @@ import type {
   CombatStartPayload,
   CombatSurpriseSide,
   ConditionState,
+  BattleMapState,
   DiceRollPayload,
+  Monster,
   MsgSendPayload,
   RoomJoinPayload,
   SessionStartPayload,
@@ -199,6 +205,137 @@ const SURPRISE_LABEL: Record<CombatSurpriseSide, string> = {
   pc: 'PC 方',
   mon: '怪物方',
 };
+
+/**
+ * 目标令牌的**有效 AC**（T-M20-12 口径）：面板 AC + 掩体加值；全掩体返回 null
+ * （不能被直接瞄准——这种目标不该进怪群建议）。
+ */
+function effectiveAcOf(board: StateBoard, map: BattleMapState, tokenId: string): number | null {
+  const token = map.tokens.find((tk) => tk.id === tokenId);
+  const coverBonus = coverAcBonus(token?.cover ?? 'none');
+  if (coverBonus === null) return null;
+  return armorClassOf(board, tokenId) + coverBonus;
+}
+
+/** 把 `[3,3,3,1]` 拼成 `3×3 级、1×1 级`（难度提示里的队伍简述） */
+function partyLevelsText(levels: readonly number[]): string {
+  const counts = new Map<number, number>();
+  for (const level of levels) counts.set(level, (counts.get(level) ?? 0) + 1);
+  return [...counts.entries()].map(([level, count]) => `${count}×${level} 级`).join('、');
+}
+
+/**
+ * KP 回合的**事前建议**（M23 / T-M23-04）：难度如何、这轮要不要改用怪群结算表。
+ *
+ * 边界（重要）：本函数**只产出文本**。它不掷骰、不写状态板、不参与任何裁决——
+ * 怪群结算表给的是期望值（估算），拿它当实际伤害落板会绕过「每次伤害必须有
+ * CSPRNG 骰值与审计流水」的铁律。是否采用，由 Host 看完这句话自己决定。
+ *
+ * 健壮性：任何异常都只让**这一条**建议消失，绝不让 KP 回合失败——
+ * 建议是锦上添花，不能变成新的失败点。所以两条建议各自 try/catch。
+ */
+function buildCombatAdvice(input: {
+  board: StateBoard;
+  map: BattleMapState;
+  actor: { attackBonus: number; damageExpr?: string };
+  targetTokenId?: string;
+}): string[] {
+  const notes: string[] = [];
+  const aliveMonsters = Object.values(input.board.monsters ?? {}).filter((m) => m.hp.current > 0);
+
+  // ① 当前遭遇难度（预算记账）：队伍等级取 5e 卡，怪物按 CR 聚合计数
+  try {
+    const partyLevels = Object.values(input.board.pcs)
+      .map((pc) => pc.sheet)
+      .filter((sheet) => sheet.rulebook === 'dnd5e')
+      .map((sheet) => sheet.level ?? 1);
+    const byCr = new Map<string, { count: number; name?: string }>();
+    for (const monster of aliveMonsters) {
+      if (monster.cr === undefined) continue; // CR 缺失不编造，跳过
+      const cr = monster.cr.trim();
+      if (cr === '') continue;
+      const hit = byCr.get(cr);
+      if (hit === undefined) {
+        byCr.set(cr, { count: 1, name: monster.name });
+      } else {
+        hit.count += 1;
+      }
+    }
+    if (partyLevels.length > 0 && byCr.size > 0) {
+      // 预算参照取「低难度」：实际难度由花费反推（assessEncounter 的口径）
+      const assessment = assessEncounter({
+        partyLevels,
+        difficulty: 'low',
+        monsters: [...byCr.entries()].map(([cr, entry]) => ({
+          cr,
+          count: entry.count,
+          ...(entry.name !== undefined ? { name: entry.name } : {}),
+        })),
+      });
+      const monsterText = [...byCr.entries()]
+        .map(([cr, entry]) =>
+          entry.name === undefined
+            ? `${entry.count} 只（CR ${cr}）`
+            : `${entry.count} 只${entry.name}`,
+        )
+        .join('、');
+      notes.push(
+        `当前遭遇：${partyLevelsText(partyLevels)} vs ${monsterText}` +
+          `（${ENCOUNTER_DIFFICULTY_LABELS[assessment.actualDifficulty]}，` +
+          `预算 ${assessment.budget} 已用 ${assessment.spent}）`,
+      );
+    }
+  } catch {
+    // 难度算不出来就不加这条（KP 回合照常进行）
+  }
+
+  // ② 怪群结算建议：同卡存活 ≥ 8 只时，展示「用结算表会命中几次」的期望值
+  try {
+    const byCard = new Map<string, Monster[]>();
+    for (const monster of aliveMonsters) {
+      if (monster.cardId === undefined) continue;
+      const list = byCard.get(monster.cardId);
+      if (list === undefined) byCard.set(monster.cardId, [monster]);
+      else list.push(monster);
+    }
+    const group = [...byCard.values()]
+      .filter((list) => list.length >= 8)
+      .sort((a, b) => b.length - a.length)[0];
+    const sample = group?.[0];
+    if (group !== undefined && sample !== undefined) {
+      // 打谁：优先这一轮选定的目标，其次地图上第一个活着的 PC（只是建议的举例目标）
+      const targetId =
+        input.targetTokenId ??
+        input.map.tokens.find(
+          (tk) => tk.id.startsWith('pc:') && input.board.pcs[tk.id.slice(3)] !== undefined,
+        )?.id;
+      const ac = targetId === undefined ? null : effectiveAcOf(input.board, input.map, targetId);
+      if (ac !== null) {
+        const resolved = resolveMobAttack({
+          target: ac,
+          bonus: Math.trunc(input.actor.attackBonus),
+          count: group.length,
+          // 建议按通常情况算（优/劣势由 Host 真实掷骰那一次自己选）
+          mode: 'normal',
+          ...(input.actor.damageExpr !== undefined ? { damageExpr: input.actor.damageExpr } : {}),
+        });
+        const bonusText =
+          resolved.count > 0 && input.actor.attackBonus >= 0
+            ? `+${Math.trunc(input.actor.attackBonus)}`
+            : `${Math.trunc(input.actor.attackBonus)}`;
+        notes.push(
+          `场上同种${sample.name} ${group.length} 只，建议用怪群结算表` +
+            `（POST /combat/mob/resolve）替代逐只掷骰：${group.length} 只（${bonusText}）` +
+            `打 AC ${ac} → 需要 ${resolved.requiredRoll}，预计命中 ${resolved.successes}/${resolved.count}`,
+        );
+      }
+    }
+  } catch {
+    // 怪群建议算不出来就不加这条
+  }
+
+  return notes;
+}
 
 /**
  * 战术候选 kind → 行动经济的动作 kind（T-M20-05）。
@@ -2648,7 +2785,24 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         };
         return;
       }
-      planOut = { actorTokenId: actorId, option, options };
+      planOut = {
+        actorTokenId: actorId,
+        option,
+        options,
+        // 事前建议（M23 / T-M23-04）：难度与「该用怪群结算表了」。只进 ack 给 Host 看，
+        // 不额外广播、不参与裁决（怪群表是期望值，不能当实际伤害落板）。
+        notes: buildCombatAdvice({
+          board,
+          map,
+          actor: {
+            attackBonus: situation.actor.attackBonus,
+            ...(situation.actor.damageExpr !== undefined
+              ? { damageExpr: situation.actor.damageExpr }
+              : {}),
+          },
+          ...(option.targetTokenId !== undefined ? { targetTokenId: option.targetTokenId } : {}),
+        }),
+      };
 
       // 行动者状态取权威源（T-M20-05）：PC 读状态板、怪物读地图令牌（见 condition-source.ts）。
       const actorConditions = conditionsOf(board, map, actorId);

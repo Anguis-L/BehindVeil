@@ -3,6 +3,7 @@ import { io, type Socket } from 'socket.io-client';
 import {
   PROTOCOL_VERSION,
   type CombatConditionPayload,
+  type CombatSurpriseSide,
   type KpMetricsPayload,
   type KpMetricsResultPayload,
   type Member,
@@ -146,6 +147,8 @@ interface ClientToServerEvents {
           score: number;
           risk?: string;
         }>;
+        /** 事前建议（遭遇难度 / 怪群结算表建议）；纯展示，不参与裁决 */
+        notes?: string[];
       };
     }) => void,
   ) => void;
@@ -192,6 +195,49 @@ interface ClientToServerEvents {
         damage: number;
         steps: string[];
       };
+    }) => void,
+  ) => void;
+  /**
+   * 宣布遭遇开始（M23 / T-M23-03）：Host/副 Host only。
+   *
+   * 只做两件事：重置移动账、往事实里记一条「遭遇开始（突袭：X）」。**不掷骰**。
+   */
+  'combat:start': (
+    payload: { surprise?: CombatSurpriseSide },
+    ack?: (resp: { ok?: boolean; message?: string; surprise?: CombatSurpriseSide }) => void,
+  ) => void;
+  /**
+   * 结束遭遇（M23 / T-M23-03）：Host/副 Host only。
+   *
+   * 场上还有活怪会被拒（`message` 说明还剩几只）；全灭后按 CR 结算 XP，
+   * `awardXp=false` 时只回建议数值、一个 xp 都不写。
+   */
+  'combat:end': (
+    payload: { awardXp?: boolean },
+    ack?: (resp: {
+      ok?: boolean;
+      message?: string;
+      totalXp?: number;
+      perPc?: number;
+      /** 已发放 XP 的 PC key（未发放时为空数组） */
+      awarded?: string[];
+      /** 缺 CR 或 CR 无法识别的怪物（不进 XP 总额，但要让 Host 看见） */
+      skipped?: string[];
+    }) => void,
+  ) => void;
+  /**
+   * 掷先攻（M23 / T-M23-01）：Host/副 Host only。
+   *
+   * 服务端替全场掷（1d20 + 敏捷调整值，突袭方按 2024 口径吃劣势），
+   * 返回降序名单；**不写看板**——录入与推进只有 Host 能做（ADR-3-06）。
+   */
+  'combat:roll-initiative': (
+    payload: { surprise?: CombatSurpriseSide },
+    ack?: (resp: {
+      ok?: boolean;
+      message?: string;
+      entries?: Array<{ ref: string; label: string; roll: number }>;
+      surprise?: CombatSurpriseSide;
     }) => void,
   ) => void;
   'map:switch': (
@@ -646,6 +692,54 @@ export const useSessionStore = defineStore('session', {
         attackerTokenId === undefined ? { targetTokenId } : { targetTokenId, attackerTokenId },
         cb,
       );
+    },
+
+    /**
+     * 宣布遭遇开始（M23 / T-M23-03）：重置移动账 + 记一条事实，不掷骰。
+     * 服务端只认 Host/副 Host（这里不做权限预判，ack 会回一句人话）。
+     */
+    startCombat(
+      surprise: CombatSurpriseSide,
+      cb?: (resp: { ok?: boolean; message?: string; surprise?: CombatSurpriseSide }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:start', { surprise }, cb);
+    },
+
+    /**
+     * 结束遭遇（M23 / T-M23-03）：场上还有活怪会被拒；全灭后按 CR 结算 XP。
+     * `awardXp` 缺省为 true（服务端 schema default），显式传 false 只拿建议值。
+     */
+    endCombat(
+      awardXp: boolean,
+      cb?: (resp: {
+        ok?: boolean;
+        message?: string;
+        totalXp?: number;
+        perPc?: number;
+        awarded?: string[];
+        skipped?: string[];
+      }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:end', { awardXp }, cb);
+    },
+
+    /**
+     * 掷先攻（M23 / T-M23-01）：服务端替全场掷并返回降序名单；
+     * **不写看板**——录入与推进只有 Host 能做（ADR-3-06），所以这里只回传给调用方展示。
+     */
+    rollInitiative(
+      surprise: CombatSurpriseSide,
+      cb?: (resp: {
+        ok?: boolean;
+        message?: string;
+        entries?: Array<{ ref: string; label: string; roll: number }>;
+        surprise?: CombatSurpriseSide;
+      }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:roll-initiative', { surprise }, cb);
     },
 
     /** 切换地图（M17 续作，Host）：切到模组预设或切回会话地图库 */
