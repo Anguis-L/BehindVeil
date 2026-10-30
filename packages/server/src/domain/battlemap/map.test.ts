@@ -345,3 +345,79 @@ describe('moveToken：疾走加成（T-M20-06）', () => {
     );
   });
 });
+
+/**
+ * 困难地形（M22 / T-M22-04）。
+ *
+ * 规则口径：进入困难地形格时该格按 2 倍尺数计费（规则书「每尺移动消耗 2 尺」的
+ * 格粒度近似）。本项目一次移动是**跳格**、不做逐格路径（ADR 已排除寻路），
+ * 所以只判**终点格**：起点格不计费，中间格按普通格算。
+ */
+describe('moveToken：困难地形（T-M22-04）', () => {
+  /** 在基础地图上标出困难格（老地图没有该字段时保持 undefined） */
+  function withDifficult(cells: Array<{ col: number; row: number }>): BattleMapState {
+    return { ...base(), difficultCells: cells };
+  }
+
+  it('普通地形走 2 格扣 10 尺（回归钉）', () => {
+    const map = base();
+    expect(map.difficultCells).toBeUndefined();
+    const token = tokenOf(map, 'pc:m1')!;
+    const res = moveToken(map, 'pc:m1', { col: token.cell.col + 2, row: token.cell.row });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.movedFt).toBe(10);
+    expect(tokenOf(res.map, 'pc:m1')?.movedFt).toBe(10);
+  });
+
+  it('起点普通、终点困难：走 2 格扣 15 尺（5 + 10）', () => {
+    const token0 = tokenOf(base(), 'pc:m1')!;
+    const dest = { col: token0.cell.col + 2, row: token0.cell.row };
+    const res = moveToken(withDifficult([dest]), 'pc:m1', dest);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.movedFt).toBe(15);
+    expect(tokenOf(res.map, 'pc:m1')?.movedFt).toBe(15);
+  });
+
+  it('起点困难、终点普通：只扣 5 尺（不按起点格计费）', () => {
+    const token0 = tokenOf(base(), 'pc:m1')!;
+    // 起点 (1,0) 标成困难，往右走 1 格到普通格：若按起点计费会是 10 尺
+    const map = withDifficult([token0.cell]);
+    const dest = { col: token0.cell.col + 1, row: token0.cell.row };
+    const res = moveToken(map, 'pc:m1', dest);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.movedFt).toBe(5);
+  });
+
+  it('困难地形把本步消耗推过预算：over-budget 且 message 含「只剩」', () => {
+    const token0 = tokenOf(base(), 'pc:m1')!;
+    // 6 格普通刚好 30 尺；终点困难 → (6-1+2)*5 = 35 尺，超出 30
+    const dest = { col: Math.min(GRID.cols - 1, token0.cell.col + 6), row: token0.cell.row };
+    expect(dest.col - token0.cell.col).toBe(6);
+    const res = moveToken(withDifficult([dest]), 'pc:m1', dest);
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.reason).toBe('over-budget');
+    expect(res.message).toContain('只剩');
+  });
+
+  it('老地图没有 difficultCells：行为与改造前一致（回归钉）', () => {
+    const map = base();
+    const token = tokenOf(map, 'pc:m1')!;
+    expect(map.difficultCells).toBeUndefined();
+    expect(moveToken(map, 'pc:m1', { col: token.cell.col + 6, row: token.cell.row }).ok).toBe(true);
+    expect(moveToken(map, 'pc:m1', { col: token.cell.col + 7, row: token.cell.row })).toMatchObject(
+      { ok: false, reason: 'over-budget' },
+    );
+  });
+
+  it('原地不动（终点=起点）不计费，哪怕站在困难地形上', () => {
+    const token0 = tokenOf(base(), 'pc:m1')!;
+    const res = moveToken(withDifficult([token0.cell]), 'pc:m1', token0.cell);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.movedFt).toBe(0);
+  });
+});

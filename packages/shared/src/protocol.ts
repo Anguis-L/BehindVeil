@@ -216,6 +216,25 @@ export const CombatStabilizeSchema = z.object({
 export type CombatStabilizePayload = z.infer<typeof CombatStabilizeSchema>;
 
 /**
+ * 攻击（M20 / T-M20-04）：客户端声明「我用这个棋子打那个棋子」。
+ *
+ * 为什么需要：在此之前**玩家侧的攻击根本不过引擎**——只能靠 KP 发 `check` 指令，
+ * 骰式是裸 `1d20+加值>=DC`，而那个 DC（= 目标 AC）是 LLM 给的。这直接违背
+ * 「叙事交给 LLM，规则交给代码」。
+ *
+ * 本事件里客户端**只能声明打谁**：攻击加值、伤害骰式、武器伤害类型与射程、
+ * 目标 AC 与掩体、双方结构化状态、距离、回避标记，全部由服务端从状态板与地图现取，
+ * 再交给 `resolveAttack` 算出「该怎么掷」，掷骰与落血也在服务端完成。
+ */
+export const CombatAttackSchema = z.object({
+  /** 目标令牌：pc:<memberId> / mon:<monsterId> */
+  targetTokenId: z.string().min(1).max(80),
+  /** 攻击者令牌；缺省取调用者自己的角色 */
+  attackerTokenId: z.string().min(1).max(80).optional(),
+});
+export type CombatAttackPayload = z.infer<typeof CombatAttackSchema>;
+
+/**
  * 切换地图（M17 续作）：Host only。
  *
  * 两种来源二选一：切到模组预设（presetId），或切回会话里存过的地图（libraryId）。
@@ -407,6 +426,7 @@ export const CLIENT_EVENTS = [
   'combat:kp-turn',
   'combat:death-save',
   'combat:action',
+  'combat:attack',
   'combat:stabilize',
   'kp:previewPrompt',
   'kp:metrics',
@@ -447,6 +467,7 @@ export const CLIENT_EVENT_SCHEMAS = {
   'combat:kp-turn': CombatKpTurnSchema,
   'combat:death-save': CombatDeathSaveSchema,
   'combat:action': CombatActionSchema,
+  'combat:attack': CombatAttackSchema,
   'combat:stabilize': CombatStabilizeSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,

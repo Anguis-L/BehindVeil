@@ -122,6 +122,18 @@ export const BattleMapStateSchema = z.object({
   tokens: z.array(TokenStateSchema).default([]),
   hazards: z.array(MapHazardSchema).default([]),
   pois: z.array(MapPoiSchema).default([]),
+  /**
+   * 困难地形格（M22 / T-M22-04）。
+   *
+   * 一致性口径：移动**进入**困难地形格时，该格按 2 倍尺数计入本步消耗；
+   * 规则书写的是「每尺移动消耗 2 尺」，本项目按格粒度近似（ADR 已排除寻路，
+   * 一次移动是跳格而不是逐格行走，只能对终点格判断）。
+   *
+   * 刻意**不用** `.default([])`：老存档读回 `undefined` 就表示「没有困难地形」，
+   * 与空数组等价；加了 default 会在每次读盘时给存量地图凭空塞进一个字段，
+   * 与 `monsters`、先攻看板等字段的兼容口径也不一致。
+   */
+  difficultCells: z.array(CellSchema).max(200).optional(),
   /** 当前是否对玩家可见（KP 可在战斗外关掉） */
   playerVisible: z.boolean().default(true),
 });

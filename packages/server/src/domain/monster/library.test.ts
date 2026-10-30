@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MonsterSchema } from '@behindveil/shared';
 import { createDataLayout, type DataLayout } from '../../adapters/storage/layout.js';
 import {
   deleteMonsterCard,
@@ -147,5 +148,50 @@ describe('放桌（spawnMonsters）', () => {
     const { added } = spawnMonsters(saved.card, 1, undefined);
     expect(added[0]?.attackBonus).toBe(4);
     expect(added[0]?.damageExpr).toBe('1d6+2');
+  });
+});
+
+/**
+ * T-M20-11：伤害类型与 CR 必须从卡拷到实例。
+ *
+ * `spawnMonsters` 用的是**手写白名单**（逐字段展开），漏一个字段不会报错、
+ * 只会让下游（`applyDamageRules` 的抗性/免疫/易伤分支、遭遇难度反推）
+ * 永远拿不到数据——所以这里逐字段钉住。
+ */
+describe('放桌时拷贝伤害类型与 CR（T-M20-11）', () => {
+  const TYPED_INPUT = { ...GOBLIN_INPUT, damageType: 'slashing' as const };
+
+  it('放 3 只时每只都带卡上的 damageType 与 cr', async () => {
+    const saved = await saveMonsterCard(layout, TYPED_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 3, undefined);
+    expect(added).toHaveLength(3);
+    for (const m of added) {
+      expect(m.damageType).toBe('slashing');
+      expect(m.cr).toBe('1/4');
+    }
+  });
+
+  it('卡上没有这两个字段时，实例上也没有（回归钉）', async () => {
+    // GOBLIN_INPUT 本身就没有 damageType；这里再去掉 cr，得到「老卡」形态
+    const { cr: _cr, ...rest } = GOBLIN_INPUT;
+    const saved = await saveMonsterCard(layout, rest);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 3, undefined);
+    expect(added).toHaveLength(3);
+    for (const m of added) {
+      expect(m).not.toHaveProperty('damageType');
+      expect(m).not.toHaveProperty('cr');
+    }
+  });
+
+  it('拷到实例的伤害类型能通过 MonsterSchema 校验（不是随手拼的字符串）', async () => {
+    const saved = await saveMonsterCard(layout, { ...TYPED_INPUT, damageType: 'fire' });
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 1, undefined);
+    const m = added[0]!;
+    expect(m.damageType).toBe('fire');
+    // 枚举校验：实例上的值必须是 13 种伤害类型之一
+    expect(MonsterSchema.safeParse(m).success).toBe(true);
   });
 });

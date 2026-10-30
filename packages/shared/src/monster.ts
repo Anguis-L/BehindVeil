@@ -24,6 +24,8 @@ export const MonsterSchema = z.object({
   /** 实例 id（如 `mon-goblin-1`），注入 prompt 与指令 target 用 */
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(60),
+  /** 挑战等级（放桌时从卡拷贝；遭遇难度反推要用，如 "1/4"） */
+  cr: z.string().max(12).optional(),
   /** 护甲值：玩家攻击要打到这里 */
   ac: z.number().int().min(1).max(40),
   hp: z.object({
@@ -34,6 +36,12 @@ export const MonsterSchema = z.object({
   attackBonus: z.number().int().min(-10).max(30),
   /** 伤害骰式（如 `1d6+2`）；缺省时由 KP 在 narrative 里交代，不掷骰 */
   damageExpr: z.string().max(40).optional(),
+  /**
+   * 该怪物**攻击**造成的伤害类型（放桌时从卡拷贝）。
+   * 决定目标抗性/免疫/易伤是否生效：缺了这个字段，`applyDamageRules`
+   * 的三个分支在真实路径上永远走不到。
+   */
+  damageType: DamageTypeSchema.optional(),
   /** 特性/状态备注（注入 prompt，帮助 KP 演得像） */
   notes: z.string().max(300).optional(),
   /** 移动速度（尺/回合，M17 地图移动预算；缺省 30） */
@@ -75,6 +83,8 @@ export const MonsterCardSchema = z.object({
   hpExpr: z.string().max(40),
   attackBonus: z.number().int().min(-10).max(30),
   damageExpr: z.string().max(40).optional(),
+  /** 该卡描述的攻击造成的伤害类型（放桌时拷到实例，供抗性/免疫/易伤判定） */
+  damageType: DamageTypeSchema.optional(),
   notes: z.string().max(500).optional(),
   /** 来源标注（如 "LMoP 附录 B"），便于合规与追溯 */
   source: z.string().max(120).optional(),

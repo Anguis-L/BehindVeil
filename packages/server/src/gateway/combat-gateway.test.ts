@@ -146,6 +146,7 @@ afterAll(async () => {
 
 interface Ctx {
   roomId: string;
+  inviteCode: string;
   sock: Socket;
   memberId: string;
   monsterTokenId: string;
@@ -225,7 +226,13 @@ async function setupCombat(name: string, opts: { adjacent?: boolean } = {}): Pro
   await ackOf(sock, 'map:move', { tokenId: monToken.id, to: target, force: true });
   await new Promise((r) => setTimeout(r, 400));
 
-  return { roomId: room.id, sock, memberId, monsterTokenId: monToken.id };
+  return {
+    roomId: room.id,
+    inviteCode: room.inviteCode,
+    sock,
+    memberId,
+    monsterTokenId: monToken.id,
+  };
 }
 
 interface PlanShape {
@@ -560,6 +567,136 @@ describe('多动作（multiattack）', () => {
     // PC 有 40 血，两下打不死；应看到两次攻击骰
     const attackRolls = dice.filter((d) => d.expr.startsWith('1d20'));
     expect(attackRolls.length).toBeGreaterThanOrEqual(2);
+    ctx.sock.close();
+  });
+});
+
+/**
+ * 玩家侧攻击走引擎（M20 / T-M20-04）。
+ *
+ * 这是「叙事交给 LLM，规则交给代码」的正面证据：以前玩家攻击只能靠 KP 发指令、
+ * AC 由 LLM 给；现在客户端只声明打谁，其余（攻击加值、AC、状态、距离、伤害类型）
+ * 全由服务端现取，掷骰与落血也在服务端。
+ */
+describe('combat:attack（玩家侧攻击走引擎）', () => {
+  interface AttackOutcome {
+    hit: boolean;
+    critical: boolean;
+    effectiveAc: number;
+    damage: number;
+    steps: string[];
+  }
+  interface AttackAck {
+    ok?: boolean;
+    message?: string;
+    result?: AttackOutcome;
+  }
+
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  function attackAck(sock: Socket, payload: unknown): Promise<AttackAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (
+        sock as unknown as { emit: (e: string, p: unknown, cb: (r: AttackAck) => void) => void }
+      ).emit('combat:attack', payload, (resp: AttackAck) => {
+        clearTimeout(timer);
+        resolve(resp ?? {});
+      });
+    });
+  }
+
+  async function monsterHp(roomId: string): Promise<number> {
+    const s = (await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })).json() as {
+      stateBoard: { monsters: Record<string, { hp: { current: number } }> };
+    };
+    const first = Object.values(s.stateBoard.monsters)[0];
+    return first === undefined ? -1 : first.hp.current;
+  }
+
+  async function pcSlots(roomId: string, memberId: string) {
+    const s = (await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })).json() as {
+      stateBoard: { map: { tokens: Array<{ id: string; slots?: { actionUsed: boolean } }> } };
+    };
+    return s.stateBoard.map.tokens.find((t) => t.id === `pc:${memberId}`)?.slots;
+  }
+
+  /** 以普通玩家身份加入已有房间（不带 hostToken） */
+  async function connectPlayer(inviteCode: string, name: string): Promise<Socket> {
+    const sock = await connect();
+    const syncP = new Promise((r) => sock.once('room:sync', r as never));
+    sock.emit('room:join', { inviteCode, name } as never);
+    await syncP;
+    return sock;
+  }
+
+  it('结构正确、掷攻击骰、消耗动作；命中则掉血、未命中则不掉', async () => {
+    const ctx = await setupCombat('攻击房1');
+    const dice: Array<{ expr: string }> = [];
+    ctx.sock.on('msg:broadcast', (p: { msg?: { type?: string; roll?: { expr: string } } }) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) dice.push(p.msg.roll);
+    });
+
+    const hpBefore = await monsterHp(ctx.roomId);
+    const res = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
+
+    expect(res.ok).toBe(true);
+    expect(res.result?.effectiveAc).toBe(15);
+    expect(typeof res.result?.hit).toBe('boolean');
+    expect(res.result?.steps.length ?? 0).toBeGreaterThan(0);
+
+    await sleep(500);
+    expect(dice.some((d) => d.expr.startsWith('1d20'))).toBe(true);
+    // 攻击是标准动作：无论中不中都应扣掉动作槽
+    expect((await pcSlots(ctx.roomId, ctx.memberId))?.actionUsed).toBe(true);
+
+    const hpAfter = await monsterHp(ctx.roomId);
+    if (res.result?.hit === true) {
+      expect(hpAfter).toBeLessThanOrEqual(hpBefore);
+      expect(res.result.damage).toBeGreaterThanOrEqual(0);
+    } else {
+      expect(hpAfter).toBe(hpBefore);
+      expect(res.result?.damage).toBe(0);
+    }
+    ctx.sock.close();
+  });
+
+  it('同一回合第二次攻击被拒（动作已经用过）', async () => {
+    const ctx = await setupCombat('攻击房2');
+    const first = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
+    expect(first.ok).toBe(true);
+    const second = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
+    expect(second.ok).toBe(false);
+    expect(second.message).toContain('动作已经用过');
+    ctx.sock.close();
+  });
+
+  it('不能攻击自己', async () => {
+    const ctx = await setupCombat('攻击房3');
+    const res = await attackAck(ctx.sock, { targetTokenId: `pc:${ctx.memberId}` });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('不能攻击自己');
+    ctx.sock.close();
+  });
+
+  it('目标不在场时被拒', async () => {
+    const ctx = await setupCombat('攻击房4');
+    const res = await attackAck(ctx.sock, { targetTokenId: 'mon:nobody' });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('地图上没有这个棋子');
+    ctx.sock.close();
+  });
+
+  it('非 Host 不能用别人的棋子攻击（权限闸）', async () => {
+    const ctx = await setupCombat('攻击房5');
+    const intruder = await connectPlayer(ctx.inviteCode, '路人');
+    const res = await attackAck(intruder, {
+      targetTokenId: ctx.monsterTokenId,
+      attackerTokenId: `pc:${ctx.memberId}`,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('只能用自己的棋子攻击');
+    intruder.close();
     ctx.sock.close();
   });
 });

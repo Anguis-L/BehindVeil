@@ -41,6 +41,7 @@ import { narrativeGuidanceOf } from '../domain/narrative/input.js';
 import type {
   AddMapMarkPayload,
   CombatActionPayload,
+  CombatAttackPayload,
   CombatDeathSavePayload,
   CombatKpTurnPayload,
   CombatStabilizePayload,
@@ -69,6 +70,8 @@ import { abilityModifier } from '../domain/dnd2024/progression.js';
 import { buildCombatSituation } from '../domain/combat/assessment.js';
 import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
 import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/attack.js';
+import { applyResolvedDamage, resolveAttack } from '../domain/combat/resolve-attack.js';
+import { conditionsOf } from '../domain/combat/condition-source.js';
 import {
   resolveDeathSave,
   stabilize,
@@ -79,7 +82,10 @@ import { chooseOption, generateOptions, attacksPerTurnOf } from '../domain/comba
 import { spendTokenAction } from '../domain/combat/action-economy.js';
 import {
   armorClassOf,
+  attackBonusOf,
+  damageExprOf,
   opportunityAttackers,
+  weaponOf,
   type OpportunityAttacker,
 } from '../domain/battlemap/opportunity.js';
 import type { LlmAdapter } from '../domain/llm.js';
@@ -412,6 +418,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'combat:action':
         await handleCombatAction(socket, payload as CombatActionPayload, ack);
+        return;
+      case 'combat:attack':
+        await handleCombatAttack(socket, payload as CombatAttackPayload, ack);
         return;
       case 'combat:stabilize':
         await handleCombatStabilize(socket, payload as CombatStabilizePayload, ack);
@@ -1477,6 +1486,228 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       return;
     }
     ack?.({ ok: true, outcome: resultOut });
+  }
+
+  /**
+   * 攻击（M20 / T-M20-04）：让**玩家侧**的攻击也走规则引擎。
+   *
+   * 为什么需要：在此之前玩家攻击只能靠 KP 发 `check` 指令（裸 `1d20+加值>=DC`，
+   * 且那个 DC = 目标 AC 是 LLM 给的），规则判定实际上交给了模型。
+   *
+   * 数值全部服务端现取：攻击加值 / 伤害骰式 / 武器伤害类型与射程 / 目标 AC 与状态 /
+   * 距离 / 回避标记；客户端只声明「打谁」。
+   *
+   * 顺序刻意如此：先判能不能打（`resolveAttack.blocked`）→ 扣动作槽并落板 → 再掷骰。
+   * 这样「全掩体 / 超射程 / 本回合动作已用」不会先掷出一颗无意义的骰。
+   */
+  async function handleCombatAttack(
+    socket: Socket,
+    data: CombatAttackPayload,
+    ack: Ack,
+  ): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    const isHost = me.role === 'host' || me.memberId === room.coHostMemberId;
+    const attackerId = data.attackerTokenId ?? tokenIdOfPc(me.memberId);
+    if (!isHost && attackerId !== tokenIdOfPc(me.memberId)) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '只能用自己的棋子攻击' });
+      return;
+    }
+    if (attackerId === data.targetTokenId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '不能攻击自己' });
+      return;
+    }
+    // 阵营口径与 opportunity.ts 一致：同前缀即同阵营（pc: 打 pc:、mon: 打 mon: 都算友方）
+    if (attackerId.startsWith('pc:') === data.targetTokenId.startsWith('pc:')) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '不能攻击友方' });
+      return;
+    }
+
+    const session = await readSession(layout, me.roomId, sessionId);
+    const rulebook = sessionRuleBook(session);
+    let failure: { message: string } | null = null;
+    let resultOut: unknown = null;
+
+    await enqueue(me.roomId, async () => {
+      let board = await boardFor(me.roomId, sessionId);
+      const map = board.map;
+      if (map === undefined) {
+        failure = { message: '当前没有地图，无法进行攻击判定' };
+        return;
+      }
+      const attackerToken = map.tokens.find((t) => t.id === attackerId);
+      if (attackerToken === undefined) {
+        failure = { message: `地图上没有这个棋子：${attackerId}` };
+        return;
+      }
+      const targetToken = map.tokens.find((t) => t.id === data.targetTokenId);
+      if (targetToken === undefined) {
+        failure = { message: `地图上没有这个棋子：${data.targetTokenId}` };
+        return;
+      }
+
+      const ftPerCell = map.grid.ftPerCell;
+      const cellsApart = (
+        a: { col: number; row: number },
+        b: { col: number; row: number },
+      ): number => Math.max(Math.abs(a.col - b.col), Math.abs(a.row - b.row));
+      const distanceFt = cellsApart(attackerToken.cell, targetToken.cell) * ftPerCell;
+
+      const attackerConditions = conditionsOf(board, map, attackerId);
+      const defenderConditions = conditionsOf(board, map, data.targetTokenId);
+      const weapon = weaponOf(board, attackerId);
+      const attackerDamageExpr = damageExprOf(board, attackerId);
+      const attackerIsPc = attackerId.startsWith('pc:');
+      // 远程近身劣势：5 尺内是否有敌对且未失能的棋子（这里只判距离与阵营；
+      // 怪物没有状态建模时视为未失能，与 planAttack 的既有口径一致）
+      const enemyWithin5ft = map.tokens.some((t) => {
+        if (t.id === attackerId) return false;
+        if (t.id.startsWith('pc:') === attackerIsPc) return false;
+        return cellsApart(attackerToken.cell, t.cell) * ftPerCell <= 5;
+      });
+      const targetMonster = data.targetTokenId.startsWith('mon:')
+        ? board.monsters?.[data.targetTokenId.slice('mon:'.length)]
+        : undefined;
+
+      const resolution = resolveAttack({
+        attacker: {
+          conditions: attackerConditions,
+          attackBonus: attackBonusOf(board, attackerId),
+          ...(attackerDamageExpr !== undefined ? { damageExpr: attackerDamageExpr } : {}),
+          ...(weapon?.damageType !== undefined ? { damageType: weapon.damageType } : {}),
+        },
+        defender: {
+          conditions: defenderConditions,
+          ac: armorClassOf(board, data.targetTokenId),
+          // 回避标记在这里接上：T-M20-08 让 planAttack 认识 dodging，这里把令牌上的状态喂进去
+          dodging: targetToken.slots?.dodging === true,
+          ...(targetMonster?.resistances !== undefined
+            ? { resistances: targetMonster.resistances }
+            : {}),
+          ...(targetMonster?.immunities !== undefined
+            ? { immunities: targetMonster.immunities }
+            : {}),
+          ...(targetMonster?.vulnerabilities !== undefined
+            ? { vulnerabilities: targetMonster.vulnerabilities }
+            : {}),
+        },
+        // 掩体来源是 T-M20-12（令牌级 cover 字段）；本工单先按无掩体处理
+        cover: 'none',
+        distanceFt,
+        reachFt: 5,
+        ...(weapon?.rangeFt !== undefined ? { ranged: weapon.rangeFt } : {}),
+        ...(enemyWithin5ft ? { enemyWithin5ft: true } : {}),
+      });
+      if (resolution.blocked !== undefined) {
+        failure = { message: resolution.blocked };
+        return;
+      }
+
+      // 攻击是一个标准动作：先扣槽落板，避免「骰掷完了才发现动作已用」
+      const spent = spendTokenAction(attackerToken, 'attack', attackerConditions);
+      if (!spent.ok) {
+        failure = { message: spent.message };
+        return;
+      }
+      const afterSlots = await commitBoard(me.roomId, sessionId, board, {
+        map: { ...map, tokens: map.tokens.map((t) => (t.id === attackerId ? spent.token : t)) },
+      });
+      if (afterSlots === null) {
+        failure = { message: '状态板已被他人更新，请重试' };
+        return;
+      }
+      board = afterSlots;
+
+      const attack = rollDice(resolution.attackExpr, { random, rulebook, kind: 'attack' });
+      const attackDice = await recordDice(me.roomId, sessionId, attack, { hidden: false });
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'dice',
+        roll: attackDice,
+        hidden: false,
+      });
+
+      const outcome = attack.check?.outcome;
+      const hit = outcome === 'success' || outcome === 'critical';
+      const isCrit = outcome === 'critical' || resolution.autoCritical;
+      const modeText =
+        resolution.mode === 'advantage'
+          ? '（优势）'
+          : resolution.mode === 'disadvantage'
+            ? '（劣势）'
+            : '';
+      const attackerName = attackerId.startsWith('pc:')
+        ? (board.pcs[attackerId.slice('pc:'.length)]?.sheet.playerName ?? attackerId)
+        : (board.monsters?.[attackerId.slice('mon:'.length)]?.name ?? attackerId);
+      const targetName = data.targetTokenId.startsWith('pc:')
+        ? (board.pcs[data.targetTokenId.slice('pc:'.length)]?.sheet.playerName ??
+          data.targetTokenId)
+        : (board.monsters?.[data.targetTokenId.slice('mon:'.length)]?.name ?? data.targetTokenId);
+
+      const notes: string[] = [
+        `攻击 ${targetName} ${isCrit ? '重击' : hit ? '命中' : '未命中'}${modeText}` +
+          `（${attack.total} vs AC ${resolution.effectiveAc}）`,
+      ];
+      if (resolution.reasons.length > 0) notes.push(`［${resolution.reasons.join('、')}］`);
+
+      let damageDealt = 0;
+      if (hit && resolution.damage !== undefined) {
+        const dmgExpr = isCrit ? resolution.damage.critExpr : resolution.damage.expr;
+        const dmgRoll = rollDice(dmgExpr, { random, rulebook });
+        const dmgDice = await recordDice(me.roomId, sessionId, dmgRoll, { hidden: false });
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'dice',
+          roll: dmgDice,
+          hidden: false,
+        });
+        // 抗性/免疫/易伤在这里结算；临时生命值留给 hpPatch（不要在这层再扣一次）
+        const applied = applyResolvedDamage(resolution, dmgRoll.total);
+        const effective = { ...dmgRoll, total: applied?.hpDamage ?? dmgRoll.total };
+        const planned = planDamage(board, data.targetTokenId, 'damage', effective);
+        if (planned.ok) {
+          const next = await commitBoard(me.roomId, sessionId, board, planned.patch);
+          if (next !== null) {
+            board = next;
+            damageDealt = planned.applied;
+            notes.push(`造成 ${planned.applied} 点伤害（${planned.before}→${planned.after}）`);
+            if (applied !== undefined && applied.steps.length > 0) {
+              notes.push(applied.steps.join('；'));
+            }
+          }
+        } else {
+          notes.push('目标已不在状态板上，伤害未结算');
+        }
+      }
+      resultOut = {
+        hit,
+        critical: isCrit,
+        effectiveAc: resolution.effectiveAc,
+        damage: damageDealt,
+        steps: resolution.steps,
+      };
+
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: `${attackerName}：${notes.join('；')}`,
+      });
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true, result: resultOut });
   }
 
   /**

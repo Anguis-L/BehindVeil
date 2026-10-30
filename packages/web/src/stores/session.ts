@@ -168,6 +168,26 @@ interface ClientToServerEvents {
     payload: { tokenId: string },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
   ) => void;
+  /**
+   * 攻击（M20 / T-M20-04）：声明「我用这个棋子打那个棋子」。
+   *
+   * 客户端**只声明打谁**——攻击加值、目标 AC、掩体、状态、距离、伤害类型与射程
+   * 全部由服务端从状态板与地图现取，掷骰与落血也在服务端完成。
+   */
+  'combat:attack': (
+    payload: { targetTokenId: string; attackerTokenId?: string },
+    ack?: (resp: {
+      ok?: boolean;
+      message?: string;
+      result?: {
+        hit: boolean;
+        critical: boolean;
+        effectiveAc: number;
+        damage: number;
+        steps: string[];
+      };
+    }) => void,
+  ) => void;
   'map:switch': (
     payload: { presetId?: string; libraryId?: string },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
@@ -567,6 +587,34 @@ export const useSessionStore = defineStore('session', {
     stabilize(tokenId: string, cb?: (resp: { ok?: boolean; message?: string }) => void): void {
       if (!this.activeSessionId) return;
       getSocket().emit('combat:stabilize', { tokenId }, cb);
+    },
+
+    /**
+     * 攻击（M20 / T-M20-04）：声明打谁，其余全由服务端裁决。
+     *
+     * `attackerTokenId` 缺省时服务端用调用者自己的角色；玩家只能用自己的棋子攻击。
+     */
+    attack(
+      targetTokenId: string,
+      attackerTokenId?: string,
+      cb?: (resp: {
+        ok?: boolean;
+        message?: string;
+        result?: {
+          hit: boolean;
+          critical: boolean;
+          effectiveAc: number;
+          damage: number;
+          steps: string[];
+        };
+      }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit(
+        'combat:attack',
+        attackerTokenId === undefined ? { targetTokenId } : { targetTokenId, attackerTokenId },
+        cb,
+      );
     },
 
     /** 切换地图（M17 续作，Host）：切到模组预设或切回会话地图库 */

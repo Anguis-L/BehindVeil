@@ -137,6 +137,10 @@ export function spawnMonsters(
       hp: { max, current: max },
       attackBonus: card.attackBonus,
       ...(card.damageExpr !== undefined ? { damageExpr: card.damageExpr } : {}),
+      // 伤害类型与 CR 也是「卡 → 实例」的单向拷贝：漏掉它们，抗性/免疫/易伤
+      // 判定在真实攻击路径上就永远拿不到伤害类型（见 T-M20-11）。
+      ...(card.damageType !== undefined ? { damageType: card.damageType } : {}),
+      ...(card.cr !== undefined ? { cr: card.cr } : {}),
       ...(card.notes !== undefined ? { notes: card.notes } : {}),
       cardId: card.id,
     };

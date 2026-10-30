@@ -46,6 +46,30 @@ export function tokenOf(map: BattleMapState, tokenId: string): TokenState | unde
   return map.tokens.find((t) => t.id === tokenId);
 }
 
+/** 该格是否困难地形；老地图没有 `difficultCells` 字段时一律按普通格（回归口径） */
+function isDifficultCell(map: BattleMapState, cell: Cell): boolean {
+  return map.difficultCells?.some((c) => c.col === cell.col && c.row === cell.row) ?? false;
+}
+
+/**
+ * 一次跳格的移动消耗（尺）。
+ *
+ * 困难地形口径（M22 / T-M22-04）：移动**进入**困难地形格时，该格按 2 倍尺数计入
+ * 本步消耗。规则书原文是「每尺移动消耗 2 尺」，这里按格粒度近似。
+ *
+ * 只对**终点格**判断，是因为本项目移动是**一次跳格**、不做逐格路径模拟
+ * （ADR-2026-10-28 明确排除寻路）：不知道实际走了哪条路线，就只能把中间格
+ * 按普通格算、起点格不计费。跳 N 格 = (N-1) 个普通格 + 终点格（普通 1 倍 / 困难 2 倍）。
+ */
+function moveCostFt(map: BattleMapState, from: Cell, to: Cell): number {
+  const ftPerCell = map.grid.ftPerCell;
+  const cells = distanceFt(from, to, ftPerCell) / ftPerCell;
+  // 原地不动：起点格不计费（否则站在困难地形上「不动」也要扣尺）
+  if (cells <= 0) return 0;
+  const destFactor = isDifficultCell(map, to) ? 2 : 1;
+  return (cells - 1 + destFactor) * ftPerCell;
+}
+
 /**
  * 初始化地图：把 PC 与怪物摆到默认阵位。
  *
@@ -127,7 +151,10 @@ export function moveToken(
     return { ok: false, reason: 'occupied', message: '目标格已被其他棋子占据' };
   }
 
-  const ft = distanceFt(token.cell, to, map.grid.ftPerCell);
+  // 本步消耗（M22 / T-M22-04）：进入困难地形格时该格按 2 倍计费。
+  // 只对**终点格**判断——本项目移动是一次跳格、不做逐格路径模拟（ADR 已排除寻路），
+  // 中间格按普通格算、起点格不计费（见 moveCostFt 的注释）。
+  const ft = moveCostFt(map, token.cell, to);
   // 疾走加成（M20 / T-M20-06）：行动经济把额外移动力记在令牌的 `slots.dashBonusFt` 上，
   // 但这块逻辑从落地起就没被读过——「疾走」只消耗了动作，一步也没多走（实测）。
   // 老存档的令牌没有 slots 字段，缺省为 0，行为与改造前一致。
