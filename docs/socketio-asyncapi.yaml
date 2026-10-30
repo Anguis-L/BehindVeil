@@ -17,6 +17,13 @@ asyncapi: 3.0.0
 #   planned      = 契约已定，代码未落（M3+ 才轮到）
 #
 # 最近一次回写：2026-09-25（M1 网关落地、M2 KP 预览落地）
+#
+# 2026-10-30 回写（T-M23-05）：补 M17–M22 上线但此前没进文档的 12 个入站事件——
+#   map:create / map:move / map:reveal / map:travel / map:add-mark / map:switch（战术地图，M17）
+#   combat:kp-turn / combat:attack / combat:action / combat:condition /
+#   combat:death-save / combat:stabilize（战斗交互，M18–M21）
+#   这批事件全在 `packages/shared/src/protocol.ts` 的 CLIENT_EVENTS 白名单里、
+#   网关 `gateway/socket.ts` 已接；此前只存在于代码与前端 store，契约文档缺失。
 # =============================================================================
 
 info:
@@ -69,6 +76,10 @@ info:
     | `state:update` / `state:snapshot` / `state:broadcast` | implemented（M5） |
     | `kp:metrics` → `kp:metricsResult` | implemented（M6） |
     | `narration:delta` / `narration:done` | implemented（M3） |
+    | `map:create` / `map:move` / `map:reveal` / `map:travel` / `map:add-mark` / `map:switch` | implemented（M17） |
+    | `combat:kp-turn` | implemented（M18） |
+    | `combat:attack` / `combat:action` / `combat:death-save` / `combat:stabilize` | implemented（M19–M20） |
+    | `combat:condition` | implemented（M21） |
 
 servers:
   local:
@@ -253,6 +264,302 @@ channels:
     messages:
       request:
         $ref: '#/components/messages/KpMetrics'
+
+  # ---- 战术地图（M17，2026-10-30 回写）----
+
+  mapCreate:
+    address: map:create
+    title: 创建 / 替换战术地图
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M17）。
+
+      - 非 Host/副 Host → ack + `error:app` 双路回 `E-ROOM-01`「仅 Host/副 Host 可建图」
+      - 未开团 → `E-ROOM-01`「尚未开团，无法建图」
+      - **令牌不在这里传**：服务端按当前状态板自动摆位（PC 左侧、怪物右侧），
+        客户端只决定底图与格数——避免「前端自己算位置」的两份真相
+      - 二选一：要么给模组预设 `presetId`，要么同时给 `asset` / `cols` / `rows`
+        （两个都给或都不给 → payload 校验不过 → 直接断连，见「双向 Zod」）
+      - 预设找不到 → ack `E-MOD-01`
+      - 成功后广播 `state:broadcast`
+
+      **ack**：`{ ok: true }` 或 `{ ok: false, code, message }`。
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      create:
+        $ref: '#/components/messages/MapCreate'
+
+  mapMove:
+    address: map:move
+    title: 移动棋子
+    description: |
+      客户端 → 服务端，**本人或 Host/副 Host**（M17）。
+
+      - 玩家只能挪自己的棋子（`pc:<自己的 memberId>`）；Host/副 Host 可挪任意
+        → 否则 `E-ROOM-01`「只能移动自己的棋子」
+      - 未开团 → `E-ROOM-01`「尚未开团」；当前没有地图 → 同码
+      - 出界 / 占位 / 移动预算不足 → 域层拒绝，消息进 ack 与 `error:app`
+      - `force`（越过移动预算）**只认 Host**，普通玩家传了会被忽略
+      - `disengage` 同理**只认 Host 当临场豁免**；免借机攻击的正当途径是
+        令牌 `slots.disengaged`（真花过「撤离」动作，见 `combat:action`）
+      - 陷阱：落到危险格时**服务端自己掷豁免**并结算伤害（不走 LLM），
+        顺序是「先落盘地图 → 再结算」，否则豁免成功时位置不保存
+      - 借机攻击：按移动前的位置判定谁会打，落盘后逐条结算（反应槽不够的跳过）
+      - 成功后广播 `state:broadcast`；触发陷阱/借机时另发 `msg:broadcast`（system/notice）
+
+      **ack**：`{ ok: true }` 或 `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      move:
+        $ref: '#/components/messages/MapMove'
+
+  mapReveal:
+    address: map:reveal
+    title: 揭示 / 隐藏危险物
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M17）。
+
+      - 非 Host/副 Host → `E-ROOM-01`「仅 Host/副 Host 可揭示陷阱」
+      - 未开团 → `E-ROOM-01`「尚未开团」
+      - `revealed` 缺省为 true；未揭示的危险物在玩家端不显示
+      - 成功后广播 `state:broadcast`
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      reveal:
+        $ref: '#/components/messages/MapReveal'
+
+  mapTravel:
+    address: map:travel
+    title: 前往兴趣点（切场景）
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M17 城镇交互）。
+
+      - 非 Host/副 Host → `E-ROOM-01`「仅 Host/副 Host 可切换地点」
+      - 未开团 → `E-ROOM-01`「尚未开团」
+      - 切换场景名（`poi.sceneName` 缺省取 `poi.name`）并记一条事实（去重）
+      - 地图上没有这个地点 → ack `E-ROOM-01`
+      - 城镇里的「逛街 / 打听消息」仍走正常对话与检定，本事件只负责「到了哪」
+
+      权限理由：切地点会改场景（影响所有人看到的当前场景与 KP 上下文），属主持职责；
+      玩家想过去就用棋子移动，到了之后由 Host 点「前往」。
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      travel:
+        $ref: '#/components/messages/MapTravel'
+
+  mapAddMark:
+    address: map:add-mark
+    title: 在地图上加标记（地点 / 陷阱）
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M17 续作）。
+
+      为什么不做「预置坐标」：坐标必须对着图摆，凭空写会摆错，摆错的陷阱比没有更糟。
+      所以预设只给网格与底图，标记由 Host 在界面点着加。
+
+      - 非 Host/副 Host → `E-ROOM-01`「仅 Host/副 Host 可编辑地图标记」
+      - 未开团 → `E-ROOM-01`「尚未开团」
+      - 没有地图 → `E-ROOM-01`；坐标超出地图范围 → 同码
+      - `kind=hazard` 时可带 `dc` / `saveAbility` / `damageExpr` / `halfOnSuccess`；
+        `kind=poi` 时可带 `sceneName` / `hint`
+      - 成功后广播 `state:broadcast`
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      addMark:
+        $ref: '#/components/messages/MapAddMark'
+
+  mapSwitch:
+    address: map:switch
+    title: 切换地图（模组预设 / 会话地图库）
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M17 续作）。
+
+      - 非 Host/副 Host → `E-ROOM-01`「仅 Host/副 Host 可切换地图」
+      - 未开团 → `E-ROOM-01`「尚未开团」；会话不存在 → `E-ROOM-01`「会话不存在」
+      - `presetId` 与 `libraryId` **严格二选一**（都给或都不给 → payload 校验不过 → 断连）
+      - 预设找不到 → ack `E-MOD-01`；地图库里没有该图 → ack `E-ROOM-01`
+      - 切换会把**当前地图连同陷阱 / 地点标记存进会话地图库**，切回时标记还在；
+        棋子按新图重新摆位（换图本来就是重新布阵，保留旧坐标没有意义）
+      - 成功后广播 `state:broadcast`
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      switch:
+        $ref: '#/components/messages/MapSwitch'
+
+  # ---- 战斗交互（M18–M21，2026-10-30 回写）----
+
+  combatKpTurn:
+    address: combat:kp-turn
+    title: 让 KP 为某只怪物执行一个战斗回合
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M18）。
+
+      不带 `tokenId` 时取先攻表当前行动者（必须是怪物）。服务端会：
+
+      1. 评估态势（血量 / 距离 / 敌我 / 士气）；
+      2. 生成候选战术并按规则打分；
+      3. 执行得分最高的一项（移动 + 攻击 + 伤害），掷骰走既有审计通道；
+      4. 把候选列表回给调用方，供 Host 改选（`optionId` 指定某条候选）。
+
+      **边界：坐标与命中都不由 LLM 决定。** LLM 只是「选哪条路」的执行器，
+      位置由域层算、骰子由服务端掷（见 ADR-2026-10-28 与 M18 设计）。
+
+      - 非 Host/副 Host → `E-ROOM-01`「仅 Host/副 Host 可驱动怪物回合」
+      - 未开团 → `E-ROOM-01`「尚未开团」
+      - 当前没有地图 / 场上没有可行动的怪物 / 没有可执行战术 → ack `E-ROOM-01`
+      - 指定了不存在的 `optionId` → ack `E-ROOM-01`「没有这个候选」
+
+      **ack**：`{ ok: true, plan: { actorTokenId, option, options } }` 或
+      `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M18
+    messages:
+      kpTurn:
+        $ref: '#/components/messages/CombatKpTurn'
+    x-ack:
+      $ref: '#/components/schemas/CombatKpTurnAck'
+
+  combatAttack:
+    address: combat:attack
+    title: 发起一次攻击
+    description: |
+      客户端 → 服务端，**攻击者本人或 Host/副 Host**（M20 / T-M20-04）。
+
+      为什么需要：在此之前**玩家侧的攻击根本不过引擎**——只能靠 KP 发 `check` 指令，
+      骰式是裸 `1d20+加值>=DC`，而那个 DC（= 目标 AC）是 LLM 给的。这直接违背
+      「叙事交给 LLM，规则交给代码」。
+
+      本事件里客户端**只能声明打谁**：攻击加值、伤害骰式、武器伤害类型与射程、
+      目标 AC 与掩体、双方结构化状态、距离、回避标记，全部由服务端从状态板与地图现取，
+      再交给 `resolveAttack` 算出「该怎么掷」，掷骰与落血也在服务端完成。
+
+      - 非 Host 且攻击者不是自己的棋子 → `E-ROOM-01`「只能用自己的棋子攻击」
+      - 攻击自己 → `E-ROOM-01`「不能攻击自己」；同前缀（pc 打 pc / mon 打 mon）
+        → `E-ROOM-01`「不能攻击友方」
+      - 未开团 / 没有地图 / 棋子不在图上 → `E-ROOM-01`
+      - 成功后广播 `state:broadcast`，并追加 dice 消息（攻击骰、命中时的伤害骰）
+        与一条 system/notice 战报
+
+      **ack**：`{ ok: true, result: { hit, critical, effectiveAc, damage, steps } }` 或
+      `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M20
+    messages:
+      attack:
+        $ref: '#/components/messages/CombatAttack'
+    x-ack:
+      $ref: '#/components/schemas/CombatAttackAck'
+
+  combatAction:
+    address: combat:action
+    title: 执行一个标准动作（行动经济）
+    description: |
+      客户端 → 服务端，**本人或 Host/副 Host**（M19 续作）。
+
+      服务端按令牌的回合资源槽校验（动作 / 附赠动作是否已用、是否失能），
+      把效果落到地图令牌：
+
+      - 疾走 → 加移动力（`dashBonusFt`）
+      - 撤离 → 免借机攻击（`disengaged`）
+      - 回避 → 给攻击方劣势标记（`dodging`）
+
+      然后广播状态板。**掷骰类动作（攻击 / 施法）不走这里**——那些走
+      `combat:attack` 或既有检定链路。
+
+      - 非 Host 且令牌不是自己的 → `E-ROOM-01`「只能操作自己的棋子」
+      - 未开团 → `E-ROOM-01`「尚未开团」；没有地图 → 同码
+      - 动作槽已用 / 失能 / 未知动作名 → ack `E-ROOM-01`（域层给的理由）
+
+      **ack**：`{ ok: true, note }` 或 `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M19
+    messages:
+      action:
+        $ref: '#/components/messages/CombatAction'
+    x-ack:
+      $ref: '#/components/schemas/CombatAck'
+
+  combatCondition:
+    address: combat:condition
+    title: 施加 / 解除结构化状态
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M21 / T-M21-07）。
+
+      状态的两处来源是历史原因（PC 在状态板 `pcs[k].conditions`、怪物在地图令牌
+      `tokens[].conditions`），本事件把「往哪写」收敛到网关一处，Host 不必再手改
+      `state:update`。`condition` 带 `id` 才参与机制计算；只有 `label` 的自由文本
+      （KP 随手写的）照旧保留。
+
+      - 非 Host/副 Host → `E-ROOM-01`「仅 Host/副 Host 可施加/解除状态」
+      - 未开团 → `E-ROOM-01`「尚未开团」
+      - `op=remove` 且 `condition` 既没有 `id` 也没有非空 `label` → payload 校验不过（断连）
+      - 找不到角色 / 没有地图 / 找不到棋子 → ack `E-ROOM-01`
+      - `apply` 时同 id（无 id 时同 label）已存在则**替换**而不是重复追加；
+        超过 20 条时丢弃最早的一条
+      - 落板走乐观锁，冲突 → ack `E-ROOM-01`「状态板已被他人更新，请重试」
+
+      **ack**：`{ ok: true }` 或 `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M21
+    messages:
+      condition:
+        $ref: '#/components/messages/CombatCondition'
+    x-ack:
+      $ref: '#/components/schemas/CombatAck'
+
+  combatDeathSave:
+    address: combat:death-save
+    title: 掷一次死亡豁免
+    description: |
+      客户端 → 服务端，**角色本人或 Host / 副 Host**（M19 续作）。
+
+      死亡豁免是**纯 1d20**（与任何属性值无关），由服务端 CSPRNG 掷出并落审计流水；
+      不接受任何加值输入。nat1 记两次失败、nat20 恢复 1 点生命值，计数与死亡标记落在
+      角色卡的 `deathSaves` 上。
+
+      - `tokenId` 缺省取调用者自己的角色；不是 `pc:` 前缀 → `E-ROOM-01`「死亡豁免只适用于角色」
+      - 非 Host 且不是自己的角色 → `E-ROOM-01`「只能为自己的角色掷死亡豁免」
+      - 未开团 → `E-ROOM-01`；找不到角色或不是 5e 卡 / 生命值 > 0 / 已死亡 → 同码
+      - 成功后广播 `state:broadcast`，并追加 dice 消息与 system/notice 战报
+
+      **ack**：`{ ok: true, outcome: { kind, state, note } }` 或
+      `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M19
+    messages:
+      deathSave:
+        $ref: '#/components/messages/CombatDeathSave'
+    x-ack:
+      $ref: '#/components/schemas/CombatDeathSaveAck'
+
+  combatStabilize:
+    address: combat:stabilize
+    title: 协助急救（稳定 0 血角色的伤势）
+    description: |
+      客户端 → 服务端，**任意成员**（M19 续作）。
+
+      协助动作 + DC 10 感知（医药）检定：掷骰由服务端完成（掷骰者自己的角色卡上
+      「医药」技能值，查不到按 +0）。成功后标记 `stable`（不再掷死亡豁免，但仍昏迷）。
+
+      - `tokenId` 必须是 `pc:<key>` → 否则 `E-ROOM-01`「协助急救只适用于角色」
+      - 未开团 → `E-ROOM-01`「尚未开团」
+      - 找不到角色或不是 5e 卡 / 目标生命值 > 0 / 目标已死亡 → ack `E-ROOM-01`
+      - **检定失败不是错误**：ack 仍是 `{ ok: false }`，但 `message` 是「医药检定失败
+        （掷值 < 10）」这类业务说明，且服务端会追加一条 system/notice
+      - 成功时广播 `state:broadcast`
+
+      **ack**：`{ ok: boolean, message: string }`。
+    x-status: implemented
+    x-milestone: M19
+    messages:
+      stabilize:
+        $ref: '#/components/messages/CombatStabilize'
+    x-ack:
+      $ref: '#/components/schemas/CombatStabilizeAck'
 
   msgBroadcast:
     address: msg:broadcast
@@ -441,6 +748,128 @@ operations:
     x-status: implemented
     messages:
       - $ref: '#/channels/kpMetrics/messages/request'
+
+  # ---- 战术地图（M17，2026-10-30 回写）----
+  mapCreate.send:
+    action: send
+    channel: { $ref: '#/channels/mapCreate' }
+    title: 创建战术地图
+    summary: Host/副 Host；预设或 asset+cols+rows 二选一；令牌由服务端摆位
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      - $ref: '#/channels/mapCreate/messages/create'
+
+  mapMove.send:
+    action: send
+    channel: { $ref: '#/channels/mapMove' }
+    title: 移动棋子
+    summary: 本人或 Host/副 Host；陷阱豁免与借机攻击由服务端结算
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      - $ref: '#/channels/mapMove/messages/move'
+
+  mapReveal.send:
+    action: send
+    channel: { $ref: '#/channels/mapReveal' }
+    title: 揭示/隐藏危险物
+    summary: Host/副 Host
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      - $ref: '#/channels/mapReveal/messages/reveal'
+
+  mapTravel.send:
+    action: send
+    channel: { $ref: '#/channels/mapTravel' }
+    title: 前往兴趣点
+    summary: Host/副 Host；切场景 + 记事实
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      - $ref: '#/channels/mapTravel/messages/travel'
+
+  mapAddMark.send:
+    action: send
+    channel: { $ref: '#/channels/mapAddMark' }
+    title: 加地图标记
+    summary: Host/副 Host；地点或陷阱，坐标由 Host 点格子录入
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      - $ref: '#/channels/mapAddMark/messages/addMark'
+
+  mapSwitch.send:
+    action: send
+    channel: { $ref: '#/channels/mapSwitch' }
+    title: 切换地图
+    summary: Host/副 Host；presetId 与 libraryId 二选一，当前图归档进会话地图库
+    x-status: implemented
+    x-milestone: M17
+    messages:
+      - $ref: '#/channels/mapSwitch/messages/switch'
+
+  # ---- 战斗交互（M18–M21，2026-10-30 回写）----
+  combatKpTurn.send:
+    action: send
+    channel: { $ref: '#/channels/combatKpTurn' }
+    title: 驱动怪物回合
+    summary: Host/副 Host；态势评估 + 战术打分 + 执行一项，候选列表回给调用方
+    x-status: implemented
+    x-milestone: M18
+    messages:
+      - $ref: '#/channels/combatKpTurn/messages/kpTurn'
+
+  combatAttack.send:
+    action: send
+    channel: { $ref: '#/channels/combatAttack' }
+    title: 发起攻击
+    summary: 攻击者本人或 Host/副 Host；客户端只声明打谁，骰式与落血全在服务端
+    x-status: implemented
+    x-milestone: M20
+    messages:
+      - $ref: '#/channels/combatAttack/messages/attack'
+
+  combatAction.send:
+    action: send
+    channel: { $ref: '#/channels/combatAction' }
+    title: 执行标准动作
+    summary: 本人或 Host/副 Host；消耗动作槽并落疾走/撤离/回避等效果
+    x-status: implemented
+    x-milestone: M19
+    messages:
+      - $ref: '#/channels/combatAction/messages/action'
+
+  combatCondition.send:
+    action: send
+    channel: { $ref: '#/channels/combatCondition' }
+    title: 施加/解除结构化状态
+    summary: Host/副 Host；PC 写状态板、怪物写地图令牌
+    x-status: implemented
+    x-milestone: M21
+    messages:
+      - $ref: '#/channels/combatCondition/messages/condition'
+
+  combatDeathSave.send:
+    action: send
+    channel: { $ref: '#/channels/combatDeathSave' }
+    title: 掷死亡豁免
+    summary: 角色本人或 Host/副 Host；纯 1d20，服务端掷骰并落审计
+    x-status: implemented
+    x-milestone: M19
+    messages:
+      - $ref: '#/channels/combatDeathSave/messages/deathSave'
+
+  combatStabilize.send:
+    action: send
+    channel: { $ref: '#/channels/combatStabilize' }
+    title: 协助急救
+    summary: 任意成员；DC10 医药检定由服务端掷，成功则标记 stable
+    x-status: implemented
+    x-milestone: M19
+    messages:
+      - $ref: '#/channels/combatStabilize/messages/stabilize'
 
   # ---- 服务端 → 客户端 ----
   msgBroadcast.receive:
@@ -774,6 +1203,401 @@ components:
         - name: 指定会话（复播旧团时看历史团的数据）
           payload:
             sessionId: s_01J9Z8Y7X6
+
+    # ---- 战术地图（M17，2026-10-30 回写）----
+
+    MapCreate:
+      name: mapCreate
+      title: 创建 / 替换战术地图请求
+      payload:
+        type: object
+        description: |
+          二选一：要么给 `presetId`（用模组预设，其余网格参数可省），
+          要么同时给 `asset` / `cols` / `rows`（自己指定底图与格数）。
+          两个都给或都不给 → payload 校验不过 → **直接断连**（TDD §8）。
+        properties:
+          presetId:
+            type: string
+            minLength: 1
+            maxLength: 40
+            description: 模组内地图预设 id（预设自带底图与网格）
+            examples: [cragmaw-castle]
+          name:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 地图显示名
+            examples: [鸦爪堡]
+          asset:
+            type: string
+            minLength: 1
+            maxLength: 200
+            description: 模组内资源路径（经 `GET /modules/{id}/assets/*` 取图）
+            examples: ['maps/Cragmaw Castle.webp']
+          cols:
+            type: integer
+            minimum: 4
+            maximum: 80
+            description: 横向格数
+          rows:
+            type: integer
+            minimum: 4
+            maximum: 60
+            description: 纵向格数
+          ftPerCell:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 5
+            description: 一格多少尺（5 为 5e 标准）
+          hazards:
+            type: array
+            maxItems: 60
+            description: 危险物 / 陷阱（调用方传的会覆盖预设，允许开团前微调）
+            items:
+              $ref: '#/components/schemas/MapHazard'
+          pois:
+            type: array
+            maxItems: 40
+            description: 兴趣点（地点 / 地城入口 / 可交互对象）
+            items:
+              $ref: '#/components/schemas/MapPoi'
+      examples:
+        - name: 用模组预设
+          payload:
+            presetId: cragmaw-castle
+        - name: 自备底图与网格
+          payload:
+            name: 鸦爪堡
+            asset: maps/Cragmaw Castle.webp
+            cols: 24
+            rows: 18
+            ftPerCell: 5
+
+    MapMove:
+      name: mapMove
+      title: 移动棋子请求
+      payload:
+        type: object
+        properties:
+          tokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 棋子 id：`pc:<memberId>` / `mon:<monsterId>`
+            examples: ['pc:m_alice']
+          to:
+            $ref: '#/components/schemas/Cell'
+          force:
+            type: boolean
+            description: 越过移动预算（**仅 Host 生效**，临场裁决）
+            default: false
+          disengage:
+            type: boolean
+            description: |
+              本次移动不触发借机攻击（**仅 Host 可当临场豁免用**）。
+              普通玩家的免借机只能靠真花过「撤离」动作（令牌 `slots.disengaged`）。
+            default: false
+        required: [tokenId, to]
+      examples:
+        - name: 玩家挪自己的棋子
+          payload:
+            tokenId: 'pc:m_alice'
+            to: { col: 5, row: 3 }
+        - name: Host 越过预算挪怪
+          payload:
+            tokenId: 'mon:goblin-1'
+            to: { col: 9, row: 2 }
+            force: true
+
+    MapReveal:
+      name: mapReveal
+      title: 揭示 / 隐藏危险物请求
+      payload:
+        type: object
+        properties:
+          hazardId:
+            type: string
+            minLength: 1
+            maxLength: 40
+            description: 危险物 id（地图 hazards 里的 id）
+            examples: [trap-1]
+          revealed:
+            type: boolean
+            default: true
+            description: true=对玩家揭示、false=重新隐藏
+        required: [hazardId]
+      examples:
+        - name: 揭示陷阱
+          payload:
+            hazardId: trap-1
+            revealed: true
+
+    MapTravel:
+      name: mapTravel
+      title: 前往兴趣点请求
+      payload:
+        type: object
+        properties:
+          poiId:
+            type: string
+            minLength: 1
+            maxLength: 40
+            description: 兴趣点 id（地图 pois 里的 id）
+            examples: [poi-phandalin]
+        required: [poiId]
+      examples:
+        - name: 前往凡达林
+          payload:
+            poiId: poi-phandalin
+
+    MapAddMark:
+      name: mapAddMark
+      title: 加地图标记请求
+      payload:
+        type: object
+        properties:
+          kind:
+            type: string
+            enum: [poi, hazard]
+            description: poi=地点/可交互对象、hazard=陷阱/危险
+          name:
+            type: string
+            minLength: 1
+            maxLength: 60
+            examples: [松动的石板]
+          cell:
+            $ref: '#/components/schemas/Cell'
+          dc:
+            type: integer
+            minimum: 1
+            maximum: 30
+            description: hazard 专用：触发时的察觉/豁免 DC
+          saveAbility:
+            type: string
+            enum: [str, dex, con, int, wis, cha]
+            description: hazard 专用：触发时要求哪种豁免
+          damageExpr:
+            type: string
+            maxLength: 40
+            description: hazard 专用：失败时的伤害骰式（服务端掷）
+            examples: [1d6]
+          halfOnSuccess:
+            type: boolean
+            description: hazard 专用：豁免成功时伤害减半（缺省=成功则完全躲开）
+          sceneName:
+            type: string
+            maxLength: 60
+            description: poi 专用：前往后要切换到的场景名（缺省取 name）
+          hint:
+            type: string
+            maxLength: 200
+            description: 一句话说明（展示用）
+        required: [kind, name, cell]
+      examples:
+        - name: 加一个陷阱
+          payload:
+            kind: hazard
+            name: 松动的石板
+            cell: { col: 7, row: 4 }
+            dc: 12
+            saveAbility: dex
+            damageExpr: 1d6
+            halfOnSuccess: true
+        - name: 加一个地点
+          payload:
+            kind: poi
+            name: 凡达林
+            cell: { col: 3, row: 2 }
+            sceneName: 凡达林
+            hint: 镇子不大，但该有的都有。
+
+    MapSwitch:
+      name: mapSwitch
+      title: 切换地图请求
+      payload:
+        type: object
+        description: |
+          `presetId` 与 `libraryId` **严格二选一**（都给或都不给 → 校验不过 → 断连）。
+          切换会把当前地图（连同陷阱 / 地点标记）归档进会话地图库，切回时标记还在。
+        properties:
+          presetId:
+            type: string
+            minLength: 1
+            maxLength: 40
+            description: 切到模组预设
+            examples: [wave-echo-cave]
+          libraryId:
+            type: string
+            minLength: 1
+            maxLength: 40
+            description: 切回会话地图库里存过的某张图
+            examples: [map-cragmaw-castle]
+      examples:
+        - name: 切到预设
+          payload:
+            presetId: wave-echo-cave
+        - name: 切回地图库
+          payload:
+            libraryId: map-cragmaw-castle
+
+    # ---- 战斗交互（M18–M21，2026-10-30 回写）----
+
+    CombatKpTurn:
+      name: combatKpTurn
+      title: 驱动怪物回合请求
+      payload:
+        type: object
+        properties:
+          tokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 指定怪物令牌；缺省取先攻表当前行动者（必须是怪物）
+            examples: ['mon:goblin-1']
+          optionId:
+            type: string
+            minLength: 1
+            maxLength: 40
+            description: 强制指定候选（Host 改选）；缺省取最高分
+            examples: [opt-attack-goblin-1]
+      examples:
+        - name: 让当前行动怪物自己决定
+          payload: {}
+        - name: 指定怪物并强制某条候选
+          payload:
+            tokenId: 'mon:goblin-1'
+            optionId: opt-attack-goblin-1
+
+    CombatAttack:
+      name: combatAttack
+      title: 发起攻击请求
+      payload:
+        type: object
+        description: |
+          客户端**只能声明打谁**。攻击加值、伤害骰式、武器伤害类型与射程、目标 AC 与
+          掩体、双方结构化状态、距离、回避标记，全部由服务端从状态板与地图现取。
+        properties:
+          targetTokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 目标令牌：`pc:<memberId>` / `mon:<monsterId>`
+            examples: ['mon:goblin-1']
+          attackerTokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 攻击者令牌；缺省取调用者自己的角色
+            examples: ['pc:m_alice']
+        required: [targetTokenId]
+      examples:
+        - name: 玩家打怪
+          payload:
+            targetTokenId: 'mon:goblin-1'
+        - name: Host 指定怪物打玩家
+          payload:
+            attackerTokenId: 'mon:goblin-1'
+            targetTokenId: 'pc:m_alice'
+
+    CombatAction:
+      name: combatAction
+      title: 执行标准动作请求
+      payload:
+        type: object
+        properties:
+          tokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 执行者令牌；缺省取调用者自己的令牌
+            examples: ['pc:m_alice']
+          action:
+            type: string
+            minLength: 1
+            maxLength: 20
+            description: |
+              动作类型：attack / dash / disengage / dodge / help / hide / influence /
+              magic / ready / search / study / utilize / grapple / shove。
+              掷骰类动作（attack / magic）请改走 `combat:attack` 或检定链路。
+            examples: [dodge]
+        required: [action]
+      examples:
+        - name: 回避
+          payload:
+            action: dodge
+        - name: Host 让怪物疾走
+          payload:
+            tokenId: 'mon:goblin-1'
+            action: dash
+
+    CombatCondition:
+      name: combatCondition
+      title: 施加 / 解除结构化状态请求
+      payload:
+        type: object
+        properties:
+          op:
+            type: string
+            enum: [apply, remove]
+            description: apply=施加/覆盖；remove=解除
+          tokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 目标令牌：`pc:<memberId>` / `mon:<monsterId>`
+            examples: ['pc:m_alice']
+          condition:
+            $ref: '#/components/schemas/ConditionState'
+        required: [op, tokenId, condition]
+      examples:
+        - name: 给角色加倒地
+          payload:
+            op: apply
+            tokenId: 'pc:m_alice'
+            condition: { id: prone, label: 倒地 }
+        - name: 解除震慑
+          payload:
+            op: remove
+            tokenId: 'mon:goblin-1'
+            condition: { id: stunned, label: 震慑 }
+
+    CombatDeathSave:
+      name: combatDeathSave
+      title: 掷死亡豁免请求
+      payload:
+        type: object
+        properties:
+          tokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 角色令牌；缺省取调用者自己的角色。必须是 `pc:<key>`
+            examples: ['pc:m_alice']
+      examples:
+        - name: 为自己的角色掷
+          payload: {}
+        - name: Host 代掷
+          payload:
+            tokenId: 'pc:m_alice'
+
+    CombatStabilize:
+      name: combatStabilize
+      title: 协助急救请求
+      payload:
+        type: object
+        properties:
+          tokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 要稳定的目标（必须是 0 血的 5e 角色卡，`pc:<key>`）
+            examples: ['pc:m_alice']
+        required: [tokenId]
+      examples:
+        - name: 稳定队友
+          payload:
+            tokenId: 'pc:m_alice'
 
     # ---- 服务端 → 客户端 ----
 
@@ -1553,3 +2377,312 @@ components:
           items:
             $ref: '#/components/schemas/LlmMessage'
       required: [stages, messages]
+
+    # ---- 战术地图 / 战斗交互的辅助类型（2026-10-30 回写，T-M23-05）----
+
+    Cell:
+      type: object
+      description: 方格坐标（`col` / `row` 从 0 开始，一格 = 地图 `grid.ftPerCell` 尺，默认 5）
+      properties:
+        col:
+          type: integer
+          minimum: 0
+          description: 横向格号（0 起）
+        row:
+          type: integer
+          minimum: 0
+          description: 纵向格号（0 起）
+      required: [col, row]
+
+    ConditionState:
+      type: object
+      description: |
+        结构化状态（`shared/src/combat-rules.ts` 的 `ConditionStateSchema`）。
+        **带 `id` 才参与机制计算**；只有 `label` 的自由文本（KP 随手写的）照旧保留。
+        `apply` 时同 id（无 id 时同 label）已存在则替换；超过 20 条丢弃最早一条。
+      properties:
+        id:
+          type: string
+          description: |
+            规则书状态 id（如 prone / stunned / paralyzed / grappled / unconscious…）。
+            缺省表示自由文本状态，不参与机制计算。
+          examples: [prone]
+        label:
+          type: string
+          maxLength: 60
+          description: 展示文案（中文）
+          examples: [倒地]
+        sourceTokenId:
+          type: string
+          maxLength: 80
+          description: 来源令牌（谁施加的，用于魅惑/恐慌等「对源」判定）
+        rounds:
+          type: integer
+          minimum: 0
+          maximum: 99
+          description: 剩余回合（缺省=不自动结束，由 Host/KP 手动解除）
+        level:
+          type: integer
+          minimum: 1
+          maximum: 6
+          description: 力竭等级（仅 exhaustion 用）
+      required: [label]
+
+    MapHazard:
+      type: object
+      description: 危险物 / 陷阱（格子级；`revealed=false` 时玩家端不显示）
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 40
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+        kind:
+          type: string
+          enum: [trap, hazard, secret]
+          default: trap
+        cell:
+          $ref: '#/components/schemas/Cell'
+        dc:
+          type: integer
+          minimum: 1
+          maximum: 30
+          description: 踩到时的察觉/豁免 DC（缺省则只叙述不掷骰）
+        saveAbility:
+          type: string
+          enum: [str, dex, con, int, wis, cha]
+          description: 触发时要求哪种豁免
+        damageExpr:
+          type: string
+          maxLength: 40
+          description: 失败时的伤害骰式（服务端掷）
+          examples: [1d6]
+        halfOnSuccess:
+          type: boolean
+          description: 豁免成功时伤害减半；缺省/undefined = 成功则完全躲开
+        revealed:
+          type: boolean
+          default: false
+          description: 是否已对玩家揭示
+        spent:
+          type: boolean
+          default: false
+          description: 一次性陷阱：触发后失效
+      required: [id, name, cell]
+
+    MapPoi:
+      type: object
+      description: 兴趣点（城镇里的地点、地城入口、可交互对象）
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 40
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+        kind:
+          type: string
+          enum: [town, location, entrance, object]
+          default: location
+        cell:
+          $ref: '#/components/schemas/Cell'
+        sceneName:
+          type: string
+          maxLength: 60
+          description: 前往后要切换到的场景名（缺省取 name）
+        acts:
+          type: array
+          maxItems: 20
+          description: 该地点关联的世界书幕/节点
+          items:
+            type: string
+            maxLength: 64
+        hint:
+          type: string
+          maxLength: 200
+          description: 一句话说明（展示用）
+      required: [id, name, cell]
+
+    CombatAck:
+      type: object
+      description: 战斗类事件的通用 ack（Socket.IO 回调返回值，**不是独立事件**）
+      properties:
+        ok:
+          type: boolean
+        note:
+          type: string
+          description: 成功时的人话说明（如「疾走：移动力 +30 尺」）
+        code:
+          type: string
+          enum: [E-ROOM-01, E-ST-01]
+        message:
+          type: string
+          description: 失败时的人话原因
+      required: [ok]
+      examples:
+        - ok: true
+          note: 回避：本回合对你攻击的敌人有劣势
+        - ok: false
+          code: E-ROOM-01
+          message: 动作槽已用尽
+
+    CombatStabilizeAck:
+      type: object
+      description: |
+        `combat:stabilize` 的 ack。注意**检定失败也是 `ok=false`**——
+        `message` 是「医药检定失败（掷值 < 10）」这类业务说明，不是协议错误。
+      properties:
+        ok:
+          type: boolean
+        message:
+          type: string
+          description: 人话结果说明（成功「伤势已稳定（掷值 ≥ 10）」/ 失败原因）
+      required: [ok, message]
+      examples:
+        - ok: true
+          message: 伤势已稳定（14 ≥ 10）
+        - ok: false
+          message: 医药检定失败（6 < 10）
+
+    CombatDeathSaveAck:
+      type: object
+      description: '`combat:death-save` 的 ack'
+      properties:
+        ok:
+          type: boolean
+        outcome:
+          type: object
+          description: |
+            死亡豁免结算结果（`domain/combat/death.ts` 的 `DeathSaveOutcome`）。
+            `kind`：success / failure / stable（三次成功）/ dead（三次失败）/ revive（nat20）。
+          properties:
+            kind:
+              type: string
+              enum: [success, failure, stable, dead, revive]
+            state:
+              $ref: '#/components/schemas/DeathSaveState'
+            note:
+              type: string
+              description: 人话说明（含掷出面值与计数）
+          required: [kind, state, note]
+        code:
+          type: string
+          enum: [E-ROOM-01]
+        message:
+          type: string
+      required: [ok]
+      examples:
+        - ok: true
+          outcome:
+            kind: success
+            state: { successes: 1, failures: 0, stable: false, dead: false }
+            note: 掷出 14：成功（1/3）
+        - ok: false
+          code: E-ROOM-01
+          message: 角色生命值大于 0，不需要死亡豁免
+
+    DeathSaveState:
+      type: object
+      description: 死亡豁免计数（落在角色卡 `deathSaves` 上）
+      properties:
+        successes:
+          type: integer
+          minimum: 0
+          maximum: 3
+        failures:
+          type: integer
+          minimum: 0
+          maximum: 3
+        stable:
+          type: boolean
+          description: 伤势已稳定（不再掷死亡豁免，但仍昏迷）
+        dead:
+          type: boolean
+      required: [successes, failures, stable, dead]
+
+    CombatAttackAck:
+      type: object
+      description: '`combat:attack` 的 ack'
+      properties:
+        ok:
+          type: boolean
+        result:
+          type: object
+          description: 本次攻击的结果摘要（完整骰值走 dice 消息与审计流水）
+          properties:
+            hit:
+              type: boolean
+              description: 是否命中（含重击）
+            critical:
+              type: boolean
+              description: 是否重击（含「麻痹/昏迷目标 5 尺内自动重击」）
+            effectiveAc:
+              type: integer
+              description: 目标实际 AC（含掩体加值）
+            damage:
+              type: integer
+              minimum: 0
+              description: 本次实际造成的伤害（已扣抗性/易伤/免疫）
+            steps:
+              type: array
+              description: 人话的判定过程（不含骰值，可进系统提示与 KP 描述依据）
+              items:
+                type: string
+          required: [hit, critical, effectiveAc, damage, steps]
+        code:
+          type: string
+          enum: [E-ROOM-01]
+        message:
+          type: string
+      required: [ok]
+      examples:
+        - ok: true
+          result:
+            hit: true
+            critical: false
+            effectiveAc: 15
+            damage: 6
+            steps: ['攻击加值 +5 对 AC 15：需掷 10 以上', '命中']
+        - ok: false
+          code: E-ROOM-01
+          message: 不能攻击友方
+
+    CombatKpTurnAck:
+      type: object
+      description: '`combat:kp-turn` 的 ack'
+      properties:
+        ok:
+          type: boolean
+        plan:
+          type: object
+          description: |
+            本回合的执行计划。`option` 是实际执行的那一项（含移动格与攻击目标），
+            `options` 是全部候选（Host 可据此改选，再用 `optionId` 重发一次）。
+          properties:
+            actorTokenId:
+              type: string
+              description: 本次行动者令牌（`mon:<id>`）
+            option:
+              description: 实际执行的候选（结构随战术类型变化：移动 / 攻击 / 撤退…）
+            options:
+              type: array
+              description: 全部候选战术（按得分降序）
+              items:
+                description: 候选战术（同上）
+          required: [actorTokenId, options]
+        code:
+          type: string
+          enum: [E-ROOM-01]
+        message:
+          type: string
+      required: [ok]
+      examples:
+        - ok: true
+          plan:
+            actorTokenId: 'mon:goblin-1'
+            options: []

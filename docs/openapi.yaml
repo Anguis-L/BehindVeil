@@ -23,6 +23,17 @@ openapi: 3.1.0
 #   GET /llm、PATCH /llm、POST /llm/test（LLM 运行时配置，packages/server/src/gateway/http/llm-config.ts）
 #   GET /modules/samples、POST /modules/samples（内置示例剧本一键装载，packages/server/src/gateway/http/modules.ts）
 #   这批端点不属 M0–M13 任一里程碑任务卡，只标 x-status + x-source，不标 x-milestone（不编里程碑号）。
+#
+# 2026-10-30 回写（T-M23-05）：补 2026-10-08 之后上线但此前没进文档的战斗/怪物一组端点——
+#   POST /combat/encounter/assess、POST /combat/mob/resolve（纯计算，M19 续作，combat-tools.ts）
+#   POST /rooms/{roomId}/combat/recover-stable（稳定恢复，M21 / T-M21-04，combat-recovery.ts）
+#   POST /rooms/{roomId}/combat/fall（坠落结算，M22 / T-M22-01，combat-fall.ts）
+#   GET|POST /monster-cards、GET|DELETE /monster-cards/{cardId}、
+#   POST|DELETE /rooms/{roomId}/monsters（怪物卡库与放桌，M15，monsters.ts）
+#   同时把 ErrorCode 枚举补上这批路由实际会回的码（E-RULE-01 / E-MON-01）——
+#   此前文档只列了 shared/errors.ts 的九个码，路由侧自用的码一直没登记。
+#   注：`E-CARD-01`（cards.ts / pcs.ts）与 `E-PC-01`（pc-cards.ts）同样未登记，
+#   但属本工单范围外，留待后续回写（勿凭本文件推断错误码全集）。
 # =============================================================================
 
 info:
@@ -122,6 +133,12 @@ tags:
   - name: 可观测
     description: 进程内指标（T-M6-03，FR-13 / R-01 / R-02，TDD §9）
     x-milestone: M6
+  - name: 战斗工具
+    description: 遭遇构建评估与怪群结算（纯计算，不读盘不掷骰；M19 续作）
+  - name: 战斗结算
+    description: 稳定恢复与坠落结算（服务端 CSPRNG 掷骰 + 审计流水；M21 / M22）
+  - name: 怪物卡
+    description: 怪物卡库与「放桌」生成实例（M15，战斗闭环）
 
 x-extension-vocabulary:
   x-status: implemented | proposed
@@ -1968,6 +1985,692 @@ paths:
         '500':
           $ref: '#/components/responses/Internal'
 
+  # ===========================================================================
+  # 战斗工具（M19 续作，T-M23-05 回写）：纯计算端点
+  # ===========================================================================
+
+  /combat/encounter/assess:
+    post:
+      operationId: assessEncounter
+      tags: [战斗工具]
+      summary: 评估一场战斗遭遇的 XP 预算与实际难度
+      description: |
+        按 5e 2024《城主指南》「战斗遭遇」三步走的口径做**确定性记账**：
+        预算（人均经验值 × 小队人数）、已花费、剩余、实际难度，外加几条可读提示。
+
+        **纯计算**：不读盘、不写状态、不掷骰、不调 LLM——「这只怪值多少经验」
+        是规则表里的数字，不是模型编的（CODING_STANDARDS §2.2 服务端权威）。
+
+        几个口径（实现细节，界面与 KP prompt 会直接读这些字段）：
+
+        - `spent` = Σ（每只怪的 XP × 数量）；`remaining` 可为负（花超了）；
+        - `ratio` = spent / budget（**预算为 0 时是 `null`**，不编 0 或 Infinity）；
+        - `actualDifficulty` 按「花费 ÷ 整队同等级预算」回推：≤ 低难度整队预算 → `low`，
+          ≤ 中等难度整队预算 → `moderate`，其余（含花超）→ `high`；
+        - `unknownCrs` 收集**无法识别**的挑战等级（不静默丢弃、也不当 0 XP 吞掉）；
+        - `notes` 为可读中文提示：超预算 / 挑战等级无法识别 / 生物数超过角色数两倍
+          （规则书「大量生物」）/ 出现 CR 高于队伍等级的怪物（规则书「强大生物」）。
+      x-status: implemented
+      x-source: packages/server/src/gateway/http/combat-tools.ts
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EncounterInput'
+            examples:
+              rulebookExample2:
+                summary: 规则书范例 2（五名 3 级角色 · 中等难度 · 预算 1125）
+                value:
+                  partyLevels: [3, 3, 3, 3, 3]
+                  difficulty: moderate
+                  monsters:
+                    - cr: '2'
+                      count: 2
+                    - cr: 1/8
+                      count: 9
+      responses:
+        '200':
+          description: 遭遇评估结果（预算 / 花费 / 实际难度 / 提示）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EncounterAssessment'
+              examples:
+                exactBudget:
+                  value:
+                    budget: 1125
+                    spent: 1125
+                    remaining: 0
+                    ratio: 1
+                    actualDifficulty: moderate
+                    overBudget: false
+                    unknownCrs: []
+                    notes: []
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /combat/mob/resolve:
+    post:
+      operationId: resolveMobAttack
+      tags: [战斗工具]
+      summary: 怪群批量结算（一组相同怪物的命中数与伤害估算）
+      description: |
+        按 5e 2024《城主指南》「怪群」：为大量相同怪物做多次 d20 检定时，用怪群结算表
+        免掷骰直接确定成功次数。
+
+        官方步骤 → 本接口字段：所需骰值 = `target` − `bonus`；按 `mode` 选列；
+        查表得成功比例 → `rate` / `row` / `successes`。
+
+        **纯估算，不掷骰**：`estimatedDamage` 只是「成功数 × 伤害均值」的估算，
+        真实伤害必须走战斗链路由服务端 CSPRNG 掷出（CODING_STANDARDS §2.2）。
+        取整口径：先按精确均值算这一组的预期总伤害，再**向下取整**
+        （与数据卡「平均伤害」惯例一致，估算宁可低估）。
+
+        - `damageExpr` 只认 `NdM` / `NdM±K`（如 `1d6+2`、`2d10`、`d8`）；多骰组、
+          `kh`/`kl` 取舍等解析不了的形式 → `estimatedDamage` 为 `null`（不猜）；
+        - `requiredRoll` 是官方公式的**原值**（可能 < 1 或 > 20，表示必然全中 / 必然全失）；
+          查表内部按表头尾夹紧，`row` 给出实际用的表行；
+        - 劣势且所需骰值 ≥ 18 时无对应行：`row` 为 `null`、`successes` 为 0。
+      x-status: implemented
+      x-source: packages/server/src/gateway/http/combat-tools.ts
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MobResolveInput'
+            examples:
+              zombieVsAc18:
+                summary: 8 只丧尸（+3）打 AC 18
+                value:
+                  target: 18
+                  bonus: 3
+                  count: 8
+                  mode: normal
+                  damageExpr: 1d6+2
+      responses:
+        '200':
+          description: 怪群结算结果（所需骰值 / 命中数 / 伤害估算 / 可读说明）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MobResolveResult'
+              examples:
+                eightZombies:
+                  value:
+                    requiredRoll: 15
+                    row: 15
+                    successes: 2
+                    count: 8
+                    rate: 0.3
+                    estimatedDamage: 11
+                    note: 8 只（+3）打目标值 18：需要 15，命中 2/8，预计 11 点伤害（估算，非掷骰）
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  # ===========================================================================
+  # 战斗结算（M21 / M22，T-M23-05 回写）：服务端掷骰 + 落板
+  # ===========================================================================
+
+  /rooms/{roomId}/combat/recover-stable:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+    post:
+      operationId: recoverStableCharacter
+      tags: [战斗结算]
+      summary: 稳定恢复（伤势稳定的 0 血角色经 1d4 小时后恢复 1 点生命）
+      description: |
+        M21 / T-M21-04：把「伤势稳定的角色经过 1d4 小时后恢复 1 点生命」做成
+        **Host 显式触发的一次结算**（此前 `stableRecovery()` 零调用方，稳定只写在
+        死亡豁免计数上，角色永远不会「醒」）。
+
+        两条红线：
+
+        1. **掷骰必须 CSPRNG + 审计**：1d4 由服务端 `rollDice(createCsprngRandom())` 掷出
+          并落 `data/logs/audit-dice.jsonl`（CODING_STANDARDS §2.2 服务端权威）；
+          **不接受客户端传小时数**。
+        2. **不引入定时器**：恢复由 Host 手动触发，不按真实时间自动推进
+          （ADR-3-06 / M14 决议 3）。规则书里「1d4 小时后」是叙事时间，
+          服务端只结算这一次，何时推进由 Host 决定。
+
+        前置条件（任一不满足即 400）：房间有活跃会话；`tokenId` 形如 `pc:<key>`；
+        该角色是 5e 卡、当前生命值恰为 0、`deathSaves.stable === true` 且未死亡。
+      x-status: implemented
+      x-source: 'packages/server/src/gateway/http/combat-recovery.ts（T-M21-04）'
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tokenId]
+              properties:
+                tokenId:
+                  type: string
+                  minLength: 1
+                  description: 目标令牌，**只接受 `pc:<key>`**（本接口只恢复角色，不做批量）
+                  examples: ['pc:m_alice']
+            examples:
+              onePc:
+                value:
+                  tokenId: 'pc:m_alice'
+      responses:
+        '200':
+          description: 结算成功（1d4 已掷出并落审计；治疗 1 点 → HP=1，死亡豁免计数清空）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, hours, hp]
+                properties:
+                  ok:
+                    type: boolean
+                    const: true
+                  hours:
+                    type: integer
+                    minimum: 1
+                    maximum: 4
+                    description: 掷出的 d4 面值（叙事时间的小时数）
+                  hp:
+                    type: integer
+                    const: 1
+                    description: 恢复后的生命值（固定 1 点）
+              examples:
+                recovered:
+                  value:
+                    ok: true
+                    hours: 3
+                    hp: 1
+        '400':
+          description: |
+            请求体非法 / 未开团 / `tokenId` 不是 `pc:<key>` / 角色不在状态板 /
+            不是 5e 卡 / 生命值不为 0 / 已死亡 / 伤势未稳定（错误码 E-RULE-01）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                notStable:
+                  value:
+                    code: E-RULE-01
+                    message: 角色伤势尚未稳定，不能进行稳定恢复
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 房间不存在或会话不存在（错误码 E-ROOM-01）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                noRoom:
+                  value:
+                    code: E-ROOM-01
+                    message: 房间不存在
+        '409':
+          description: 状态板版本冲突（乐观锁，错误码 E-ST-01），重试即可
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                conflict:
+                  value:
+                    code: E-ST-01
+                    message: 状态板版本冲突，请重试
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /rooms/{roomId}/combat/fall:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+    post:
+      operationId: resolveFallingDamage
+      tags: [战斗结算]
+      summary: 坠落结算（Host 声明的落差 → 掷 Nd6 → 掉血 → 倒地）
+      description: |
+        M22 / T-M22-01：把 Host 声明的落差结算成伤害（此前 `applyFalling()` 零调用方）。
+
+        **落差由 Host 声明，不是地图算的**（重要）：本项目地图没有高度模型
+        （ADR 排除了 3D 与逐格地形），所以「他掉下去了，落差 20 尺」由 Host 用一句话
+        裁出来——这正是桌面跑团 DM 的真实裁决方式。**不要**给地图加高度字段。
+
+        规则口径归代码（`applyFalling()`）：每 10 尺 1d6、上限 20d6；
+        不足 10 尺无伤害、因此也**不倒地**。伤害由服务端 CSPRNG 掷出并落审计流水。
+
+        `prone` 表示是否追加了「倒地」状态（落地倒地，除非不受坠落伤害）；
+        PC 的倒地写状态板 `pcs[key].conditions`，怪物写地图令牌 `conditions`。
+        怪物还必须**在地图上有棋子**才记录倒地状态，否则 400。
+      x-status: implemented
+      x-source: 'packages/server/src/gateway/http/combat-fall.ts（T-M22-01）'
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tokenId, feet]
+              properties:
+                tokenId:
+                  type: string
+                  minLength: 1
+                  description: 目标令牌，必须形如 `pc:<key>` 或 `mon:<id>`
+                  examples: ['pc:m_alice', 'mon:goblin-1']
+                feet:
+                  type: integer
+                  minimum: 0
+                  maximum: 500
+                  description: Host 声明的落差（尺）；每 10 尺 1 颗 d6，200 尺（20d6）封顶
+                  examples: [20]
+            examples:
+              twentyFeet:
+                value:
+                  tokenId: 'pc:m_alice'
+                  feet: 20
+      responses:
+        '200':
+          description: 结算结果（`expr=null` 表示落差不足 10 尺、无伤害也不倒地）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, expr, damage, prone]
+                properties:
+                  ok:
+                    type: boolean
+                    const: true
+                  expr:
+                    type: [string, 'null']
+                    description: 实际掷出的伤害骰式（如 `2d6`）；无伤害时为 null
+                    examples: ['2d6']
+                  damage:
+                    type: integer
+                    minimum: 0
+                    description: 本次实际落地的伤害量（含被临时生命值吸收的部分）
+                  prone:
+                    type: boolean
+                    description: 是否追加了「倒地」状态（已有倒地不重复加）
+              examples:
+                twentyFeet:
+                  value:
+                    ok: true
+                    expr: 2d6
+                    damage: 7
+                    prone: true
+                tooShort:
+                  summary: 落差 5 尺：无伤害、不倒地
+                  value:
+                    ok: true
+                    expr: null
+                    damage: 0
+                    prone: false
+        '400':
+          description: |
+            请求体非法 / 未开团 / `tokenId` 不是 `pc:` 或 `mon:` 前缀 / 令牌不在状态板 /
+            PC 不是 5e 卡 / 怪物在地图上没有棋子（错误码 E-RULE-01）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                noToken:
+                  value:
+                    code: E-RULE-01
+                    message: 地图上没有这个棋子，无法记录倒地状态
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 房间不存在或会话不存在（错误码 E-ROOM-01）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                noRoom:
+                  value:
+                    code: E-ROOM-01
+                    message: 房间不存在
+        '409':
+          description: 状态板版本冲突（乐观锁，错误码 E-ST-01），重试即可
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                conflict:
+                  value:
+                    code: E-ST-01
+                    message: 状态板版本冲突，请重试
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  # ===========================================================================
+  # 怪物卡库与放桌（M15，T-M23-05 回写）
+  # ===========================================================================
+
+  /monster-cards:
+    get:
+      operationId: listMonsterCards
+      tags: [怪物卡]
+      summary: 列出怪物卡库
+      description: |
+        `data/monster-cards/<id>.json` 下的全部怪物卡（建卡用的**模板**，与状态板里的
+        实例分开）。按名称本地化排序；坏卡自动跳过，不会因一张坏卡让整个列表失败。
+        卡库目录不存在时返回空数组（不是 404）。
+      x-status: implemented
+      x-milestone: M15
+      x-source: packages/server/src/gateway/http/monsters.ts
+      security:
+        - adminToken: []
+      responses:
+        '200':
+          description: 怪物卡数组（按名称排序）
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MonsterCard'
+              examples:
+                one:
+                  value:
+                    - id: goblin-ab12cd
+                      name: 地精
+                      cr: '1/4'
+                      ac: 15
+                      hpExpr: 2d6
+                      attackBonus: 4
+                      damageExpr: 1d6+2
+                      damageType: slashing
+                      speedFt: 30
+                      createdAt: '2026-10-28T09:00:00.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+    post:
+      operationId: createMonsterCard
+      tags: [怪物卡]
+      summary: 新建怪物卡
+      description: |
+        建卡：`id` 与 `createdAt` 由**服务端**生成（客户端传了也会被剥掉）。
+        `id` 由名字派生（ASCII 部分 + 时间戳后缀）；非法 id 或字段不合法 → 400 `E-MON-01`。
+
+        `hpExpr` 是**生命值骰式**（如 `2d6`）——放桌时由服务端掷出实际 HP，
+        客户端永远不传血量。其余可选字段（速度 / 多重攻击 / 触及 / 体型 / 先攻 /
+        抗性·免疫·易伤 / 射程 / 备注 / 来源）让一张卡足以描述规则书里的真实数据卡；
+        缺省语义由下游按规则书口径补（如速度缺省 30、触及缺省 5）。
+      x-status: implemented
+      x-milestone: M15
+      x-source: packages/server/src/gateway/http/monsters.ts
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MonsterCardInput'
+            examples:
+              goblin:
+                value:
+                  name: 地精
+                  cr: '1/4'
+                  ac: 15
+                  hpExpr: 2d6
+                  attackBonus: 4
+                  damageExpr: 1d6+2
+                  damageType: slashing
+                  speedFt: 30
+                  source: LMoP 附录 B
+      responses:
+        '201':
+          description: 建卡成功，返回带服务端生成的 id 与 createdAt 的完整卡
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonsterCard'
+        '400':
+          description: 请求体不合法或卡字段不通过（错误码 E-MON-01），message 取首个 issue
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                badHpExpr:
+                  value:
+                    code: E-MON-01
+                    message: 'hpExpr: 骰式不合法'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /monster-cards/{cardId}:
+    parameters:
+      - name: cardId
+        in: path
+        required: true
+        description: 怪物卡 id（`data/monster-cards/<id>.json` 的文件名主干）
+        schema:
+          type: string
+        example: goblin-ab12cd
+    get:
+      operationId: getMonsterCard
+      tags: [怪物卡]
+      summary: 获取单张怪物卡
+      description: '返回完整怪物卡；`cardId` 非法或文件不存在 / 内容不合法 → 404 `E-MON-01`。'
+      x-status: implemented
+      x-milestone: M15
+      x-source: packages/server/src/gateway/http/monsters.ts
+      security:
+        - adminToken: []
+      responses:
+        '200':
+          description: 怪物卡全文
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MonsterCard'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 怪物卡不存在（错误码 E-MON-01）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                missing:
+                  value:
+                    code: E-MON-01
+                    message: 怪物卡不存在
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      operationId: deleteMonsterCard
+      tags: [怪物卡]
+      summary: 删除怪物卡
+      description: |
+        从 `data/monster-cards/` 移除卡文件。**已放桌的实例不受影响**——
+        实例是状态板里的独立实体（各自独立掉血），卡只是模板。
+      x-status: implemented
+      x-milestone: M15
+      x-source: packages/server/src/gateway/http/monsters.ts
+      security:
+        - adminToken: []
+      responses:
+        '204':
+          description: 已删除
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 怪物卡不存在（错误码 E-MON-01）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                missing:
+                  value:
+                    code: E-MON-01
+                    message: 怪物卡不存在
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /rooms/{roomId}/monsters:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+    post:
+      operationId: spawnMonstersInRoom
+      tags: [怪物卡]
+      summary: 放桌（把一张怪物卡放出 N 只实例到当前会话状态板）
+      description: |
+        M15 战斗闭环：建卡 → 放桌 → KP 用 `mon:<id>` 指定目标。
+
+        几个口径：
+
+        - **HP 由服务端按卡上的 `hpExpr` 现掷（CSPRNG）**，不接受客户端传血量；
+          HP 至少 1（骰式可能掷出 0，0 血怪物一放上来就倒地很别扭）；
+        - 实例 id 带序号（`goblin-1`、`goblin-2`），与已有怪物不冲突；
+          卡上的复合字段（抗性数组、射程对象）**每只实例各拷一份**，实例之间不共享引用；
+        - 地图已存在时顺手把新怪物棋子摆上去（否则要等下一次移动才出现）；
+        - 落板走乐观锁，冲突回 409 `E-ST-01`。
+
+        `added` 是本次新增的实例数组；`stateBoard` 是落板后的完整状态板
+        （客户端可直接用它整体覆盖，省一次拉取）。
+      x-status: implemented
+      x-milestone: M15
+      x-source: packages/server/src/gateway/http/monsters.ts
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddMonstersRequest'
+            examples:
+              threeGoblins:
+                value:
+                  cardId: goblin-ab12cd
+                  count: 3
+      responses:
+        '201':
+          description: 放桌成功，返回新增实例与落板后的状态板
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [added, stateBoard]
+                properties:
+                  added:
+                    type: array
+                    description: 本次新增的怪物实例（各自独立 HP）
+                    items:
+                      $ref: '#/components/schemas/Monster'
+                  stateBoard:
+                    $ref: '#/components/schemas/StateBoard'
+        '400':
+          description: |
+            请求体非法 / 尚未开团（错误码 E-ROOM-01 或 E-MON-01）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                notStarted:
+                  value:
+                    code: E-ROOM-01
+                    message: 尚未开团，没有可写入的状态板
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 房间 / 会话 / 怪物卡不存在（错误码 E-ROOM-01 或 E-MON-01）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                noCard:
+                  value:
+                    code: E-MON-01
+                    message: 怪物卡不存在
+        '409':
+          description: 状态板版本冲突（乐观锁，错误码 E-ST-01），重试即可
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                conflict:
+                  value:
+                    code: E-ST-01
+                    message: 状态板版本冲突，请重试
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      operationId: clearMonstersInRoom
+      tags: [怪物卡]
+      summary: 清场（移除当前会话的全部怪物）
+      description: |
+        新遭遇开始前用：把状态板 `monsters` 整表清空。**地图令牌不动**——
+        清场只清数值实体，棋子要清掉请另行处理地图（避免一次操作同时改两张表）。
+
+        未开团 → 404 `E-ROOM-01`；乐观锁冲突 → 409 `E-ST-01`。
+      x-status: implemented
+      x-milestone: M15
+      x-source: packages/server/src/gateway/http/monsters.ts
+      security:
+        - adminToken: []
+      responses:
+        '204':
+          description: 已清场
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 房间不存在或尚未开团（错误码 E-ROOM-01）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                notStarted:
+                  value:
+                    code: E-ROOM-01
+                    message: 尚未开团
+        '409':
+          description: 状态板版本冲突（乐观锁，错误码 E-ST-01），重试即可
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+              examples:
+                conflict:
+                  value:
+                    code: E-ST-01
+                    message: 状态板版本冲突，请重试
+        '500':
+          $ref: '#/components/responses/Internal'
+
 # =============================================================================
 components:
   securitySchemes:
@@ -2168,7 +2871,11 @@ components:
 
     ErrorCode:
       type: string
-      description: 业务错误码（TDD §11 + 2026-09-25 拍板新增 E-MOD-01 / E-SRV-01）
+      description: |
+        业务错误码（TDD §11 + 2026-09-25 拍板新增 E-MOD-01 / E-SRV-01；
+        2026-10-30 T-M23-05 补登记路由侧自用的 E-RULE-01 / E-MON-01）。
+        `E-CARD-01`（cards.ts / pcs.ts）与 `E-PC-01`（pc-cards.ts）尚未登记，
+        见文件头注记。
       enum:
         - E-LLM-01
         - E-LLM-02
@@ -2178,6 +2885,8 @@ components:
         - E-ROOM-01
         - E-MOD-01
         - E-SRV-01
+        - E-RULE-01
+        - E-MON-01
       x-code-scenes:
         E-LLM-01: provider 超时/5xx
         E-LLM-02: 流中断
@@ -2187,6 +2896,8 @@ components:
         E-ROOM-01: 邀请码无效/满员、房间或会话不存在、请求体非法、管理面未授权
         E-MOD-01: 模组卸载冲突（被活跃会话引用）
         E-SRV-01: 服务端持久化/内部错误
+        E-RULE-01: 战斗结算类路由的请求体非法/前置条件不满足/管理面未授权
+        E-MON-01: 怪物卡不存在、怪物卡字段不合法、怪物卡路由的管理面未授权
 
     AppError:
       type: object
@@ -3345,3 +4056,505 @@ components:
           type: string
           description: 失败原因（人话）；仅 `status=skipped` 时出现
       required: [id, status]
+
+    # ---- 战斗工具 / 战斗结算 / 怪物卡（2026-10-30 回写，T-M23-05）----
+
+    EncounterInput:
+      type: object
+      description: |
+        遭遇评估入参（`shared/src/encounter.ts` 的 `EncounterInputSchema`）。
+        只存数字与枚举，不搬规则书正文。
+      properties:
+        partyLevels:
+          type: array
+          minItems: 1
+          maxItems: 8
+          description: 小队等级（每人一条；混级队伍按各自等级分别取预算）
+          items:
+            type: integer
+            minimum: 1
+            maximum: 20
+          examples: [[1, 1, 1, 1]]
+        difficulty:
+          type: string
+          enum: [low, moderate, high]
+          description: 目标难度（低 / 中等 / 高）
+        monsters:
+          type: array
+          maxItems: 30
+          description: 遭遇里的怪物（挑战等级字符串 + 数量）
+          items:
+            type: object
+            required: [cr, count]
+            properties:
+              cr:
+                type: string
+                minLength: 1
+                maxLength: 6
+                description: |
+                  挑战等级字符串。可识别的形式为 `0` / `1/8` / `1/4` / `1/2` / `1`–`30`；
+                  其余形式不报错，但会进响应的 `unknownCrs` 且不计花费。
+                examples: ['1/4', '2', '17']
+              count:
+                type: integer
+                minimum: 1
+                maximum: 50
+                description: 该种怪物的数量
+              name:
+                type: string
+                maxLength: 60
+                description: 可选显示名（进「强大生物」提示用）
+                examples: [食人魔]
+      required: [partyLevels, difficulty, monsters]
+
+    EncounterAssessment:
+      type: object
+      description: |
+        遭遇评估结果（`shared/src/encounter.ts` 的 `EncounterAssessmentSchema`）。
+        全部确定性计算，无随机、无 IO。
+      properties:
+        budget:
+          type: integer
+          minimum: 0
+          description: 这场遭遇的 XP 预算（人均预算 × 小队人数）
+        spent:
+          type: integer
+          minimum: 0
+          description: 已花费（Σ 每只怪 XP × 数量）；无法识别的 CR 不计入
+        remaining:
+          type: integer
+          description: 剩余预算；**可为负**（花超了）
+        ratio:
+          type: [number, 'null']
+          description: 已花费 / 预算；**预算为 0 时为 null**（不编 0 或 Infinity）
+        actualDifficulty:
+          type: string
+          enum: [low, moderate, high]
+          description: |
+            按花费反推的实际难度：≤ 低难度整队预算 → low；≤ 中等难度整队预算 → moderate；
+            其余（含花超）→ high。
+        overBudget:
+          type: boolean
+          description: 是否超出预算（`spent > budget`）
+        unknownCrs:
+          type: array
+          maxItems: 30
+          description: 无法识别的挑战等级（去重、按出现顺序；不静默丢弃）
+          items:
+            type: string
+            maxLength: 6
+          examples: [['boss']]
+        notes:
+          type: array
+          maxItems: 10
+          description: |
+            可读中文提示，顺序固定：超预算 → 挑战等级无法识别 → 生物数超过角色数两倍
+            （规则书「大量生物」）→ 出现 CR 高于队伍等级的怪物（规则书「强大生物」）。
+            每条 ≤160 字（超长截断）。
+          items:
+            type: string
+            maxLength: 160
+      required:
+        - budget
+        - spent
+        - remaining
+        - ratio
+        - actualDifficulty
+        - overBudget
+        - unknownCrs
+        - notes
+
+    MobResolveInput:
+      type: object
+      description: 怪群结算入参（`shared/src/mob.ts` 的 `MobResolveInputSchema`）
+      properties:
+        target:
+          type: integer
+          minimum: 1
+          maximum: 40
+          description: 目标数值——攻击时是 AC，豁免时是 DC
+          examples: [18]
+        bonus:
+          type: integer
+          minimum: -10
+          maximum: 30
+          description: 这一组怪物共用的加值（攻击加值 / 豁免加值，可为负）
+          examples: [3]
+        count:
+          type: integer
+          minimum: 1
+          maximum: 200
+          description: 成组数量（任意数量都能算；官方表只逐格列了 4/5/6/8/10）
+        mode:
+          type: string
+          enum: [normal, advantage, disadvantage]
+          default: normal
+          description: 通常 / 优势 / 劣势（优势劣势按「等价所需骰值」换算成表行）
+        damageExpr:
+          type: string
+          maxLength: 40
+          description: |
+            命中后的伤害骰式（可选）。填了才算 `estimatedDamage`；
+            只认 `NdM` / `NdM±K`（如 `1d6+2`、`2d10`、`d8`），其余形式算不出来就不算。
+          examples: ['1d6+2']
+      required: [target, bonus, count]
+
+    MobResolveResult:
+      type: object
+      description: |
+        怪群结算结果（`shared/src/mob.ts` 的 `MobResolveResultSchema`）。
+        `estimatedDamage` 只是估算，**本接口不掷骰**。
+      properties:
+        requiredRoll:
+          type: integer
+          description: |
+            所需骰值 = target − bonus（官方公式**原值**，不夹紧）；
+            可能 < 1（必然全中）或 > 20（必然全失），此时 `note` 会说明。
+        row:
+          type: [integer, 'null']
+          description: |
+            实际使用的表行（1–20）。优势/劣势换算后可能不等于 `requiredRoll`；
+            劣势且所需骰值 ≥18 时无对应行 → null。
+        successes:
+          type: integer
+          minimum: 0
+          description: 命中（豁免失败）的怪物数
+        count:
+          type: integer
+          minimum: 0
+          description: 实际参与结算的数量（输入超上限时被夹到 200）
+        rate:
+          type: number
+          description: 该表行的通常成功率 =(21 − row) / 20
+        estimatedDamage:
+          type: [integer, 'null']
+          description: |
+            成功数 × 伤害均值，**向下取整**；没给 `damageExpr` 或骰式解析不了时为 null。
+        note:
+          type: string
+          maxLength: 160
+          description: 可读中文说明（含目标值、加值、所需骰值、命中数、预计伤害）
+      required: [requiredRoll, row, successes, count, rate, estimatedDamage, note]
+
+    DamageType:
+      type: string
+      description: 伤害类型（`shared/src/combat-rules.ts` 的 `DAMAGE_TYPES`）
+      enum:
+        - bludgeoning
+        - piercing
+        - slashing
+        - acid
+        - cold
+        - fire
+        - force
+        - lightning
+        - necrotic
+        - poison
+        - psychic
+        - radiant
+        - thunder
+
+    MonsterRanged:
+      type: object
+      description: 远程攻击射程（常规 / 长射程，尺）
+      properties:
+        normalFt:
+          type: integer
+          minimum: 5
+        longFt:
+          type: integer
+          minimum: 5
+      required: [normalFt, longFt]
+
+    Monster:
+      type: object
+      description: |
+        单只怪物实例（`shared/src/monster.ts` 的 `MonsterSchema`，状态板 `monsters` 的值）。
+        只承载「AC + HP + 攻击加值 + 伤害骰」等够跑一场遭遇战的数值，不承载完整 5e 规则
+        （没有豁免 / 技能 / 等级）。
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 实例 id（放桌时按卡 id + 序号生成，如 `goblin-1`）
+          examples: [goblin-1]
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+          description: 显示名（多只时带序号）
+          examples: ['地精 1']
+        cr:
+          type: string
+          maxLength: 12
+          description: 挑战等级（放桌时从卡拷贝；遭遇难度反推要用）
+          examples: ['1/4']
+        ac:
+          type: integer
+          minimum: 1
+          maximum: 40
+        hp:
+          type: object
+          required: [max, current]
+          properties:
+            max:
+              type: integer
+              minimum: 1
+              description: 放桌时由服务端按卡的 hpExpr 掷出
+            current:
+              type: integer
+        attackBonus:
+          type: integer
+          minimum: -10
+          maximum: 30
+          description: 怪物发起攻击时 d20 加它
+        damageExpr:
+          type: string
+          maxLength: 40
+          description: 伤害骰式（如 `1d6+2`）；缺省时由 KP 在叙事里交代，不掷骰
+          examples: ['1d6+2']
+        damageType:
+          $ref: '#/components/schemas/DamageType'
+        notes:
+          type: string
+          maxLength: 300
+          description: 特性 / 状态备注（注入 prompt，帮助 KP 演得像）
+        speedFt:
+          type: integer
+          minimum: 0
+          maximum: 200
+          description: 移动速度（尺/回合）；缺省 30
+        attacksPerTurn:
+          type: integer
+          minimum: 1
+          maximum: 6
+          description: 每回合攻击次数（规则书的「多重攻击」）；缺省 1
+        reachFt:
+          type: integer
+          minimum: 0
+          maximum: 30
+          description: 触及（尺）；缺省 5
+        size:
+          type: integer
+          minimum: 1
+          maximum: 4
+          description: 体型（占几格）：1=中/小型、2=大型、3=巨型、4=超巨型
+        initiativeBonus:
+          type: integer
+          minimum: -10
+          maximum: 30
+          description: 先攻加值
+        ranged:
+          $ref: '#/components/schemas/MonsterRanged'
+        resistances:
+          type: array
+          maxItems: 13
+          description: 伤害抗性（减半）
+          items:
+            $ref: '#/components/schemas/DamageType'
+        immunities:
+          type: array
+          maxItems: 13
+          description: 伤害免疫（为 0）
+          items:
+            $ref: '#/components/schemas/DamageType'
+        vulnerabilities:
+          type: array
+          maxItems: 13
+          description: 伤害易伤（翻倍）
+          items:
+            $ref: '#/components/schemas/DamageType'
+        cardId:
+          type: string
+          maxLength: 80
+          description: 来源怪物卡 id（从卡库放入桌时带上，便于追溯）
+      required: [id, name, ac, hp, attackBonus]
+
+    MonsterCard:
+      type: object
+      description: |
+        怪物卡（`shared/src/monster.ts` 的 `MonsterCardSchema`）——**建卡用的模板**，
+        与状态板里的实例分开。一张「地精」卡可以放到桌上变成 3 只实例，各自独立掉血。
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 卡 id（= `data/monster-cards/<id>.json` 的文件名主干），服务端生成
+          examples: [goblin-ab12cd]
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+          examples: [地精]
+        cr:
+          type: string
+          maxLength: 12
+          description: 挑战等级（如 `1/4`），仅供展示与挑选
+          examples: ['1/4']
+        ac:
+          type: integer
+          minimum: 1
+          maximum: 40
+        hpExpr:
+          type: string
+          maxLength: 40
+          description: 生命值骰式（如 `2d6`）——放桌时用服务端掷出实际 HP
+          examples: [2d6]
+        attackBonus:
+          type: integer
+          minimum: -10
+          maximum: 30
+        damageExpr:
+          type: string
+          maxLength: 40
+          examples: ['1d6+2']
+        damageType:
+          $ref: '#/components/schemas/DamageType'
+        speedFt:
+          type: integer
+          minimum: 0
+          maximum: 200
+        attacksPerTurn:
+          type: integer
+          minimum: 1
+          maximum: 6
+        reachFt:
+          type: integer
+          minimum: 0
+          maximum: 30
+        size:
+          type: integer
+          minimum: 1
+          maximum: 4
+        initiativeBonus:
+          type: integer
+          minimum: -10
+          maximum: 30
+        resistances:
+          type: array
+          maxItems: 13
+          items:
+            $ref: '#/components/schemas/DamageType'
+        immunities:
+          type: array
+          maxItems: 13
+          items:
+            $ref: '#/components/schemas/DamageType'
+        vulnerabilities:
+          type: array
+          maxItems: 13
+          items:
+            $ref: '#/components/schemas/DamageType'
+        ranged:
+          $ref: '#/components/schemas/MonsterRanged'
+        notes:
+          type: string
+          maxLength: 500
+        source:
+          type: string
+          maxLength: 120
+          description: 来源标注（如「LMoP 附录 B」），便于合规与追溯
+        createdAt:
+          type: string
+          format: date-time
+          description: 服务端生成
+      required: [id, name, ac, hpExpr, attackBonus, createdAt]
+
+    MonsterCardInput:
+      type: object
+      description: 建卡入参（`MonsterCardInputSchema` = `MonsterCardSchema` 去掉 `id` / `createdAt`）
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+          examples: [地精]
+        cr:
+          type: string
+          maxLength: 12
+          examples: ['1/4']
+        ac:
+          type: integer
+          minimum: 1
+          maximum: 40
+          examples: [15]
+        hpExpr:
+          type: string
+          maxLength: 40
+          description: 生命值骰式（放桌时由服务端掷出）
+          examples: [2d6]
+        attackBonus:
+          type: integer
+          minimum: -10
+          maximum: 30
+          examples: [4]
+        damageExpr:
+          type: string
+          maxLength: 40
+          examples: ['1d6+2']
+        damageType:
+          $ref: '#/components/schemas/DamageType'
+        speedFt:
+          type: integer
+          minimum: 0
+          maximum: 200
+        attacksPerTurn:
+          type: integer
+          minimum: 1
+          maximum: 6
+        reachFt:
+          type: integer
+          minimum: 0
+          maximum: 30
+        size:
+          type: integer
+          minimum: 1
+          maximum: 4
+        initiativeBonus:
+          type: integer
+          minimum: -10
+          maximum: 30
+        resistances:
+          type: array
+          maxItems: 13
+          items:
+            $ref: '#/components/schemas/DamageType'
+        immunities:
+          type: array
+          maxItems: 13
+          items:
+            $ref: '#/components/schemas/DamageType'
+        vulnerabilities:
+          type: array
+          maxItems: 13
+          items:
+            $ref: '#/components/schemas/DamageType'
+        ranged:
+          $ref: '#/components/schemas/MonsterRanged'
+        notes:
+          type: string
+          maxLength: 500
+        source:
+          type: string
+          maxLength: 120
+      required: [name, ac, hpExpr, attackBonus]
+
+    AddMonstersRequest:
+      type: object
+      description: 放桌入参（`shared/src/monster.ts` 的 `AddMonstersSchema`）
+      properties:
+        cardId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 要放桌的怪物卡 id
+          examples: [goblin-ab12cd]
+        count:
+          type: integer
+          minimum: 1
+          maximum: 12
+          default: 1
+          description: 放出几只（每只独立实例、独立 HP）
+      required: [cardId]

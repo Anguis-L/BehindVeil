@@ -72,6 +72,7 @@ import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
 import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/attack.js';
 import { conditionsOf } from '../domain/combat/condition-source.js';
 import { tickConditionRounds } from '../domain/combat/conditions.js';
+import { burningTick, suffocationExhaustionGain } from '../domain/combat/hazards.js';
 import { applyResolvedDamage, resolveAttack } from '../domain/combat/resolve-attack.js';
 import { resolveSave } from '../domain/combat/resolve-save.js';
 import {
@@ -165,6 +166,26 @@ const MSG_RATE_WINDOW_MS = 30_000;
 
 /** 快照提醒周期（T-M5-07，SDD §5.4：每 N=20 条消息提醒 Host 确认生成快照） */
 const SNAPSHOT_REMINDER_EVERY = 20;
+
+/**
+ * 危害的 label 识别词（M22 / T-M22-02）。
+ *
+ * 「燃烧」「窒息」都不在 15 条状态枚举（`CONDITION_IDS`）里——规则书把它们是
+ * **危害**而不是状态，所以状态结构里只能用自由文本 `label` 承载。
+ * 认 label 是当前唯一可行的口径：加新枚举要改 shared 契约，且会与既有 15 条的
+ * 机制表混在一起。代价是 Host 必须把 label 写对（UI 上已有预设文案）。
+ */
+const BURNING_LABEL = '燃烧';
+const SUFFOCATION_LABEL = '窒息';
+
+/**
+ * 窒息累积的力竭等级上限（5 级）。
+ *
+ * 规则书：力竭 6 级即死。但「判死」属于死亡链路（`damageWhileDying` /
+ * `isMassiveDamage` 那条线），**不在这里做**——这里只负责把危害累积到 5 级并
+ * 在提示里说明 6 级即死的后果，让 Host 决定何时推进到那一步。
+ */
+const SUFFOCATION_MAX_LEVEL = 5;
 
 /**
  * 战术候选 kind → 行动经济的动作 kind（T-M20-05）。
@@ -1062,28 +1083,135 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       // 把「本回合已移动」清零，否则玩家走完一次之后永远走不动。
       const advanced = initiativeAdvanced(board.scene.initiative, data.patch.scene?.initiative);
 
-      // 回合推进 → 状态轮数递减（M21 / T-M21-08）：只在这处 Host 真正推进时扣，
-      // 改名字/改事实不白扣回合。状态的权威来源有两处（PC 在状态板、怪物在地图
-      // 令牌，见 condition-source.ts），两处都要递减。
+      // 版本先校验一次：下面燃烧结算会掷骰并广播骰卡，若等到落板时才发现版本过期，
+      // 就会出现「骰已经掷出、状态却没落盘」的悬空记录。失败分支与既有口径一致
+      // （告警 + 广播最新版），由 Host 以最新版重试。
+      if (board.version !== data.expectedVersion) {
+        emitError(socket, 'E-ST-01', '状态板已被他人更新，请以最新版为准重试');
+        emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: board });
+        return;
+      }
+
+      // 回合推进钩子：状态轮数递减（M21 / T-M21-08）+ 燃烧/窒息结算（M22 / T-M22-02）。
+      // 只在这处 Host **真正推进**时结算——改名字/改事实不白扣回合；也没有任何
+      // 定时器路径（ADR-3-06 / M14 决议 3：推进只来自 Host 的 state:update）。
+      // 全部结果并进**同一次** patch，状态板只广播一次。
       const expiredLabels: string[] = [];
+      const hazardNotices: string[] = [];
       let effectivePatch: StatePatch = data.patch;
       if (advanced) {
+        // ① 状态轮数递减：状态的权威来源有两处（PC 在状态板、怪物在地图令牌，
+        //    见 condition-source.ts），两处都要递减。
         const pcs: StateBoard['pcs'] = {};
         for (const [key, pc] of Object.entries(board.pcs)) {
           const ticked = tickConditionRounds(pc.conditions);
           expiredLabels.push(...ticked.expired);
           pcs[key] = { ...pc, conditions: ticked.next };
         }
-        // Host 同一次 patch 里给的状态是「他刚设的」，原样保留、不立刻扣一轮
-        const patch: StatePatch = { ...data.patch, pcs: { ...pcs, ...(data.patch.pcs ?? {}) } };
-        if (board.map !== undefined && data.patch.map === undefined) {
+        let working: StateBoard = { ...board, pcs };
+        // Host 同一次 patch 里改地图时，地图整表归他（我们不覆盖他的编辑）
+        const hostEditsMap = data.patch.map !== undefined;
+        if (board.map !== undefined && !hostEditsMap) {
           const tokens = board.map.tokens.map((token) => {
             const ticked = tickConditionRounds(token.conditions ?? []);
             expiredLabels.push(...ticked.expired);
             return { ...token, conditions: ticked.next };
           });
-          patch.map = resetMovement({ ...board.map, tokens });
+          working = { ...working, map: { ...board.map, tokens } };
         }
+
+        // ② 窒息（玩家手册 2024「危害·窒息」）：屏息用尽后**每回合结束** +1 级力竭。
+        //    按 label 认「窒息」（它不是 15 条状态枚举之一，只能用自由文本标）。
+        //    上限 5 级；6 级即死由死亡链路判定，**不在这里判死**（这里只算危害累积）。
+        const suffocationGain = suffocationExhaustionGain().levels;
+        const bumpSuffocation = (
+          conditions: readonly ConditionState[],
+          name: string,
+        ): ConditionState[] => {
+          const index = conditions.findIndex(
+            (c) => c.id === 'exhaustion' && c.label.includes(SUFFOCATION_LABEL),
+          );
+          const cond = index < 0 ? undefined : conditions[index];
+          if (cond === undefined) return [...conditions];
+          const level = cond.level ?? 1;
+          if (level >= SUFFOCATION_MAX_LEVEL) return [...conditions];
+          const nextLevel = Math.min(SUFFOCATION_MAX_LEVEL, level + suffocationGain);
+          hazardNotices.push(`${name} 窒息：力竭 ${nextLevel} 级（6 级即死）`);
+          const next = [...conditions];
+          next[index] = { ...cond, level: nextLevel };
+          return next;
+        };
+
+        const pcsWithSuffocation: StateBoard['pcs'] = {};
+        for (const [key, pc] of Object.entries(working.pcs)) {
+          const name = pc.sheet.rulebook === 'dnd5e' ? pc.sheet.playerName : key;
+          pcsWithSuffocation[key] = { ...pc, conditions: bumpSuffocation(pc.conditions, name) };
+        }
+        working = { ...working, pcs: pcsWithSuffocation };
+        if (working.map !== undefined && !hostEditsMap) {
+          const tokens = working.map.tokens.map((token) => ({
+            ...token,
+            conditions: bumpSuffocation(token.conditions ?? [], token.id),
+          }));
+          working = { ...working, map: { ...working.map, tokens } };
+        }
+
+        // ③ 燃烧（玩家手册 2024「危害·燃烧」）：在燃烧中开始回合受 1d4 火焰伤害。
+        //    骰式来自 burningTick()；面值走网关的 CSPRNG 通道并落审计（§2.2 服务端权威）。
+        //    燃烧同样不在 15 条枚举里，按 label 认「燃烧」。
+        //    令牌清单按「状态的两处权威源」拼接并去重：PC 取状态板、其余取地图令牌
+        //    （地图里也有 pc 令牌，先按状态板那条登记，避免同一个 PC 被烧两次）。
+        const burningTargets = new Map<string, readonly ConditionState[]>();
+        for (const [key, pc] of Object.entries(working.pcs)) {
+          burningTargets.set(tokenIdOfPc(key), pc.conditions);
+        }
+        for (const token of working.map?.tokens ?? []) {
+          if (!burningTargets.has(token.id)) {
+            burningTargets.set(token.id, token.conditions ?? []);
+          }
+        }
+        const burningTokens = [...burningTargets.entries()].filter(([, conditions]) =>
+          conditions.some((c) => c.label.includes(BURNING_LABEL)),
+        );
+        let monstersChanged = false;
+        if (burningTokens.length > 0) {
+          const session = await readSession(layout, me.roomId, sessionId);
+          const hazardRulebook = sessionRuleBook(session);
+          for (const [tokenId] of burningTokens) {
+            const roll = rollDice(burningTick().expr, { random, rulebook: hazardRulebook });
+            const dice = await recordDice(me.roomId, sessionId, roll, { hidden: false });
+            await persistAndDeliver(me.roomId, sessionId, {
+              type: 'dice',
+              roll: dice,
+              hidden: false,
+            });
+            // 掉血统一走 planDamage（PC/怪物分流、临时血吸收、0 血转昏迷都在里面）
+            const planned = planDamage(working, tokenId, 'damage', roll);
+            if (!planned.ok) continue;
+            working = {
+              ...working,
+              pcs: { ...working.pcs, ...(planned.patch.pcs ?? {}) },
+              monsters: planned.patch.monsters ?? working.monsters,
+            };
+            if (planned.target === 'monster') monstersChanged = true;
+            hazardNotices.push(`${planned.name} 受到燃烧伤害 ${planned.applied}`);
+          }
+        }
+
+        // ④ 把上面所有结算并成一次 patch。
+        //    - PC 条目：Host 显式给的那条优先（他刚设的状态不立刻被我们覆盖）；
+        //    - 地图：Host 显式改过就不动，否则带上 tick 后的令牌并重置移动力；
+        //    - 怪物集合：只有燃烧真的落到怪物身上才带上（整表替换语义）。
+        const patch: StatePatch = {
+          ...data.patch,
+          pcs: { ...working.pcs, ...(data.patch.pcs ?? {}) },
+          ...(working.map !== undefined && !hostEditsMap
+            ? { map: resetMovement(working.map) }
+            : {}),
+          ...(monstersChanged && data.patch.monsters === undefined
+            ? { monsters: working.monsters }
+            : {}),
+        };
         effectivePatch = patch;
       }
 
@@ -1099,13 +1227,20 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       await saveStateBoard(layout, me.roomId, sessionId, result.next);
       emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: result.next });
 
-      // 有状态到期时补一条系统提示：到期是规则结算的结果，玩家要看得见
+      // 到期与危害是规则结算的结果，玩家要看得见：各补一条系统提示
       const expired = [...new Set(expiredLabels)];
       if (expired.length > 0) {
         await persistAndDeliver(me.roomId, sessionId, {
           type: 'system',
           subtype: 'notice',
           content: `状态到期：${expired.join('、')}`,
+        });
+      }
+      if (hazardNotices.length > 0) {
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'system',
+          subtype: 'notice',
+          content: hazardNotices.join('；'),
         });
       }
     });

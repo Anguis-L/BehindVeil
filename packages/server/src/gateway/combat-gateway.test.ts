@@ -1697,3 +1697,190 @@ describe('state:update（回合推进的状态轮数递减）', () => {
     ctx.sock.close();
   });
 });
+
+/**
+ * 燃烧 / 窒息 tick（M22 / T-M22-02）。
+ *
+ * 病史：`hazards.ts` 的 `burningTick()` / `suffocationExhaustionGain()` 此前零消费方——
+ * 「站在火里每回合吃 1d4」「屏息用尽后每回合 +1 级力竭」两条规则从来没算过。
+ *
+ * 接线点与状态轮数递减同一处：Host 手动推进回合时结算一次（**没有定时器**）。
+ * 「燃烧」「窒息」都不是 15 条状态枚举之一，所以按 `label` 认。
+ */
+describe('state:update（回合推进的燃烧/窒息结算）', () => {
+  interface HazardStateShape {
+    stateBoard: {
+      version: number;
+      scene: {
+        name: string;
+        time: string;
+        publicDesc: string;
+        initiative?: { order: unknown[]; currentIdx: number; round: number } | null;
+      };
+      pcs: Record<string, { conditions: Array<Record<string, unknown>> }>;
+      monsters?: Record<string, { id: string; hp: { max: number; current: number } }>;
+      map: { tokens: Array<{ id: string; conditions?: Array<Record<string, unknown>> }> };
+    };
+  }
+
+  interface CondAck {
+    ok?: boolean;
+    message?: string;
+  }
+
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  function condAck(sock: Socket, payload: unknown): Promise<CondAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (sock as unknown as { emit: (e: string, p: unknown, cb: (r: CondAck) => void) => void }).emit(
+        'combat:condition',
+        payload,
+        (resp: CondAck) => {
+          clearTimeout(timer);
+          resolve(resp ?? {});
+        },
+      );
+    });
+  }
+
+  async function readBoard(roomId: string): Promise<HazardStateShape> {
+    return (
+      await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })
+    ).json() as HazardStateShape;
+  }
+
+  /** 模拟 Host 手动推进一步（轮次 +1，整块 scene 替换） */
+  async function advanceRound(ctx: Ctx): Promise<void> {
+    const st = await readBoard(ctx.roomId);
+    const scene = st.stateBoard.scene;
+    const initiative = scene.initiative ?? { order: [], currentIdx: 0, round: 0 };
+    ctx.sock.emit('state:update', {
+      patch: {
+        scene: { ...scene, initiative: { ...initiative, round: initiative.round + 1 } },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(500);
+  }
+
+  function collectNotices(sock: Socket): string[] {
+    const notices: string[] = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; content?: string } }) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') {
+        notices.push(p.msg.content);
+      }
+    });
+    return notices;
+  }
+
+  function collectDice(sock: Socket): Array<{ expr: string }> {
+    const rolls: Array<{ expr: string }> = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; roll?: { expr: string } } }) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+    });
+    return rolls;
+  }
+
+  /** 怪物实例 id（地图令牌是 mon:<id>） */
+  function monsterIdOf(ctx: Ctx): string {
+    return ctx.monsterTokenId.slice('mon:'.length);
+  }
+
+  it('燃烧的怪物：每推进一轮掷一次 1d4、掉血，且提示含「燃烧」', async () => {
+    const ctx = await setupCombat('燃烧房1');
+    const notices = collectNotices(ctx.sock);
+    const dice = collectDice(ctx.sock);
+
+    await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: ctx.monsterTokenId,
+      condition: { label: '燃烧' },
+    });
+    await sleep(400);
+    const hpBefore = (await readBoard(ctx.roomId)).stateBoard.monsters![monsterIdOf(ctx)]!.hp
+      .current;
+
+    await advanceRound(ctx);
+    const afterFirst = await readBoard(ctx.roomId);
+    const hpAfterFirst = afterFirst.stateBoard.monsters![monsterIdOf(ctx)]!.hp.current;
+    expect(dice.filter((d) => d.expr === '1d4').length).toBeGreaterThanOrEqual(1);
+    expect(hpAfterFirst).toBeLessThan(hpBefore);
+    expect(notices.some((n) => n.includes('燃烧'))).toBe(true);
+
+    // 再推进一轮 → 再掷一次（证明是每轮一次，不是只算第一次）
+    const firstCount = dice.filter((d) => d.expr === '1d4').length;
+    await advanceRound(ctx);
+    expect(dice.filter((d) => d.expr === '1d4').length).toBe(firstCount + 1);
+
+    ctx.sock.close();
+  });
+
+  it('回归钉：没有燃烧状态 → 推进时不产生任何 1d4 骰', async () => {
+    const ctx = await setupCombat('燃烧房2');
+    const dice = collectDice(ctx.sock);
+    await advanceRound(ctx);
+    expect(dice.filter((d) => d.expr === '1d4')).toHaveLength(0);
+    ctx.sock.close();
+  });
+
+  it('窒息：PC 力竭等级每推进一轮 +1（1 → 2），提示含「窒息」', async () => {
+    const ctx = await setupCombat('窒息房1');
+    const notices = collectNotices(ctx.sock);
+    await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: `pc:${ctx.memberId}`,
+      condition: { id: 'exhaustion', label: '窒息', level: 1 },
+    });
+    await sleep(400);
+
+    await advanceRound(ctx);
+    const st = await readBoard(ctx.roomId);
+    const cond = st.stateBoard.pcs[ctx.memberId]!.conditions.find((c) => c['id'] === 'exhaustion');
+    expect(cond?.['level']).toBe(2);
+    expect(notices.some((n) => n.includes('窒息'))).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('窒息上限 5 级：已经 5 级时推进不再往上加', async () => {
+    const ctx = await setupCombat('窒息房2');
+    await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: `pc:${ctx.memberId}`,
+      condition: { id: 'exhaustion', label: '窒息', level: 5 },
+    });
+    await sleep(400);
+
+    await advanceRound(ctx);
+    const st = await readBoard(ctx.roomId);
+    const cond = st.stateBoard.pcs[ctx.memberId]!.conditions.find((c) => c['id'] === 'exhaustion');
+    expect(cond?.['level']).toBe(5);
+    ctx.sock.close();
+  });
+
+  it('回归钉：不推进（只改 facts）→ 不掷骰、力竭等级不变', async () => {
+    const ctx = await setupCombat('窒息房3');
+    const dice = collectDice(ctx.sock);
+    await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: `pc:${ctx.memberId}`,
+      condition: { id: 'exhaustion', label: '窒息', level: 1 },
+    });
+    await sleep(400);
+
+    const before = await readBoard(ctx.roomId);
+    ctx.sock.emit('state:update', {
+      patch: { facts: ['只改了一条事实'] },
+      expectedVersion: before.stateBoard.version,
+    } as never);
+    await sleep(500);
+
+    const after = await readBoard(ctx.roomId);
+    const cond = after.stateBoard.pcs[ctx.memberId]!.conditions.find(
+      (c) => c['id'] === 'exhaustion',
+    );
+    expect(cond?.['level']).toBe(1);
+    expect(dice.filter((d) => d.expr === '1d4')).toHaveLength(0);
+    ctx.sock.close();
+  });
+});
