@@ -2,9 +2,11 @@ import {
   SessionSchema,
   SessionSettingsSchema,
   StateBoardSchema,
+  type Dnd2024ClassId,
   type GenericRule,
   type InitState,
   type NarrativeProgress,
+  type Resource,
   type RuleBookId,
   type Session,
   type SessionSettings,
@@ -13,6 +15,8 @@ import { readdir } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { ArchiveJsonStore } from '../../adapters/storage/archive-store.js';
 import type { DataLayout } from '../../adapters/storage/layout.js';
+import { loadSpellSlots } from '../dnd2024/spells.js';
+import { slotResourcesFrom } from '../dnd2024/spellcasting.js';
 import { readRoomRoster } from '../stateboard/declare.js';
 import { readRoomFile, saveRoomFile } from './rooms.js';
 import { generateSessionId } from './ids.js';
@@ -73,12 +77,27 @@ export async function createSession(
   await saveSession(layout, roomId, session);
 
   const roster = await readRoomRoster(layout, roomId);
+  // 施法者的法术位初始化（M24）：开团时按规则书法术位表把 `resources` 铺好。
+  //
+  // 不铺的话，法师/术士等施法角色进桌后 `resources` 是空的，
+  // 施法面板只会显示「没有可用的三环法术位」——玩家会以为功能坏了。
+  // 规则数据缺失时静默跳过（返回空数组），不影响开团。
+  const slotTable = await loadSpellSlots(layout).catch(() => null);
+  const initialResourcesOf = (sheet: unknown): Resource[] => {
+    const s = sheet as { rulebook?: string; classId?: string; level?: number };
+    if (s.rulebook !== 'dnd5e' || s.classId === undefined) return [];
+    return slotResourcesFrom(slotTable, s.classId as Dnd2024ClassId, s.level ?? 1);
+  };
   const stateBoard = StateBoardSchema.parse({
     version: 0,
     pcs: Object.fromEntries(
       Object.entries(roster.pcs).map(([memberId, declared]) => [
         memberId,
-        { sheet: declared.sheet, conditions: [], resources: [] },
+        {
+          sheet: declared.sheet,
+          conditions: [],
+          resources: initialResourcesOf(declared.sheet),
+        },
       ]),
     ),
     // 模组 init-state（T-M5-05，TC-FR-10-003）：scene/facts 为模组定义的初始值

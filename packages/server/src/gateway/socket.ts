@@ -403,6 +403,16 @@ export interface GatewayDeps {
   /** ChatRequest 参数（model/maxTokens 来自 config，temperature 装配侧定） */
   chat?: { model: string; temperature: number; maxTokens: number };
   /**
+   * 开团后是否自动排一轮 AI 让 KP 说开场白（M24）。缺省 `true`。
+   *
+   * 关掉的两种正当用途：
+   * 1. **需要精确回合计数的测试**：开场那轮会消耗 mock 脚本的第一步，
+   *    让「玩家发言 → 一个 AI 回合」这类断言的时序前提失效（与它们已有的
+   *    `ai: false` 测「AI 未接入」同一手法，是显式声明前提而非绕过）。
+   * 2. **Host 想自己开场**：完全手动主持的桌不需要 AI 抢第一句。
+   */
+  openingNarration?: boolean;
+  /**
    * 进程内指标收集器（T-M6-03）：装配根传入以与 `GET /metrics` 共用同一实例；
    * 缺省时网关自建一个（房内 `kp:metrics` 仍可用，只是不进全局端点）。
    */
@@ -1137,6 +1147,27 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     // system 消息不承载会话状态，玩家端此前只能刷新重进才能解锁输入
     await emitRoomSync(me.roomId);
     ack?.({ ok: true, session });
+
+    /**
+     * 开场白（M24 修复）：开团后主动排一轮 AI，让 KP 把第一幕说出来。
+     *
+     * 为什么必须在这里做：此前 `handleSessionStart` 只写了一条「会话已开始」的
+     * system 通知就结束了——**没有任何地方触发 AI 回合**。前端那句「KP 正在酝酿开场」
+     * 等的是一个永远不会来的消息，玩家开团后面对一片空白，只能自己先发言才把 KP 叫醒。
+     *
+     * 位置在 ack 之后：开场白可能要几秒，不能把开团响应卡在 LLM 上。
+     * `alwaysFinish: true`：开场白是 KP 主动要说的话，即便模型回空也要给
+     * `narration:done` 收尾信号，否则等 done 的客户端会永久挂住（2026-10-08 的教训）。
+     *
+     * **只在 AI 已接入时排**：没配 LLM 的桌面跑团是「Host 全程口头主持」的用法，
+     * 开团就弹一条「AI 未接入」的 system 通知纯属噪音，还会把消息流的 seq 打乱
+     * （既有测试正是按 seq 顺序断言的）。
+     */
+    if (deps.llm !== undefined && deps.chat !== undefined && deps.openingNarration !== false) {
+      scheduleAiTurn(me.roomId, session.id, seqCounters.get(session.id) ?? 0, {
+        alwaysFinish: true,
+      });
+    }
   }
 
   /**

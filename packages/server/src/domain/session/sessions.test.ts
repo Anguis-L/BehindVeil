@@ -124,6 +124,76 @@ describe('createSession（T-M1-01/07）', () => {
     });
   });
 
+  it('M24：施法者开团时按规则书表把法术位铺进 resources', async () => {
+    const layout = await makeLayout();
+    // 需要法术位表才能铺：把仓库里的 spell-slots.json 拷进临时 data 目录
+    const { mkdir, copyFile } = await import('node:fs/promises');
+    const dnd = path.join(layout.root, 'dnd2024');
+    await mkdir(dnd, { recursive: true });
+    await copyFile(
+      path.join(process.cwd(), 'examples', 'dnd2024', 'spell-slots.json'),
+      path.join(dnd, 'spell-slots.json'),
+    );
+
+    const room = await createRoom(layout, { name: 'A' });
+    await declarePc(layout, room.id, 'm1', {
+      sheet: {
+        rulebook: 'dnd5e',
+        playerName: '法师',
+        occupation: '法师 5',
+        abilities: { str: 8, dex: 12, con: 12, int: 16, wis: 10, cha: 8 },
+        proficiencyBonus: 3,
+        ac: 12,
+        hp: { max: 22, current: 22 },
+        proficientSkills: [],
+        proficientSaves: ['int', 'wis'],
+        classId: 'wizard',
+        level: 5,
+      },
+      source: 'manual',
+    });
+
+    const session = await createSession(layout, room.id, { moduleId: 'mod-1', settings });
+    const stateBoard = (await new JsonStore(layout.stateFile(room.id, session.id)).read()) as {
+      pcs: Record<string, { resources: Array<{ name: string; current: number; max: number }> }>;
+    };
+    const resources = stateBoard.pcs['m1']!.resources;
+    // 5 级法师：一环 4 / 二环 3 / 三环 2（规则书表），且长休恢复
+    expect(resources.map((r) => [r.name, r.current, r.max])).toEqual([
+      ['一环法术位', 4, 4],
+      ['二环法术位', 3, 3],
+      ['三环法术位', 2, 2],
+    ]);
+  });
+
+  it('M24：非施法者 / 无规则数据时不铺法术位，也不影响开团', async () => {
+    const layout = await makeLayout();
+    const room = await createRoom(layout, { name: 'A' });
+    await declarePc(layout, room.id, 'm1', {
+      sheet: {
+        rulebook: 'dnd5e',
+        playerName: '战士',
+        occupation: '战士 3',
+        abilities: { str: 16, dex: 12, con: 14, int: 10, wis: 13, cha: 8 },
+        proficiencyBonus: 2,
+        ac: 18,
+        hp: { max: 28, current: 28 },
+        proficientSkills: [],
+        proficientSaves: ['str', 'con'],
+        classId: 'fighter',
+        level: 3,
+      },
+      source: 'manual',
+    });
+
+    const session = await createSession(layout, room.id, { moduleId: 'mod-1', settings });
+    const stateBoard = (await new JsonStore(layout.stateFile(room.id, session.id)).read()) as {
+      pcs: Record<string, { resources: unknown[] }>;
+    };
+    // 战系没有法术位；而且这个临时目录里没有 spell-slots.json，也不能因此开团失败
+    expect(stateBoard.pcs['m1']!.resources).toEqual([]);
+  });
+
   it('无声明开团：初始 pcs 为空（速建表未录不影响开团）', async () => {
     const layout = await makeLayout();
     const room = await createRoom(layout, { name: 'A' });

@@ -51,12 +51,27 @@ interface AiServer {
   player: Socket;
   playerMemberId: string;
   mock: MockLlmAdapter;
+  /**
+   * 只在 `captureOpening: true` 时存在：开团前就挂上的 Host 侧消息采集。
+   *
+   * 开场白在 `session:start` 返回后立刻开始流式输出，而 `startAiServer` 返回得比它晚，
+   * 那时再 `collect(host)` 会漏掉整段——所以必须在这个 helper 内部、开团之前挂上。
+   */
+  openingFeed?: Feed;
   cleanup(): Promise<void>;
 }
 
 async function startAiServer(
   script: MockScriptStep[],
-  opts: { llm?: LlmAdapter; rulebook?: 'coc7' | 'dnd5e'; ai?: boolean } = {},
+  opts: {
+    llm?: LlmAdapter;
+    rulebook?: 'coc7' | 'dnd5e';
+    ai?: boolean;
+    /** 是否让开团自动排一轮开场白；这些用例断言「玩家发言 → 恰好一个 AI 回合」，故缺省关 */
+    openingNarration?: boolean;
+    /** 在开团**之前**挂上 Host 侧采集，用于断言开场白（见 `AiServer.openingFeed`） */
+    captureOpening?: boolean;
+  } = {},
 ): Promise<AiServer> {
   const rulebook = opts.rulebook ?? 'coc7';
   const aiEnabled = opts.ai ?? true;
@@ -74,6 +89,7 @@ async function startAiServer(
           initialSeqs: new Map(),
           llm: opts.llm ?? mock,
           chat: { model: 'mock-model', temperature: 0.7, maxTokens: 2048 },
+          openingNarration: opts.openingNarration ?? false,
         }
       : { layout, initialSeqs: new Map() },
   );
@@ -138,6 +154,8 @@ async function startAiServer(
     path.join(modDir, 'init-state.json'),
     JSON.stringify({ scene: { name: '', time: '', publicDesc: '' } }),
   );
+  // 开场白在 session:start 返回后就开始流，必须开团前挂采集才收得到
+  const openingFeed = opts.captureOpening === true ? collect(host) : undefined;
   const sessionAck = await new Promise<{ ok: boolean; session?: { id: string } }>((resolve) =>
     host.emit('session:start', { moduleId: 'mod-1', settings }, resolve),
   );
@@ -210,6 +228,7 @@ async function startAiServer(
     player,
     playerMemberId: playerAck.memberId,
     mock,
+    ...(openingFeed !== undefined ? { openingFeed } : {}),
     cleanup: async () => {
       host.close();
       player.close();
@@ -370,6 +389,70 @@ describe('循环上限端到端（TC-FR-05-007）', () => {
       .map((m) => (m as { content: string }).content)
       .join('');
     expect(contents).toContain('收工。'); // 收尾段存在
+    await srv.cleanup();
+  });
+});
+
+/**
+ * 开场白（M24 修复）。
+ *
+ * 缺陷现场：开团后界面一片空白，前端显示「KP 正在酝酿开场——第一次 AI 回应可能要等几秒」，
+ * 但那条消息**永远不会来**。原因不是 LLM 故障，而是 `handleSessionStart` 只写了一条
+ * 「会话已开始」的 system 通知就结束了，**没有任何地方触发 AI 回合**——
+ * 玩家必须先自己说一句，才把 KP 叫醒。
+ *
+ * 这一组钉住两件事：开团后有开场白、且不需要玩家先说话。
+ */
+describe('开场白：开团后 KP 主动说出第一句话（M24）', () => {
+  it('开团后不发任何玩家消息，也能收到 KP 的开场叙事与收尾信号', async () => {
+    const srv = await startAiServer([{ delta: '雾从桥洞里漫上来。' }, { stop: true }], {
+      openingNarration: true,
+      captureOpening: true,
+    });
+    const feed = srv.openingFeed;
+    expect(feed).toBeDefined();
+    if (feed === undefined) throw new Error('openingFeed 缺失');
+
+    // 关键：没有任何 msg:send。开场白是 KP 主动说的。
+    await waitFor(() => feed.dones.length >= 1, 4000, '开场白的 narration:done');
+
+    const narration = feed.msgs.filter((m) => m.type === 'narration');
+    expect(narration.length).toBeGreaterThanOrEqual(1);
+    expect(feed.deltas.join('')).toContain('雾从桥洞里漫上来');
+    // 收尾信号必须给：前端的流式占位靠它收掉（2026-10-22 P0）
+    expect(feed.dones.length).toBeGreaterThanOrEqual(1);
+    await srv.cleanup();
+  });
+
+  it('关掉 openingNarration 时开团不触发 AI 回合（需要精确回合计数的场合）', async () => {
+    const srv = await startAiServer([{ delta: '不该出现。' }, { stop: true }], {
+      openingNarration: false,
+      captureOpening: true,
+    });
+    const feed = srv.openingFeed;
+    if (feed === undefined) throw new Error('openingFeed 缺失');
+
+    // 等一小会儿确认确实没有开场（而不是还没流到）
+    await new Promise((r) => setTimeout(r, 600));
+    expect(feed.dones).toHaveLength(0);
+    expect(feed.deltas).toHaveLength(0);
+    await srv.cleanup();
+  });
+
+  it('AI 未接入时开团不触发（不产生「AI 未接入」噪音通知）', async () => {
+    const srv = await startAiServer([{ delta: '不该出现。' }, { stop: true }], {
+      ai: false,
+      captureOpening: true,
+    });
+    const feed = srv.openingFeed;
+    if (feed === undefined) throw new Error('openingFeed 缺失');
+
+    await new Promise((r) => setTimeout(r, 400));
+    const notices = feed.msgs.filter((m) => m.type === 'system' && m.subtype === 'notice');
+    // 桌面跑团（Host 全程口头主持）开团就弹「AI 未接入」纯属噪音
+    expect(notices.some((m) => (m as { content: string }).content.includes('AI 未接入'))).toBe(
+      false,
+    );
     await srv.cleanup();
   });
 });
