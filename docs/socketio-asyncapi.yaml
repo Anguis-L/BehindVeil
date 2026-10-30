@@ -24,6 +24,15 @@ asyncapi: 3.0.0
 #   combat:death-save / combat:stabilize（战斗交互，M18–M21）
 #   这批事件全在 `packages/shared/src/protocol.ts` 的 CLIENT_EVENTS 白名单里、
 #   网关 `gateway/socket.ts` 已接；此前只存在于代码与前端 store，契约文档缺失。
+#
+# 2026-10-30 回写（T-M23-05b）：收口上一批显式标注的剩余事件——
+#   入站 narrative:revert（M14）/ synopsis:confirm / synopsis:dismiss（M11）、
+#   出站 synopsis:proposed（M11）。至此上一批点名的缺口全部补齐。
+#
+# 2026-10-30 回写（T-M23-01 / T-M23-03，Lead 直接补）：上一批提到的 3 个 M23 事件已落地，
+#   现补入文档——入站 combat:start / combat:end / combat:roll-initiative。
+#   至此 CLIENT_EVENTS（27 个）与 SERVER_EVENTS（9 个）在本文档中**全覆盖**。
+#   核对白名单一致性仍请以 `packages/shared/src/protocol.ts` 为唯一真相。
 # =============================================================================
 
 info:
@@ -80,6 +89,9 @@ info:
     | `combat:kp-turn` | implemented（M18） |
     | `combat:attack` / `combat:action` / `combat:death-save` / `combat:stabilize` | implemented（M19–M20） |
     | `combat:condition` | implemented（M21） |
+    | `combat:start` / `combat:end` / `combat:roll-initiative` | implemented（M23） |
+    | `synopsis:confirm` / `synopsis:dismiss` → `synopsis:proposed` | implemented（M11） |
+    | `narrative:revert` | implemented（M14） |
 
 servers:
   local:
@@ -561,6 +573,160 @@ channels:
     x-ack:
       $ref: '#/components/schemas/CombatStabilizeAck'
 
+  # ---- 遭遇边界与先攻掷骰（M23，2026-10-30）----
+
+  combatStart:
+    address: combat:start
+    title: 宣布遭遇开始
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M23 / T-M23-03）。
+
+      在此之前没有任何「遭遇开始了」的信号：动作槽只能靠 Host 手动推进回合被动重置。
+      本事件把开场动作显式化——**清空所有令牌的回合资源槽**，并写一条事实供 KP 读取。
+
+      - `surprise` 表示哪一方被突袭（`none` / `pc` / `mon`），缺省 `none`。
+        它只是**记录与后续掷先攻的口径**，本事件本身不改任何数值
+      - 非 Host/副 Host → `E-ROOM-01`
+      - 未开团 → `E-ROOM-01`「尚未开团」
+      - 当前没有地图 → `E-ROOM-01`「当前没有地图，无法开始遭遇」（没有令牌可清）
+      - 成功：`resetMovement` 清空全部令牌槽 + 事实 `遭遇开始（突袭：…）` + 广播 `state:broadcast`
+      - **不自动推进回合**（推进一律 Host 手动）
+
+      **ack**：` ok: true, surprise }` 或 ` ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M23
+    messages:
+      start:
+        $ref: '#/components/messages/CombatStart'
+    x-ack:
+      $ref: '#/components/schemas/CombatStartAck'
+
+  combatEnd:
+    address: combat:end
+    title: 宣布遭遇结束（可选发放 XP）
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M23 / T-M23-03）。
+
+      - **场上还有活着的怪物就不许结束**：ack `E-ROOM-01`，message 说明还剩几只、分别是谁
+      - 全灭时汇总 XP：Σ `xpForCr(怪物卡 CR)`。CR 是字符串（如 `1/4`），按查表换算；
+        **缺失或无法识别的 CR 会被跳过**，并在返回的 `skipped` 里列出（带名字与 CR）
+      - `awardXp` 缺省 `true`：按**在场 5e 角色卡数**均分（向下取整，余数丢弃）加到各角色的
+        `sheet.xp`（没有该字段则从 0 起算）；`false` 时只报数不发放
+      - 写一条事实 `战斗结束（获得 X XP，每人 Y）`（不发放时写「共 X XP，未发放」）
+      - **不自动清空怪物、不自动推进回合**（那是 Host 的事）
+      - **注意：本事件不幂等**——全灭状态下重复调用会重复发放 XP
+
+      **ack**：` ok: true, totalXp, perPc, awarded, skipped }` 或 ` ok: false, code, message }`。
+      `awarded` 是**实际被加 XP 的角色 key 数组**（`awardXp:false` 或没有 5e 卡时为空数组）；
+      `perPc` 是建议的每人份额（没有 5e 卡时为 0）。
+    x-status: implemented
+    x-milestone: M23
+    messages:
+      end:
+        $ref: '#/components/messages/CombatEnd'
+    x-ack:
+      $ref: '#/components/schemas/CombatEndAck'
+
+  combatRollInitiative:
+    address: combat:roll-initiative
+    title: 服务端掷先攻（返回建议名单，不写看板）
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M23 / T-M23-01）。
+
+      在它之前，先攻表只能 Host 手录，服务端没有任何掷先攻的地方。本事件让**服务端**掷：
+      参战者 = 状态板里的 5e 角色卡（`1d20 + 敏捷调整值`）与全部怪物实例
+      （`1d20 + initiativeBonus`）。每条骰都走 CSPRNG 并落审计流水，同时投骰卡。
+
+      掷骰模式（2024 口径）：
+      - 被突袭的一方**劣势**（`surprise` 指定 `pc` 或 `mon`；不是 2014 的「跳过回合」）
+      - 隐形 → 优势；失能 → 劣势；优势与劣势同时存在 → **抵消为普通**
+
+      - **绝不写入先攻看板**：只在 ack 里返回降序的 `entries`，由 Host 自己录入
+        （看板推进与写入只有 Host 能做）
+      - 禁止定时器、不自动推进
+      - 场上没有可掷的参战者 → ack `E-ROOM-01`
+      - 非 Host/副 Host → ack `E-ROOM-01`
+
+      **ack**：` ok: true, entries: [{ ref, label, roll }], surprise }` 或
+      ` ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M23
+    messages:
+      rollInitiative:
+        $ref: '#/components/messages/CombatRollInitiative'
+    x-ack:
+      $ref: '#/components/schemas/CombatRollInitiativeAck'
+
+  # ---- 叙事回滚 / AI 梗概（M11 / M14，2026-10-30 回写 T-M23-05b）----
+
+  narrativeRevert:
+    address: narrative:revert
+    title: 回滚最近一次叙事推进
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M14 / 决议 2「Host 一键回滚」）。
+
+      KP 通过 `narrative` 指令块直落板后，Host 若认为这次变更不对，可撤销**最近一次**
+      叙事写入（连同叙事进度一起回滚到写入前）。
+
+      - 只回滚**一步**：这是操作级撤销，不是存档版本历史（多次回滚请重复调用）
+      - 非 Host/副 Host → `error:app` `E-ROOM-01`「仅 Host/副 Host 可回滚叙事推进」
+      - 未开团 → `E-ROOM-01`「尚未开团，没有可回滚的叙事状态」
+      - 没有可回滚的快照（从未发生过 KP 状态写入）→ `E-ST-01`「没有可回滚的叙事推进」
+      - 成功：状态板内容回落到快照（**版本号仍单调 +1**，乐观锁语义不变）、
+        叙事进度一并回退、广播 `state:broadcast`，并追加一条 system/notice
+      - **无 payload**（`{}`）：回滚哪一步由服务端按快照栈决定，客户端不指定
+      - **无 ack**：失败走 `error:app`（与 `map:reveal` 之前的老事件同口径）
+    x-status: implemented
+    x-milestone: M14
+    messages:
+      revert:
+        $ref: '#/components/messages/NarrativeRevert'
+
+  synopsisConfirm:
+    address: synopsis:confirm
+    title: 确认（可手改）AI 梗概提案
+    description: |
+      客户端 → 服务端，**Host 专用**（v3 T-M11-04，FR-36 / D-01）。
+
+      D-01 的 Host 权威保留：**AI 只产提案，写盘永远经 Host 确认**。
+      确认后写回 `session.synopsis`，并清掉内存里的提案态。
+
+      - 非 Host（含副 Host）→ ack `E-ROOM-01`「仅 Host 可确认梗概」
+      - `sessionId` 不属于本房 / 会话不存在 → ack `E-ROOM-01`「会话不存在」
+      - `text` 是 Host 确认（可能已手改）的梗概正文；**空串等同清除**
+      - 不广播、不追加消息：梗概只进 `Session.synopsis`，由下一次 `room:sync` /
+        `session:start` 的 ack 带回
+
+      **ack**：`{ ok: true, synopsis: string }` 或 `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M11
+    messages:
+      confirm:
+        $ref: '#/components/messages/SynopsisConfirm'
+    x-ack:
+      $ref: '#/components/schemas/SynopsisConfirmAck'
+
+  synopsisDismiss:
+    address: synopsis:dismiss
+    title: 丢弃 AI 梗概提案
+    description: |
+      客户端 → 服务端，**Host 专用**（v3 T-M11-04，FR-36 / D-01）。
+
+      提案**不入盘**，丢弃只是清掉内存里的提案态（下次再触发生成会重新提案）。
+
+      - 非 Host（含副 Host）→ ack `E-ROOM-01`「仅 Host 可处理梗概提案」
+      - 会话不存在也照样清（`dismissProposal` 是幂等的 no-op），ack 仍 `ok: true`
+      - 不广播、不追加消息
+
+      **ack**：`{ ok: true }` 或 `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M11
+    messages:
+      dismiss:
+        $ref: '#/components/messages/SynopsisDismiss'
+    x-ack:
+      $ref: '#/components/schemas/CombatAck'
+
   msgBroadcast:
     address: msg:broadcast
     title: 消息广播
@@ -665,6 +831,27 @@ channels:
     messages:
       error:
         $ref: '#/components/messages/ErrorApp'
+
+  synopsisProposed:
+    address: synopsis:proposed
+    title: AI 梗概提案（仅投递 Host / 副 Host）
+    description: |
+      服务端 → 客户端（v3 T-M11-04，FR-36 / D-01）。
+
+      AI 回合收尾时若触发「历史裁剪」，会异步生成一份梗概提案并**定向投递**
+      到该房的 Host 与副 Host（不进消息流、不占 seq、不广播给普通玩家）。
+
+      收到后 Host 二选一：`synopsis:confirm`（可手改后写回 `Session.synopsis`）
+      或 `synopsis:dismiss`（丢弃，提案不入盘）。
+
+      - **不广播**：逐 socket 定向发送（`alertTargets()` = 房内 Host socket + 副 Host socket）
+      - 生成是链外尽力而为：LLM 不可用 / 超时 → **不发本事件**，不影响回合主链路
+      - `proposal` 是 AI 生成（≤400 字）的提案正文；`createdAt` 为 ISO8601
+    x-status: implemented
+    x-milestone: M11
+    messages:
+      proposed:
+        $ref: '#/components/messages/SynopsisProposed'
 
 operations:
   # ---- 客户端 → 服务端 ----
@@ -871,6 +1058,64 @@ operations:
     messages:
       - $ref: '#/channels/combatStabilize/messages/stabilize'
 
+  # ---- 叙事回滚 / AI 梗概（M11 / M14，2026-10-30 回写 T-M23-05b）----
+  narrativeRevert.send:
+    action: send
+    channel: { $ref: '#/channels/narrativeRevert' }
+    title: 回滚叙事推进
+    summary: Host/副 Host；无 payload、无 ack，失败走 error:app；只回滚一步
+    x-status: implemented
+    x-milestone: M14
+    messages:
+      - $ref: '#/channels/narrativeRevert/messages/revert'
+
+  synopsisConfirm.send:
+    action: send
+    channel: { $ref: '#/channels/synopsisConfirm' }
+    title: 确认梗概提案
+    summary: 仅 Host；可手改后写回 Session.synopsis，空串等同清除
+    x-status: implemented
+    x-milestone: M11
+    messages:
+      - $ref: '#/channels/synopsisConfirm/messages/confirm'
+
+  synopsisDismiss.send:
+    action: send
+    channel: { $ref: '#/channels/synopsisDismiss' }
+    title: 丢弃梗概提案
+    summary: 仅 Host；提案不入盘，只清内存提案态（幂等）
+    x-status: implemented
+    x-milestone: M11
+    messages:
+      - $ref: '#/channels/synopsisDismiss/messages/dismiss'
+
+  combatStart.send:
+    action: send
+    channel: { $ref: '#/channels/combatStart' }
+    title: 宣布遭遇开始
+    summary: Host/副 Host；清空全部令牌回合槽 + 写事实；不自动推进回合
+    x-status: implemented
+    messages:
+      - $ref: '#/channels/combatStart/messages/start'
+
+  combatEnd.send:
+    action: send
+    channel: { $ref: '#/channels/combatEnd' }
+    title: 宣布遭遇结束
+    summary: Host/副 Host；还有活怪则拒绝；全灭后按 CR 汇总 XP 并可按 5e 卡均分
+    x-status: implemented
+    messages:
+      - $ref: '#/channels/combatEnd/messages/end'
+
+  combatRollInitiative.send:
+    action: send
+    channel: { $ref: '#/channels/combatRollInitiative' }
+    title: 服务端掷先攻
+    summary: Host/副 Host；每参战者一根骰（含突袭/隐形/失能优劣），只回建议名单不写看板
+    x-status: implemented
+    messages:
+      - $ref: '#/channels/combatRollInitiative/messages/rollInitiative'
+
   # ---- 服务端 → 客户端 ----
   msgBroadcast.receive:
     action: receive
@@ -938,6 +1183,16 @@ operations:
     x-status: implemented
     messages:
       - $ref: '#/channels/errorApp/messages/error'
+
+  synopsisProposed.receive:
+    action: receive
+    channel: { $ref: '#/channels/synopsisProposed' }
+    title: 接收 AI 梗概提案
+    summary: 仅 Host/副 Host 可见（M11 已实现）；逐 socket 定向投递，不广播
+    x-status: implemented
+    x-milestone: M11
+    messages:
+      - $ref: '#/channels/synopsisProposed/messages/proposed'
 
 components:
   messages:
@@ -1562,6 +1817,61 @@ components:
             tokenId: 'mon:goblin-1'
             condition: { id: stunned, label: 震慑 }
 
+    CombatStart:
+      name: combatStart
+      title: 宣布遭遇开始
+      payload:
+        type: object
+        properties:
+          surprise:
+            type: string
+            enum: [none, pc, mon]
+            default: none
+            description: |
+              哪一方被突袭（2024 口径：被突袭方掷先攻有劣势，而不是「跳过回合」）。
+              本事件只记录该口径，不改数值；掷先攻时由服务端据此判定劣势方。
+        additionalProperties: false
+      examples:
+        - name: 普通开战
+          payload: {}
+        - name: 玩家一方被突袭
+          payload: { surprise: pc }
+
+    CombatEnd:
+      name: combatEnd
+      title: 宣布遭遇结束
+      payload:
+        type: object
+        properties:
+          awardXp:
+            type: boolean
+            default: true
+            description: 是否把 XP 实际加到各角色卡（false 时只报数）
+        additionalProperties: false
+      examples:
+        - name: 结算并发放
+          payload: {}
+        - name: 只看看该给多少
+          payload: { awardXp: false }
+
+    CombatRollInitiative:
+      name: combatRollInitiative
+      title: 服务端掷先攻请求
+      payload:
+        type: object
+        properties:
+          surprise:
+            type: string
+            enum: [none, pc, mon]
+            default: none
+            description: 被突袭的一方；与 `combat:start` 共用同一枚举口径
+        additionalProperties: false
+      examples:
+        - name: 常规掷先攻
+          payload: {}
+        - name: 怪物被突袭
+          payload: { surprise: mon }
+
     CombatDeathSave:
       name: combatDeathSave
       title: 掷死亡豁免请求
@@ -1598,6 +1908,68 @@ components:
         - name: 稳定队友
           payload:
             tokenId: 'pc:m_alice'
+
+    # ---- 叙事回滚 / AI 梗概（M11 / M14，2026-10-30 回写 T-M23-05b）----
+
+    NarrativeRevert:
+      name: narrativeRevert
+      title: 回滚叙事推进请求
+      payload:
+        type: object
+        description: |
+          **无 payload**（协议里定义为 `{}`）。回滚哪一步由服务端按快照栈决定
+          （总是最近一次 KP 叙事写入），客户端不指定。
+        properties: {}
+        additionalProperties: false
+      examples:
+        - name: 空载荷
+          payload: {}
+
+    SynopsisConfirm:
+      name: synopsisConfirm
+      title: 确认梗概提案请求
+      payload:
+        type: object
+        properties:
+          sessionId:
+            type: string
+            minLength: 1
+            description: 目标会话；必须属于本房
+            examples: [s_01J9Z8Y7X6]
+          text:
+            type: string
+            maxLength: 2000
+            description: |
+              Host 确认（可能已手改）的梗概正文，写回 `Session.synopsis`。
+              **空串等同清除**。
+            examples: ['冒险者们在凡达林找到了冈德伦的线索，并击退了红标帮的埋伏。']
+        required: [sessionId, text]
+      examples:
+        - name: 确认 AI 提案原文
+          payload:
+            sessionId: s_01J9Z8Y7X6
+            text: 冒险者们在凡达林找到了冈德伦的线索，并击退了红标帮的埋伏。
+        - name: 清除梗概
+          payload:
+            sessionId: s_01J9Z8Y7X6
+            text: ''
+
+    SynopsisDismiss:
+      name: synopsisDismiss
+      title: 丢弃梗概提案请求
+      payload:
+        type: object
+        properties:
+          sessionId:
+            type: string
+            minLength: 1
+            description: 目标会话（提案是内存态，丢弃是幂等的 no-op）
+            examples: [s_01J9Z8Y7X6]
+        required: [sessionId]
+      examples:
+        - name: 丢弃提案
+          payload:
+            sessionId: s_01J9Z8Y7X6
 
     # ---- 服务端 → 客户端 ----
 
@@ -1827,6 +2199,36 @@ components:
               tokensOut: 43000
               latencyMs: { p50: 1180, p95: 3420, max: 9100, avg: 1462.5 }
             cost: { estimatedCny: 0.872 }
+
+    SynopsisProposed:
+      name: synopsisProposed
+      title: AI 梗概提案
+      payload:
+        type: object
+        description: |
+          AI 回合收尾时生成的梗概提案（v3 T-M11-04 / FR-36）。**定向投给 Host 与副 Host**，
+          不进消息流、不占 seq。Host 收到后二选一：`synopsis:confirm` 写回、或
+          `synopsis:dismiss` 丢弃。
+        properties:
+          sessionId:
+            type: string
+            description: 提案所属会话
+            examples: [s_01J9Z8Y7X6]
+          proposal:
+            type: string
+            description: AI 生成的提案正文（≤400 字）
+            examples: ['冒险者们在凡达林找到了冈德伦的线索，并击退了红标帮的埋伏。']
+          createdAt:
+            type: string
+            format: date-time
+            description: 提案生成时间（ISO8601）
+        required: [sessionId, proposal, createdAt]
+      examples:
+        - name: 一份提案
+          payload:
+            sessionId: s_01J9Z8Y7X6
+            proposal: 冒险者们在凡达林找到了冈德伦的线索，并击退了红标帮的埋伏。
+            createdAt: '2026-10-30T11:20:00.000Z'
 
     ErrorApp:
       name: errorApp
@@ -2549,6 +2951,29 @@ components:
         - ok: false
           message: 医药检定失败（6 < 10）
 
+    SynopsisConfirmAck:
+      type: object
+      description: '`synopsis:confirm` 的 ack'
+      properties:
+        ok:
+          type: boolean
+        synopsis:
+          type: string
+          description: 写回后的 `Session.synopsis`（空串表示已清除）
+          examples: ['冒险者们在凡达林找到了冈德伦的线索。']
+        code:
+          type: string
+          enum: [E-ROOM-01]
+        message:
+          type: string
+      required: [ok]
+      examples:
+        - ok: true
+          synopsis: 冒险者们在凡达林找到了冈德伦的线索。
+        - ok: false
+          code: E-ROOM-01
+          message: 仅 Host 可确认梗概
+
     CombatDeathSaveAck:
       type: object
       description: '`combat:death-save` 的 ack'
@@ -2686,3 +3111,107 @@ components:
           plan:
             actorTokenId: 'mon:goblin-1'
             options: []
+
+    CombatStartAck:
+      type: object
+      description: '`combat:start` 的 ack'
+      properties:
+        ok:
+          type: boolean
+        surprise:
+          type: string
+          enum: [none, pc, mon]
+          description: 原样回显请求里的突袭方
+        code:
+          type: string
+          enum: [E-ROOM-01]
+        message:
+          type: string
+      required: [ok]
+      examples:
+        - ok: true
+          surprise: none
+        - ok: false
+          code: E-ROOM-01
+          message: 当前没有地图，无法开始遭遇
+
+    CombatEndAck:
+      type: object
+      description: '`combat:end` 的 ack'
+      properties:
+        ok:
+          type: boolean
+        totalXp:
+          type: integer
+          minimum: 0
+          description: 按参战怪物 CR 汇总的 XP（跳过无法识别的 CR）
+        perPc:
+          type: integer
+          minimum: 0
+          description: 建议的每人份额（按在场 5e 角色卡数均分、向下取整；无 5e 卡时为 0）
+        awarded:
+          type: array
+          description: 实际被加 XP 的角色 key 数组（awardXp=false 或没有 5e 卡时为空）
+          items: { type: string }
+        skipped:
+          type: array
+          description: 因缺少 / 无法识别 CR 而未计入的怪物（每只一条）
+          items: { type: string }
+        code:
+          type: string
+          enum: [E-ROOM-01]
+        message:
+          type: string
+      required: [ok]
+      examples:
+        - ok: true
+          totalXp: 50
+          perPc: 50
+          awarded: [m_alice]
+          skipped: []
+        - ok: false
+          code: E-ROOM-01
+          message: 还有 2 只怪物活着（地精 1、地精 2），无法结束遭遇
+
+    CombatRollInitiativeAck:
+      type: object
+      description: |
+        `combat:roll-initiative` 的 ack。**只返回建议名单**——
+        是否录入先攻看板由 Host 自己决定（服务端不写看板）。
+      properties:
+        ok:
+          type: boolean
+        surprise:
+          type: string
+          enum: [none, pc, mon]
+        entries:
+          type: array
+          description: 按掷值降序的建议名单（同分按遍历顺序，PC 在前）
+          items:
+            type: object
+            properties:
+              ref:
+                type: string
+                description: 定位键：角色用 memberId、怪物用 `mon:<id>`
+              label:
+                type: string
+                description: 展示名
+              roll:
+                type: integer
+                description: 掷值（含敏捷调整值或先攻加值）
+            required: [ref, label, roll]
+        code:
+          type: string
+          enum: [E-ROOM-01]
+        message:
+          type: string
+      required: [ok]
+      examples:
+        - ok: true
+          surprise: none
+          entries:
+            - { ref: m_alice, label: 阿尔德里克, roll: 18 }
+            - { ref: 'mon:goblin-1', label: 地精, roll: 12 }
+        - ok: false
+          code: E-ROOM-01
+          message: 场上没有可掷先攻的角色或怪物

@@ -7,6 +7,7 @@ import {
   StateBoardSchema,
   isClientEvent,
   readCardExtensions,
+  initiativeModeFor,
   xpForCr,
   type ClientEventName,
   type ErrorCode,
@@ -72,7 +73,7 @@ import { buildCombatSituation } from '../domain/combat/assessment.js';
 import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
 import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/attack.js';
 import { conditionsOf } from '../domain/combat/condition-source.js';
-import { tickConditionRounds } from '../domain/combat/conditions.js';
+import { effectsOf, tickConditionRounds } from '../domain/combat/conditions.js';
 import { burningTick, suffocationExhaustionGain } from '../domain/combat/hazards.js';
 import { applyResolvedDamage, resolveAttack } from '../domain/combat/resolve-attack.js';
 import { resolveSave } from '../domain/combat/resolve-save.js';
@@ -125,6 +126,7 @@ import type {
   ActionKind,
   CombatConditionPayload,
   CombatEndPayload,
+  CombatRollInitiativePayload,
   CombatStartPayload,
   CombatSurpriseSide,
   ConditionState,
@@ -497,6 +499,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'combat:end':
         await handleCombatEnd(socket, payload as CombatEndPayload, ack);
+        return;
+      case 'combat:roll-initiative':
+        await handleCombatRollInitiative(socket, payload as CombatRollInitiativePayload, ack);
         return;
       case 'synopsis:confirm':
         await handleSynopsisConfirm(socket, payload as SynopsisConfirmPayload, ack);
@@ -2434,6 +2439,129 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       skipped: string[];
     } | null;
     ack?.({ ok: true, ...(out ?? { totalXp: 0, perPc: 0, awarded: [], skipped: [] }) });
+  }
+
+  /**
+   * 掷先攻（M23 / T-M23-01）：Host / 副 Host only。
+   *
+   * 规则口径（5e 2024）：先攻 = 敏捷检定，`1d20 + 敏捷调整值`（怪物用数据卡的
+   * `initiativeBonus`）。突袭按 2024 口径处理：**被突袭方掷先攻有劣势**
+   * （不是 2014 的「突袭轮不能行动」）。隐形 → 优势，失能 → 劣势，
+   * 优劣同时存在则抵消——这套合并逻辑封装在 `initiativeModeFor` 里，本 handler
+   * 只负责把「谁被突袭 / 谁隐形 / 谁失能」喂进去。
+   *
+   * ## 红线：只掷骰，不写看板
+   *
+   * ADR-3-06 规定看板的**写入与推进只有 Host 能做**。所以本 handler 掷完骰后
+   * 把结果按降序排好返回给调用方，由 Host 自己录入——服务端既不改 `scene.initiative`，
+   * 也不替 Host 决定谁先动。
+   *
+   * 每条骰都走网关既有的 CSPRNG 通道并 `recordDice` 落审计（CODING_STANDARDS §2.2），
+   * 同时投一张骰卡进消息流，让全桌看得见这次掷骰。
+   */
+  async function handleCombatRollInitiative(
+    socket: Socket,
+    data: CombatRollInitiativePayload,
+    ack: Ack,
+  ): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '仅 Host/副 Host 可掷先攻' });
+      return;
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+
+    let failure: { message: string } | null = null;
+    let entriesOut: Array<{ ref: string; label: string; roll: number }> = [];
+
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      const session = await readSession(layout, me.roomId, sessionId);
+      const rulebook = sessionRuleBook(session);
+
+      // 参战者清单：5e 角色卡 + 桌上怪物（COC 卡不掷 5e 先攻）
+      const combatants: Array<{
+        ref: string;
+        label: string;
+        bonus: number;
+        conditions: readonly ConditionState[];
+        side: CombatSurpriseSide;
+      }> = [];
+
+      for (const [key, pc] of Object.entries(board.pcs)) {
+        if (pc.sheet.rulebook !== 'dnd5e') continue;
+        combatants.push({
+          ref: `pc:${key}`,
+          label: pc.sheet.playerName,
+          bonus: abilityModifier(pc.sheet.abilities.dex),
+          conditions: pc.conditions,
+          side: 'pc',
+        });
+      }
+      for (const monster of Object.values(board.monsters ?? {})) {
+        combatants.push({
+          ref: `mon:${monster.id}`,
+          label: monster.name,
+          bonus: monster.initiativeBonus ?? 0,
+          conditions:
+            board.map === undefined ? [] : conditionsOf(board, board.map, `mon:${monster.id}`),
+          side: 'mon',
+        });
+      }
+      if (combatants.length === 0) {
+        failure = { message: '场上没有可掷先攻的角色或怪物' };
+        return;
+      }
+
+      const entries: Array<{ ref: string; label: string; roll: number }> = [];
+      for (const combatant of combatants) {
+        const effects = effectsOf(combatant.conditions);
+        // 突袭只影响被突袭那一方；隐形/失能则与阵营无关
+        const mode = initiativeModeFor({
+          surprised: data.surprise === combatant.side,
+          invisible: effects.invisible,
+          incapacitated: effects.incapacitated,
+        });
+        const modifierText =
+          combatant.bonus === 0
+            ? ''
+            : combatant.bonus > 0
+              ? `+${combatant.bonus}`
+              : `${combatant.bonus}`;
+        const suffix = mode === 'advantage' ? ' adv' : mode === 'disadvantage' ? ' dis' : '';
+        const expr = `1d20${modifierText}${suffix}`;
+
+        const roll = rollDice(expr, { random, rulebook, kind: 'initiative' });
+        const dice = await recordDice(me.roomId, sessionId, roll, { hidden: false });
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'dice',
+          roll: dice,
+          hidden: false,
+        });
+        entries.push({ ref: combatant.ref, label: combatant.label, roll: roll.total });
+      }
+
+      // 降序：Host 照这个顺序录入即可（同分时保持原顺序，稳定排序）
+      entries.sort((a, b) => b.roll - a.roll);
+      entriesOut = entries;
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true, entries: entriesOut, surprise: data.surprise });
   }
 
   /**

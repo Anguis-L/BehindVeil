@@ -1,5 +1,5 @@
-import { distanceFt } from '@behindveil/shared';
-import type { BattleMapState, Cell } from '@behindveil/shared';
+import { COVER_KINDS, COVER_LABELS, distanceFt } from '@behindveil/shared';
+import type { BattleMapState, Cell, CoverKind, TokenState } from '@behindveil/shared';
 import { assetUrl } from './module-gallery.js';
 
 /**
@@ -251,4 +251,76 @@ export function formatAttackResult(resp: AttackAckLike | null | undefined): stri
   if (!result.hit) return `未命中 · 伤害 0 · AC ${result.effectiveAc}`;
   if (result.critical) return `重击 · 伤害 ${result.damage} · AC ${result.effectiveAc}`;
   return `命中 · 伤害 ${result.damage} · AC ${result.effectiveAc}`;
+}
+
+// ---- 掩体与困难地形（T-M23-06b）：界面编辑用的不可变更新 ----
+//
+// 这两个字段（TokenState.cover、BattleMapState.difficultCells）服务端真的在读：
+// planAttack 吃 cover（半掩体 +2 AC、四分之三 +5、全掩体不可瞄准），
+// moveToken 按「进入困难地形格算 2 倍」计费。界面此前无法设置，实战里它们永远
+// 是 undefined —— 等于规则写了但没人能用。这里只做「构造 patch.map」的纯变换，
+// 一律**返回新对象**（状态板 patch 是整表替换语义，直接改原对象会污染本地缓存）。
+
+/** 掩体下拉的一项（4 档 + 中文名，全部取自 shared，界面不另写一套词表） */
+export interface CoverOption {
+  kind: CoverKind;
+  label: string;
+}
+
+/** 4 档掩体的选项表（顺序与 shared COVER_KINDS 一致） */
+export const COVER_OPTIONS: CoverOption[] = COVER_KINDS.map((kind) => ({
+  kind,
+  label: COVER_LABELS[kind],
+}));
+
+/**
+ * 设置某个令牌的掩体档位，返回**新的地图**（不改入参）。
+ *
+ * `cover === 'none'` 时删除该键而不是写 `'none'`：契约里 cover 是 optional，
+ * 缺省即「无掩体」；写 undefined 会在 JSON 里消失，与存量地图的口径一致。
+ * 找不到该令牌时原样返回同一个 map 引用（调用方据此判断「没变化」）。
+ */
+export function withTokenCover(
+  map: BattleMapState,
+  tokenId: string,
+  cover: CoverKind,
+): BattleMapState {
+  const index = map.tokens.findIndex((t) => t.id === tokenId);
+  if (index < 0) return map;
+  const nextTokens = map.tokens.map((t, i): TokenState => {
+    if (i !== index) return t;
+    if (cover === 'none') {
+      const rest: TokenState = { ...t };
+      delete rest.cover;
+      return rest;
+    }
+    return { ...t, cover };
+  });
+  return { ...map, tokens: nextTokens };
+}
+
+/** 两格是否是同一格（困难地形去重/查询的口径） */
+export function sameCell(a: Cell, b: Cell): boolean {
+  return a.col === b.col && a.row === b.row;
+}
+
+/** 该格是否困难地形（difficultCells 缺省 undefined = 没有困难地形） */
+export function isDifficultCell(map: BattleMapState, cell: Cell): boolean {
+  return (map.difficultCells ?? []).some((c) => sameCell(c, cell));
+}
+
+/**
+ * 切换某格是否为困难地形，返回**新的地图**（不改入参）。
+ *
+ * 已有 → 删掉；没有 → 追加到末尾（**保序**：界面按顺序渲染标记，顺序变了
+ * 只是抖动，但保留原顺序更好排查）。去重靠 `isDifficultCell` 判定，
+ * 不会因为存量数据里已有重复而叠加。
+ */
+export function toggleDifficultCell(map: BattleMapState, cell: Cell): BattleMapState {
+  const current = map.difficultCells ?? [];
+  const exists = current.some((c) => sameCell(c, cell));
+  const next = exists
+    ? current.filter((c) => !sameCell(c, cell))
+    : [...current, { col: cell.col, row: cell.row }];
+  return { ...map, difficultCells: next };
 }

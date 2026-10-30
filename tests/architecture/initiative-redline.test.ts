@@ -27,6 +27,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 /** 允许出现 initiative / currentIdx 的源码文件（相对仓库根，/ 分隔）及存在理由 */
 const ALLOWLIST: Record<string, string> = {
   'packages/shared/src/domain.ts': 'Initiative/Condition/Resource Schema（数据契约，含红线注记）',
+  'packages/shared/src/protocol.ts':
+    'M23 / T-M23-01：combat:roll-initiative 的入站契约（只有 Schema 与事件名，字段是「哪一方被突袭」）。服务端掷骰后把降序名单返回给 Host 自己录入，不写看板、不推进',
   'packages/shared/src/dice.ts': "骰子种类 kind: 'initiative'（骰卡展示口径）",
   'packages/server/src/domain/rulebook/dnd5e.ts':
     "5e 检定种类 'initiative'（先攻骰判定，非看板推进）",

@@ -268,6 +268,24 @@ export const CombatEndSchema = z.object({
 export type CombatEndPayload = z.infer<typeof CombatEndSchema>;
 
 /**
+ * 掷先攻（M23 / T-M23-01）：Host 请服务端替全场掷一次。
+ *
+ * 为什么需要：先攻表此前只能 Host 手录——`initiativeModeFor` / `surpriseInitiativeMode`
+ * 写好了却零消费方，突袭也就从来没影响过先攻掷骰。
+ *
+ * 本事件**只掷骰并给出建议名单**：返回降序列表由 Host 自己录入看板。
+ * 服务端不写看板、不替 Host 决定谁先动（ADR-3-06：看板的写入与推进只有 Host）。
+ */
+export const CombatRollInitiativeSchema = z.object({
+  /**
+   * 哪一方被突袭（2024 口径：被突袭方掷先攻有劣势，不是 2014 的「跳过回合」）。
+   * 与 `combat:start` 用同一个枚举，保证两处的突袭口径不会分叉。
+   */
+  surprise: z.enum(COMBAT_SURPRISE_SIDES).default('none'),
+});
+export type CombatRollInitiativePayload = z.infer<typeof CombatRollInitiativeSchema>;
+
+/**
  * 攻击（M20 / T-M20-04）：客户端声明「我用这个棋子打那个棋子」。
  *
  * 为什么需要：在此之前**玩家侧的攻击根本不过引擎**——只能靠 KP 发 `check` 指令，
@@ -483,6 +501,7 @@ export const CLIENT_EVENTS = [
   'combat:condition',
   'combat:start',
   'combat:end',
+  'combat:roll-initiative',
   'kp:previewPrompt',
   'kp:metrics',
   'synopsis:confirm',
@@ -527,6 +546,7 @@ export const CLIENT_EVENT_SCHEMAS = {
   'combat:condition': CombatConditionSchema,
   'combat:start': CombatStartSchema,
   'combat:end': CombatEndSchema,
+  'combat:roll-initiative': CombatRollInitiativeSchema,
   'kp:previewPrompt': KpPreviewPromptSchema,
   'kp:metrics': KpMetricsSchema,
   'synopsis:confirm': SynopsisConfirmSchema,

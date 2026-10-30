@@ -1,17 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import type { BattleMapState } from '@behindveil/shared';
+import { COVER_KINDS, COVER_LABELS, type BattleMapState } from '@behindveil/shared';
 import {
   attackCandidates,
   cellFromPoint,
   cellStyle,
+  COVER_OPTIONS,
   distanceList,
   formatAttackResult,
   gridBackground,
+  isDifficultCell,
   mapImageUrl,
   mapVisibleToPlayer,
   movePreview,
+  toggleDifficultCell,
   tokenViews,
   visibleHazardCells,
+  withTokenCover,
 } from './battlemap.js';
 
 /**
@@ -352,5 +356,189 @@ describe('formatAttackResult', () => {
   it('根本没有回包（null/undefined）：不崩，给可读提示', () => {
     expect(formatAttackResult(null)).toBe('攻击未返回结果');
     expect(formatAttackResult(undefined)).toBe('攻击未返回结果');
+  });
+});
+
+// ---- 掩体与困难地形（T-M23-06b）----
+// 这两个字段服务端真的在读（planAttack 吃 cover、moveToken 按进入格计费），
+// 界面编辑一旦改到入参对象，本地缓存会被污染、乐观锁 patch 也会带脏数据。
+
+const TERRAIN_MAP: BattleMapState = {
+  name: '地城',
+  asset: 'maps/dungeon.webp',
+  grid: { cols: 8, rows: 6, ftPerCell: 5 },
+  tokens: [
+    { id: 'pc:m1', cell: { col: 1, row: 1 }, size: 1, speedFt: 30, movedFt: 0 },
+    { id: 'mon:g1', cell: { col: 5, row: 2 }, size: 1, speedFt: 30, movedFt: 0, cover: 'half' },
+  ],
+  hazards: [],
+  pois: [],
+  playerVisible: true,
+};
+
+describe('COVER_OPTIONS', () => {
+  it('4 档掩体全部来自共享契约，中文名一致', () => {
+    expect(COVER_OPTIONS).toHaveLength(4);
+    expect(COVER_OPTIONS.map((o) => o.kind)).toEqual([...COVER_KINDS]);
+    for (const opt of COVER_OPTIONS) expect(opt.label).toBe(COVER_LABELS[opt.kind]);
+  });
+
+  it('顺序是「无 → 半 → 四分之三 → 全」（下拉从轻到重）', () => {
+    expect(COVER_OPTIONS.map((o) => o.kind)).toEqual(['none', 'half', 'three-quarters', 'total']);
+    expect(COVER_OPTIONS[1]?.label).toBe('半掩体');
+    expect(COVER_OPTIONS[3]?.label).toBe('全掩体');
+  });
+});
+
+describe('withTokenCover', () => {
+  it('只改目标令牌的 cover，其它令牌原样保留', () => {
+    const next = withTokenCover(TERRAIN_MAP, 'pc:m1', 'three-quarters');
+    expect(next.tokens.find((t) => t.id === 'pc:m1')?.cover).toBe('three-quarters');
+    expect(next.tokens.find((t) => t.id === 'mon:g1')?.cover).toBe('half');
+  });
+
+  it('返回新 map，不改原 map（引用不相等，原对象逐字段不变）', () => {
+    const before = JSON.parse(JSON.stringify(TERRAIN_MAP)) as BattleMapState;
+    const next = withTokenCover(TERRAIN_MAP, 'pc:m1', 'half');
+    expect(next).not.toBe(TERRAIN_MAP);
+    expect(next.tokens).not.toBe(TERRAIN_MAP.tokens);
+    expect(TERRAIN_MAP.tokens.find((t) => t.id === 'pc:m1')?.cover).toBeUndefined();
+    expect(JSON.parse(JSON.stringify(TERRAIN_MAP))).toEqual(before);
+    // 未改动的令牌保持同一引用（省得整表深拷贝）
+    expect(next.tokens.find((t) => t.id === 'mon:g1')).toBe(
+      TERRAIN_MAP.tokens.find((t) => t.id === 'mon:g1'),
+    );
+  });
+
+  it("cover='none' 时删掉该键（契约 optional，缺省即无掩体）", () => {
+    const next = withTokenCover(TERRAIN_MAP, 'mon:g1', 'none');
+    const token = next.tokens.find((t) => t.id === 'mon:g1');
+    expect(token !== undefined && 'cover' in token).toBe(false);
+  });
+
+  it('从无掩体改成有掩体，再改回 none：来回一致', () => {
+    const covered = withTokenCover(TERRAIN_MAP, 'pc:m1', 'half');
+    expect(covered.tokens.find((t) => t.id === 'pc:m1')?.cover).toBe('half');
+    const cleared = withTokenCover(covered, 'pc:m1', 'none');
+    const token = cleared.tokens.find((t) => t.id === 'pc:m1');
+    expect(token !== undefined && 'cover' in token).toBe(false);
+  });
+
+  it('令牌不存在时原样返回同一个引用（调用方可据此判断没变化）', () => {
+    expect(withTokenCover(TERRAIN_MAP, 'pc:nobody', 'half')).toBe(TERRAIN_MAP);
+  });
+
+  it('保留令牌的其它字段（格子/尺寸/资源槽都不丢）', () => {
+    const withSlots: BattleMapState = {
+      ...TERRAIN_MAP,
+      tokens: [
+        {
+          id: 'pc:m1',
+          cell: { col: 1, row: 1 },
+          size: 2,
+          speedFt: 25,
+          movedFt: 10,
+          slots: {
+            actionUsed: true,
+            bonusUsed: false,
+            reactionUsed: false,
+            dashBonusFt: 0,
+            disengaged: false,
+            dodging: false,
+          },
+        },
+      ],
+    };
+    const token = withTokenCover(withSlots, 'pc:m1', 'half').tokens[0];
+    expect(token?.size).toBe(2);
+    expect(token?.speedFt).toBe(25);
+    expect(token?.slots?.actionUsed).toBe(true);
+    expect(token?.cover).toBe('half');
+  });
+});
+
+describe('isDifficultCell', () => {
+  it('没有 difficultCells 字段（老存档）视为没有困难地形', () => {
+    expect(isDifficultCell(TERRAIN_MAP, { col: 2, row: 3 })).toBe(false);
+  });
+
+  it('命中已有格返回 true，其它格 false', () => {
+    const map: BattleMapState = { ...TERRAIN_MAP, difficultCells: [{ col: 2, row: 3 }] };
+    expect(isDifficultCell(map, { col: 2, row: 3 })).toBe(true);
+    expect(isDifficultCell(map, { col: 3, row: 2 })).toBe(false);
+  });
+});
+
+describe('toggleDifficultCell', () => {
+  it('没有该格时追加，返回新 map 且不改入参', () => {
+    const before = JSON.parse(JSON.stringify(TERRAIN_MAP)) as BattleMapState;
+    const next = toggleDifficultCell(TERRAIN_MAP, { col: 2, row: 3 });
+    expect(next.difficultCells).toEqual([{ col: 2, row: 3 }]);
+    expect(next).not.toBe(TERRAIN_MAP);
+    expect(JSON.parse(JSON.stringify(TERRAIN_MAP))).toEqual(before);
+    expect(TERRAIN_MAP.difficultCells).toBeUndefined();
+  });
+
+  it('已有该格时删除（只删它，别的格保留且保序）', () => {
+    const map: BattleMapState = {
+      ...TERRAIN_MAP,
+      difficultCells: [
+        { col: 0, row: 0 },
+        { col: 2, row: 3 },
+        { col: 6, row: 1 },
+      ],
+    };
+    const next = toggleDifficultCell(map, { col: 2, row: 3 });
+    expect(next.difficultCells).toEqual([
+      { col: 0, row: 0 },
+      { col: 6, row: 1 },
+    ]);
+    expect(map.difficultCells).toHaveLength(3); // 入参没被改
+  });
+
+  it('追加时保持既有顺序（新格在末尾）', () => {
+    const map: BattleMapState = {
+      ...TERRAIN_MAP,
+      difficultCells: [{ col: 0, row: 0 }],
+    };
+    expect(toggleDifficultCell(map, { col: 1, row: 4 }).difficultCells).toEqual([
+      { col: 0, row: 0 },
+      { col: 1, row: 4 },
+    ]);
+  });
+
+  it('连点两次回到原状态（幂等切换）', () => {
+    const once = toggleDifficultCell(TERRAIN_MAP, { col: 4, row: 2 });
+    const twice = toggleDifficultCell(once, { col: 4, row: 2 });
+    expect(twice.difficultCells).toEqual([]);
+    expect(isDifficultCell(twice, { col: 4, row: 2 })).toBe(false);
+  });
+
+  it('存量数据有重复时，切换一次把重复一并清掉（去重）', () => {
+    const map: BattleMapState = {
+      ...TERRAIN_MAP,
+      difficultCells: [
+        { col: 2, row: 3 },
+        { col: 2, row: 3 },
+        { col: 0, row: 0 },
+      ],
+    };
+    expect(toggleDifficultCell(map, { col: 2, row: 3 }).difficultCells).toEqual([
+      { col: 0, row: 0 },
+    ]);
+  });
+
+  it('新格是拷贝进来的（改返回值不会影响调用方传的 cell 对象）', () => {
+    const cell = { col: 3, row: 1 };
+    const next = toggleDifficultCell(TERRAIN_MAP, cell);
+    expect(next.difficultCells?.[0]).not.toBe(cell);
+    expect(next.difficultCells?.[0]).toEqual({ col: 3, row: 1 });
+  });
+
+  it('地图其它字段原样保留（令牌/网格/可见性都不动）', () => {
+    const next = toggleDifficultCell(TERRAIN_MAP, { col: 0, row: 5 });
+    expect(next.tokens).toBe(TERRAIN_MAP.tokens);
+    expect(next.grid).toBe(TERRAIN_MAP.grid);
+    expect(next.playerVisible).toBe(true);
   });
 });

@@ -32,8 +32,12 @@ openapi: 3.1.0
 #   POST|DELETE /rooms/{roomId}/monsters（怪物卡库与放桌，M15，monsters.ts）
 #   同时把 ErrorCode 枚举补上这批路由实际会回的码（E-RULE-01 / E-MON-01）——
 #   此前文档只列了 shared/errors.ts 的九个码，路由侧自用的码一直没登记。
-#   注：`E-CARD-01`（cards.ts / pcs.ts）与 `E-PC-01`（pc-cards.ts）同样未登记，
-#   但属本工单范围外，留待后续回写（勿凭本文件推断错误码全集）。
+#
+# 2026-10-30 回写（T-M23-05b）：收口上一批显式标注的三处缺口——
+#   ① 修掉 worldbook 两处坏 ref `#/components/schemas/Error`（该 schema 从未定义过），
+#      改指向已有的 `AppError`（形状 `{ code, message }` 与全仓错误响应一致），
+#      不另造重复 schema；
+#   ② ErrorCode 补登记 E-CARD-01（cards.ts / pcs.ts）与 E-PC-01（pc-cards.ts）。
 # =============================================================================
 
 info:
@@ -369,11 +373,14 @@ paths:
                     items:
                       type: string
         '400':
-          description: 结构校验未通过（未落盘）
+          description: 结构校验未通过（未落盘），错误码 E-ROOM-01
           content:
             application/json:
+              # 2026-10-30（T-M23-05b）：此前误写为 `#/components/schemas/Error`（该 schema
+              # 从未定义过，是坏 ref）。本响应与全仓其它错误响应形状一致，统一指向 `AppError`
+              # ——不另造一个重复的 `Error` schema，避免同一形状两份真相。
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AppError'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -424,8 +431,10 @@ paths:
           description: 模组不存在或无法装载（E-MOD-01）
           content:
             application/json:
+              # 2026-10-30（T-M23-05b）：同 worldbook 的 400——`#/components/schemas/Error`
+              # 是从未定义过的坏 ref，改指向统一的 `AppError`（形状 `{ code, message }` 一致）。
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AppError'
 
   /rooms:
     post:
@@ -2873,9 +2882,13 @@ components:
       type: string
       description: |
         业务错误码（TDD §11 + 2026-09-25 拍板新增 E-MOD-01 / E-SRV-01；
-        2026-10-30 T-M23-05 补登记路由侧自用的 E-RULE-01 / E-MON-01）。
-        `E-CARD-01`（cards.ts / pcs.ts）与 `E-PC-01`（pc-cards.ts）尚未登记，
-        见文件头注记。
+        2026-10-30 T-M23-05 补登记路由侧自用的 E-RULE-01 / E-MON-01；
+        2026-10-30 T-M23-05b 补登记 E-CARD-01 / E-PC-01）。
+
+        口径说明：`shared/src/errors.ts` 的 `ERROR_CODES` 是**跨端契约**（Socket
+        `error:app` 按它校验），目前只有前九个；`E-RULE-01` / `E-MON-01` / `E-CARD-01` /
+        `E-PC-01` 是**管理面 REST 路由自用**的码（各路由文件里字面量直写，不进
+        `error:app` 的枚举校验）。两份清单在此文档里合并列出，按接口分别标明。
       enum:
         - E-LLM-01
         - E-LLM-02
@@ -2887,6 +2900,8 @@ components:
         - E-SRV-01
         - E-RULE-01
         - E-MON-01
+        - E-CARD-01
+        - E-PC-01
       x-code-scenes:
         E-LLM-01: provider 超时/5xx
         E-LLM-02: 流中断
@@ -2898,6 +2913,8 @@ components:
         E-SRV-01: 服务端持久化/内部错误
         E-RULE-01: 战斗结算类路由的请求体非法/前置条件不满足/管理面未授权
         E-MON-01: 怪物卡不存在、怪物卡字段不合法、怪物卡路由的管理面未授权
+        E-CARD-01: 角色卡导入失败（检测/转换/验证三步任一步不通过）、角色卡不存在、角色声明时卡库无此卡、角色卡路由的管理面未授权（cards.ts / pcs.ts）
+        E-PC-01: 人物卡不存在、人物卡字段不合法、人物卡路由的管理面未授权（pc-cards.ts）
 
     AppError:
       type: object

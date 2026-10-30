@@ -5,17 +5,21 @@ import {
   attackCandidates,
   cellFromPoint,
   cellStyle,
+  COVER_OPTIONS,
   distanceList,
   formatAttackResult,
   gridBackground,
+  isDifficultCell,
   mapImageUrl,
   mapVisibleToPlayer,
   movePreview,
+  toggleDifficultCell,
   tokenViews,
   visibleHazardCells,
+  withTokenCover,
 } from '../battlemap';
 import { canDragToken, dragCellAt, dragGhostStyle, exceededDragThreshold } from '../battlemap-drag';
-import type { ActionKind } from '@behindveil/shared';
+import type { ActionKind, Cell, CoverKind } from '@behindveil/shared';
 import {
   actionButtons,
   deathSaveSummary,
@@ -50,6 +54,8 @@ const presets = ref<Array<{ id: string; name: string; cols: number; rows: number
 const chosenPreset = ref('');
 /** 标记模式：none=正常操作；hazard/poi=点格子录入 */
 const markMode = ref<'none' | 'hazard' | 'poi'>('none');
+/** 困难地形编辑模式（Host）：开启后点格子切换该格是否为困难地形 */
+const terrainMode = ref(false);
 const markName = ref('');
 const markDc = ref(13);
 /** 撤离：本次移动不触发借机攻击 */
@@ -116,6 +122,11 @@ function onCellClick(ev: MouseEvent): void {
     map.value.grid,
   );
   if (cell === null) return;
+  // 困难地形模式（Host）：点哪里就切换那一格，不移动也不选棋子
+  if (terrainMode.value && isHost.value) {
+    toggleTerrainAt(cell);
+    return;
+  }
   // 标记模式：Host 点哪里就在哪里加陷阱/地点
   if (markMode.value !== 'none' && isHost.value) {
     addMarkAt(cell);
@@ -269,6 +280,42 @@ function addMarkAt(cell: { col: number; row: number }): void {
 
 function toggleReveal(id: string, revealed: boolean): void {
   store.revealHazard(id, !revealed);
+}
+
+// ---- 掩体与困难地形（T-M23-06b）----
+// 两个字段服务端真的在读（planAttack 吃 cover、moveToken 按进入困难地形格计费），
+// 界面此前无法设置，实战里永远是 undefined。这里只构造 patch.map，
+// 变换本身在 battlemap.ts 的纯函数里（返回新 map，不改本地缓存）。
+
+/** 困难地形格列表（老存档没有该字段时为空数组，界面不渲染标记） */
+const difficultCells = computed(() => map.value?.difficultCells ?? []);
+
+/** 选中令牌的掩体档位（缺省 = 无掩体） */
+const selectedCover = computed<CoverKind>(() => selectedRaw.value?.cover ?? 'none');
+
+/** 改选中令牌的掩体：整表替换语义，走既有乐观锁 state:update */
+function setSelectedCover(value: string): void {
+  const current = map.value;
+  const raw = selectedRaw.value;
+  if (current === undefined || raw === null) return;
+  const next = withTokenCover(current, raw.id, value as CoverKind);
+  if (next === current) return; // 没变化就不发（令牌找不到）
+  error.value = '';
+  store.updateState({ map: next });
+}
+
+/** 切换某格是否为困难地形（Host）：同样整表替换 */
+function toggleTerrainAt(cell: Cell): void {
+  const current = map.value;
+  if (current === undefined) return;
+  error.value = '';
+  store.updateState({ map: toggleDifficultCell(current, cell) });
+}
+
+/** 该格是否困难地形（渲染标记用） */
+function isTerrainCell(cell: Cell): boolean {
+  const current = map.value;
+  return current === undefined ? false : isDifficultCell(current, cell);
 }
 
 /** 舞台矩形（换算像素用） */

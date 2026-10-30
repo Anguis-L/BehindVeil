@@ -2066,3 +2066,187 @@ describe('combat:start / combat:end（遭遇边界与 XP 结算）', () => {
     ctx.sock.close();
   });
 });
+
+/**
+ * 服务端掷先攻（M23 / T-M23-01）。
+ *
+ * 病史：`initiativeModeFor` / `surpriseInitiativeMode` 写好了却零消费方，
+ * 服务端没有任何掷先攻的地方——先攻表只能 Host 手录，突袭也就从没影响过掷骰。
+ *
+ * 红线：本事件**只掷骰并返回降序建议名单**，绝不写 `scene.initiative`——
+ * 看板的写入与推进只有 Host 能做（ADR-3-06）。
+ */
+describe('combat:roll-initiative（服务端掷先攻）', () => {
+  interface RollStateShape {
+    stateBoard: {
+      version: number;
+      scene: {
+        name: string;
+        time: string;
+        publicDesc: string;
+        initiative?: unknown;
+      };
+      pcs: Record<string, { sheet: { xp?: number }; conditions: Array<Record<string, unknown>> }>;
+      monsters?: Record<string, { id: string; name: string; hp: { max: number; current: number } }>;
+    };
+  }
+
+  interface RollAck {
+    ok?: boolean;
+    message?: string;
+    surprise?: string;
+    entries?: Array<{ ref: string; label: string; roll: number }>;
+  }
+
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  function rollAck(sock: Socket, payload: unknown): Promise<RollAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (sock as unknown as { emit: (e: string, p: unknown, cb: (r: RollAck) => void) => void }).emit(
+        'combat:roll-initiative',
+        payload,
+        (resp: RollAck) => {
+          clearTimeout(timer);
+          resolve(resp ?? {});
+        },
+      );
+    });
+  }
+
+  async function readBoard(roomId: string): Promise<RollStateShape> {
+    return (
+      await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })
+    ).json() as RollStateShape;
+  }
+
+  async function connectPlayer(inviteCode: string, name: string): Promise<Socket> {
+    const sock = await connect();
+    const syncP = new Promise((r) => sock.once('room:sync', r as never));
+    sock.emit('room:join', { inviteCode, name } as never);
+    await syncP;
+    return sock;
+  }
+
+  /** 收集本次调用掷出的全部骰卡 expr（按掷出顺序） */
+  function collectDice(sock: Socket): Array<{ expr: string }> {
+    const rolls: Array<{ expr: string }> = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; roll?: { expr: string } } }) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+    });
+    return rolls;
+  }
+
+  /** 给某个令牌施加状态（Host 通道，走 combat:condition） */
+  async function applyCondition(
+    sock: Socket,
+    tokenId: string,
+    condition: Record<string, unknown>,
+  ): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => resolve(), 8000);
+      (
+        sock as unknown as {
+          emit: (e: string, p: unknown, cb: (r: { ok?: boolean }) => void) => void;
+        }
+      ).emit('combat:condition', { op: 'apply', tokenId, condition }, () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    await sleep(400);
+  }
+
+  it('无突袭：每条骰都是普通 1d20，entries 按 roll 降序且数量=PC+怪物', async () => {
+    const ctx = await setupCombat('先攻房1');
+    const dice = collectDice(ctx.sock);
+
+    const res = await rollAck(ctx.sock, {});
+    expect(res.ok).toBe(true);
+    expect(res.surprise).toBe('none');
+    expect(res.entries).toHaveLength(2); // 1 个 PC + 1 只怪
+
+    await sleep(400);
+    const initRolls = dice.filter((d) => /^1d20/.test(d.expr));
+    expect(initRolls.length).toBeGreaterThanOrEqual(2);
+    // 无突袭、无状态 → 不该出现优劣势展开的 2d20
+    expect(initRolls.some((d) => d.expr.includes('2d20'))).toBe(false);
+
+    const entries = res.entries!;
+    const sorted = [...entries].sort((a, b) => b.roll - a.roll);
+    expect(entries.map((e) => e.roll)).toEqual(sorted.map((e) => e.roll));
+    expect(entries.some((e) => e.ref.startsWith('pc:'))).toBe(true);
+    expect(entries.some((e) => e.ref.startsWith('mon:'))).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('surprise=pc：PC 掷先攻带劣势（kl1），怪物仍是普通 1d20', async () => {
+    const ctx = await setupCombat('先攻房2');
+    const dice = collectDice(ctx.sock);
+
+    const res = await rollAck(ctx.sock, { surprise: 'pc' });
+    expect(res.ok).toBe(true);
+    expect(res.surprise).toBe('pc');
+    await sleep(400);
+
+    const all = dice.filter((d) => /^2d20|^1d20/.test(d.expr));
+    const disadvantage = all.filter((d) => d.expr.includes('kl1'));
+    const plain = all.filter((d) => /^1d20/.test(d.expr));
+    expect(disadvantage.length).toBeGreaterThanOrEqual(1); // PC 那条
+    expect(plain.length).toBeGreaterThanOrEqual(1); // 怪物那条
+    ctx.sock.close();
+  });
+
+  it('PC 隐形 → 该 PC 掷先攻带优势（kh1）', async () => {
+    const ctx = await setupCombat('先攻房3');
+    await applyCondition(ctx.sock, `pc:${ctx.memberId}`, { id: 'invisible', label: '隐形' });
+    const dice = collectDice(ctx.sock);
+
+    const res = await rollAck(ctx.sock, {});
+    expect(res.ok).toBe(true);
+    await sleep(400);
+
+    const advantage = dice.filter((d) => d.expr.includes('kh1'));
+    expect(advantage.length).toBeGreaterThanOrEqual(1);
+    ctx.sock.close();
+  });
+
+  it('突袭 + 隐形同时存在 → 抵消为普通（不出现 2d20）', async () => {
+    const ctx = await setupCombat('先攻房4');
+    await applyCondition(ctx.sock, `pc:${ctx.memberId}`, { id: 'invisible', label: '隐形' });
+    const dice = collectDice(ctx.sock);
+
+    const res = await rollAck(ctx.sock, { surprise: 'pc' });
+    expect(res.ok).toBe(true);
+    await sleep(400);
+
+    // PC 侧：突袭劣势 + 隐形优势 → 抵消；怪物侧本来就没有优劣势
+    const all = dice.filter((d) => /^2d20|^1d20/.test(d.expr));
+    expect(all.some((d) => d.expr.includes('2d20'))).toBe(false);
+    ctx.sock.close();
+  });
+
+  it('红线：掷先攻不写 scene.initiative（读 state 仍是 undefined）', async () => {
+    const ctx = await setupCombat('先攻房5');
+    const before = await readBoard(ctx.roomId);
+    expect(before.stateBoard.scene.initiative).toBeUndefined();
+
+    const res = await rollAck(ctx.sock, { surprise: 'mon' });
+    expect(res.ok).toBe(true);
+    await sleep(500);
+
+    const after = await readBoard(ctx.roomId);
+    expect(after.stateBoard.scene.initiative).toBeUndefined();
+    ctx.sock.close();
+  });
+
+  it('非 Host 调用被拒', async () => {
+    const ctx = await setupCombat('先攻房6');
+    const intruder = await connectPlayer(ctx.inviteCode, '路人');
+    const res = await rollAck(intruder, { surprise: 'pc' });
+    expect(res.ok).toBe(false);
+    expect(String(res.message)).toContain('Host');
+    intruder.close();
+    ctx.sock.close();
+  });
+});
