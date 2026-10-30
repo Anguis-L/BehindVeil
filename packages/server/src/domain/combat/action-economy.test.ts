@@ -161,14 +161,50 @@ describe('spendTokenReaction（T-M20-03 迁自 turn.test.ts 的 spendReaction）
   });
 });
 
-describe('附赠动作槽（shared 动作表当前无附赠动作类）', () => {
-  it('ACTION_SPECS 现有动作全部是动作类——附赠分支暂无可用入口', () => {
-    // 「附赠动作只能用一次」在 turn.ts 时代也没有可触发的用例（那时动作表同样无
-    // 附赠动作）。shared 是唯一真相，不为测试往表里造数据；这里钉住这个事实，
-    // 待将来由职业/特性供应附赠动作时再补该分支的用例。
+describe('附赠动作槽（M24：附赠动作施法）', () => {
+  it('动作表里只有附赠施法一项是附赠动作类，其余仍是动作类', () => {
+    // 2026-10-31（M24）之前这张表全是动作类，注释写的是「待将来由职业/特性供应
+    // 附赠动作时再补该分支的用例」——附赠动作施法（35 条法术）正是那个将来。
+    const bonusKinds = ACTION_KINDS.filter((k) => ACTION_SPECS[k].cost === 'bonus');
+    expect(bonusKinds).toEqual(['cast-bonus']);
     for (const kind of ACTION_KINDS) {
+      if (kind === 'cast-bonus') continue;
       expect(ACTION_SPECS[kind].cost).toBe('action');
     }
+  });
+
+  it('附赠施法消耗附赠动作槽，不占动作槽', () => {
+    const result = spendTokenAction(token({}), 'cast-bonus');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.slots.bonusUsed).toBe(true);
+    // 关键：动作槽必须没被动过——把附赠动作法术归错槽正是这条要防的 bug
+    expect(result.slots.actionUsed).toBe(false);
+  });
+
+  it('附赠动作用过之后再附赠施法被拒', () => {
+    const result = spendTokenAction(
+      token({ slots: { ...emptyTurnSlots(), bonusUsed: true } }),
+      'cast-bonus',
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('no-bonus-action');
+  });
+
+  it('动作用掉不影响附赠施法（两个槽独立）', () => {
+    const result = spendTokenAction(
+      token({ slots: { ...emptyTurnSlots(), actionUsed: true } }),
+      'cast-bonus',
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it('失能时附赠施法也被拒（与动作同一口径）', () => {
+    const result = spendTokenAction(token({}), 'cast-bonus', [{ id: 'stunned', label: '震慑' }]);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('incapacitated');
   });
 });
 

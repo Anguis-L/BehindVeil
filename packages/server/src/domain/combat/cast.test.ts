@@ -469,6 +469,69 @@ describe('功能类法术（房规 R3：只记账）', () => {
   });
 });
 
+describe('施法时间（M24：动作 / 附赠动作 / 反应）', () => {
+  const bonusSpell = (): Spell => ({
+    ...bless(),
+    id: 'healing-word',
+    name: '治愈真言',
+    castingTime: { kind: 'bonus', text: '附赠动作' },
+  });
+
+  const reactionSpell = (): Spell => ({
+    ...fireBolt(),
+    id: 'shield',
+    name: '护盾术',
+    level: 1,
+    castingTime: { kind: 'reaction', text: '反应，当你被攻击命中时执行' },
+    resolution: 'utility',
+    damage: undefined,
+    attackKind: undefined,
+  });
+
+  it('附赠动作法术可以施放', () => {
+    const r = resolveCast({
+      spell: bonusSpell(),
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [target()],
+    });
+    expect(r.blocked).toBeUndefined();
+    expect(r.slotLevelUsed).toBe(1);
+  });
+
+  it('反应法术不能当普通动作施放（会绕开触发条件）', () => {
+    const r = resolveCast({
+      spell: reactionSpell(),
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [],
+    });
+    expect(r.blocked).toContain('反应');
+    expect(r.blocked).toContain('触发条件');
+    expect(r.slotLevelUsed).toBe(0);
+  });
+
+  it('施法时间超过一个动作的法术在战斗中拒绝（交 Host 裁决）', () => {
+    const longSpell: Spell = {
+      ...bless(),
+      id: 'identify',
+      name: '鉴定术',
+      castingTime: { kind: 'longer', text: '1分钟' },
+    };
+    const r = resolveCast({
+      spell: longSpell,
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [target()],
+    });
+    expect(r.blocked).toContain('超过一个动作');
+    expect(r.slotLevelUsed).toBe(0);
+  });
+});
+
 describe('提示文本', () => {
   it('步骤里含环阶、法术位与专注提示', () => {
     const r = resolveCast({

@@ -2476,7 +2476,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       // ⑥ 先记账落板：动作槽 + 法术位 + 专注（都在掷骰之前）
       const notes: string[] = [...resolution.steps];
       let tokensNext = map.tokens;
-      const spellActionKind = spell.castingTime.kind === 'bonus' ? 'magic' : 'magic';
+      // 施法时间决定消耗哪个槽：动作 → magic，附赠动作 → cast-bonus（M24）。
+      // 归错槽会让 35 条附赠动作法术既浪费动作、又永远用不掉附赠动作。
+      const spellActionKind = spell.castingTime.kind === 'bonus' ? 'cast-bonus' : 'magic';
       const spent = spendTokenAction(casterToken, spellActionKind, casterConditions);
       if (!spent.ok) {
         failure = { message: spent.message };

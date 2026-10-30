@@ -230,6 +230,24 @@ export function resolveCast(input: CastInput): CastResolution {
     return { ...base, blocked: levelCheck.reason, slotLevelUsed: 0, concentration: false };
   }
 
+  // ①b 施法时间校验（M24）：反应法术不能当普通动作施放。
+  //    规则书里反应法术（护盾术/羽落术/炼狱叱喝/法术反制）只在**特定触发条件**下可用，
+  //    用动作去施放等于绕开触发条件白送一次效果。
+  //    反应窗口本身尚未实现（见 ADR「不做」清单），因此这里明确拒绝并说明原因，
+  //    而不是静默把它当动作法术结算。
+  if (spell.castingTime.kind === 'reaction') {
+    const reason = `${spell.name}的施法时间是反应，只能在触发条件满足时使用（${spell.castingTime.text}）`;
+    steps.push(`无法施法：${reason}`);
+    return { ...base, blocked: reason, slotLevelUsed: 0, concentration: false };
+  }
+  // 施法时间超过一个动作的法术（1 分钟以上）：规则书要求「每个自己的回合都执行魔法动作
+  // 并保持专注」，无法在一回合内结算完，交 Host 裁决。
+  if (spell.castingTime.kind === 'longer') {
+    const reason = `${spell.name}的施法时间超过一个动作（${spell.castingTime.text}），战斗中无法在一回合内完成`;
+    steps.push(`无法施法：${reason}`);
+    return { ...base, blocked: reason, slotLevelUsed: 0, concentration: false };
+  }
+
   // ② 每回合至多消耗一个法术位（规则书原文：「每个回合中，你通过施展法术的方式至多
   //    只能消耗一个法术位……你不能在使用魔法动作消耗法术位施展一个法术后，再在同一回合内
   //    用附赠动作消耗法术位施展另一道法术。」）

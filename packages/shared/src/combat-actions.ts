@@ -22,6 +22,14 @@ export const ACTION_KINDS = [
   'hide',
   'influence',
   'magic',
+  /**
+   * 施法时间为**附赠动作**的法术（M24）。
+   *
+   * 为什么要单独一项：规则书里「施展法术」分动作与附赠动作两种施法时间，
+   * 而附赠动作每回合只有一个。把它归进 `magic`（cost='action'）会让
+   * 35 条附赠动作法术全部消耗**错误的槽**——既浪费了动作，又永远用不掉附赠动作。
+   */
+  'cast-bonus',
   'ready',
   'search',
   'study',
@@ -82,6 +90,12 @@ export const ACTION_SPECS: Record<ActionKind, ActionSpec> = {
     label: '魔法',
     effect: '施展一道施法时间为动作的法术，或使用魔法物品',
     cost: 'action',
+  },
+  'cast-bonus': {
+    kind: 'cast-bonus',
+    label: '附赠施法',
+    effect: '施展一道施法时间为附赠动作的法术（每回合只有一个附赠动作）',
+    cost: 'bonus',
   },
   ready: {
     kind: 'ready',
