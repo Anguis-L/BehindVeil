@@ -1,4 +1,10 @@
-import type { Resource, StateBoard, StatePatch } from '@behindveil/shared';
+import {
+  emptyDeathSaveState,
+  type Resource,
+  type StateBoard,
+  type StatePatch,
+} from '@behindveil/shared';
+import { damageWhileDying, healResetsDeathSaves, isMassiveDamage } from '../combat/death.js';
 import type { ParsedRoll } from '../dice/evaluator.js';
 import type { RuleBook } from '../rulebook/types.js';
 
@@ -69,57 +75,90 @@ export type HpPatchResult =
  * 真实生命），吸收后临时生命值归零，剩下的才扣 `hp.current`；治疗一律只加真实生命，
  * 不碰临时生命值（临时生命值只由特定效果给予，不能被治疗叠上去）。
  *
+ * 死亡链条（T-M21-01/02/03）也挂在这里——本函数是唯一落血入口：
+ * - 昏迷中再受伤：在既有死亡豁免记录上记失败（重击两次），累到三次失败即死；
+ *   伤害 ≥ 生命值上限直接死亡（`damageWhileDying`）。
+ * - 过量伤害即死：伤害把生命值打到 0 后余量仍 ≥ 生命值上限 → 死亡（`isMassiveDamage`）。
+ * - 恢复任意生命值：脱离昏迷并清零死亡豁免计数（`healResetsDeathSaves`）。
+ *
  * `hp.current = clamp(current ∓ 真实伤害, 0, hp.max)`（下限 0、上限 max）；`applied`
  * 为实际落在角色身上的伤害/治疗量（伤害含临时生命值吸收掉的那部分，供回注文案区分
  * 「溢出治疗/过量伤害」）。仅 5e 卡有 hp.max/current 结构；COC 卡 → rulebook-mismatch。
+ *
+ * `opts.critical`：这次伤害是否来自重击，只影响「昏迷中受伤记几次失败」（重击两次）。
  */
 export function hpPatch(
   board: StateBoard,
   target: string,
   kind: 'damage' | 'heal',
   amountRoll: ParsedRoll,
+  opts?: { critical?: boolean },
 ): HpPatchResult {
   const pc = board.pcs[target];
   if (!pc) return { ok: false, reason: 'pc-not-found' };
   if (pc.sheet.rulebook !== 'dnd5e') return { ok: false, reason: 'rulebook-mismatch' };
 
   const { max, current } = pc.sheet.hp;
+  const existingDeathSaves = pc.sheet.deathSaves;
   // 临时生命值先吸收伤害：只有原卡本来就有 tempHp 字段时才回写，旧卡（无该字段）的
   // patch 与改造前逐字段一致（回归钉）。
   const tempHp = pc.sheet.tempHp ?? 0;
   const damage = kind === 'damage' ? Math.max(0, amountRoll.total) : 0;
   const absorbed = Math.min(tempHp, damage);
-  const delta = kind === 'damage' ? -(amountRoll.total - absorbed) : amountRoll.total;
+  // 打到真实生命上的伤害：临时生命值吸收掉的那部分不算「打到身上」——即死阈值与
+  // 昏迷中受伤的失败计数都只看这一份（重击仍按 opts.critical 记两次失败）。
+  const hpDamage = kind === 'damage' ? amountRoll.total - absorbed : 0;
+  const delta = kind === 'damage' ? -hpDamage : amountRoll.total;
   const next = Math.min(Math.max(current + delta, 0), max);
   // 真实生命实际减少量：决定「0 血转昏迷」是不是一次新的转换（见下）
   const realHpLost = current - next;
 
-  // 0 血自动转昏迷 + 初始化死亡豁免（M19 续作）。
-  // 放在这里而不是各调用点：伤害有四五条来源（KP 回合/陷阱/借机/AI 指令），
-  // 逐处加必然漏一处——实测漏掉的后果是「角色 0 血但状态板没有昏迷标记」。
-  // 触发口径：真实生命确实被打到 0（realHpLost > 0）；或者这次伤害根本没碰临时
-  // 生命值（absorbed === 0，行为与改造前完全一致）。若临时生命值把这次伤害全部
-  // 吸收、真实生命一点没掉，就不算新的「打到 0 血」事件，不重复初始化死亡豁免
-  // （否则会把已累计的失败次数抹回 0）。
   let conditions = pc.conditions;
   let sheet = {
     ...pc.sheet,
     hp: { ...pc.sheet.hp, current: next },
     ...(kind === 'damage' && pc.sheet.tempHp !== undefined ? { tempHp: tempHp - absorbed } : {}),
   };
-  if (kind === 'damage' && next === 0 && (realHpLost > 0 || absorbed === 0)) {
+
+  // 昏迷中再受伤（T-M21-01）：依 5e 2024「生命值降至 0 点」，0 血期间受到伤害记
+  // 一次失败（重击两次），伤害 ≥ 生命值上限则直接死亡。只在**已有死亡豁免记录**时
+  // 走：在既有记录上推进，不重新初始化计数，也不对 hp 做 clamp（本来就在 0）。
+  if (kind === 'damage' && current === 0 && existingDeathSaves !== undefined) {
+    const outcome = damageWhileDying(existingDeathSaves, hpDamage, {
+      critical: opts?.critical === true,
+      hpMax: max,
+    });
+    sheet = { ...sheet, deathSaves: outcome.state };
+  } else if (kind === 'damage' && next === 0 && (realHpLost > 0 || absorbed === 0)) {
+    // 既有逻辑（M19）：第一次被打到 0 → 补昏迷 + 初始化死亡豁免。
+    // 触发口径：真实生命确实被打到 0（realHpLost > 0）；或者这次伤害根本没碰临时
+    // 生命值（absorbed === 0，行为与改造前完全一致）。若临时生命值把这次伤害全部
+    // 吸收、真实生命一点没掉，就不算新的「打到 0 血」事件，不重复初始化
+    // （否则会把已累计的失败次数抹回 0）。
     const hasUnconscious = conditions.some((c) => c.id === 'unconscious');
     if (!hasUnconscious) {
       conditions = [...conditions, { id: 'unconscious' as const, label: '昏迷' }];
     }
     if (sheet.deathSaves === undefined || sheet.deathSaves.dead !== true) {
-      sheet = { ...sheet, deathSaves: { successes: 0, failures: 0, stable: false, dead: false } };
+      sheet = { ...sheet, deathSaves: emptyDeathSaveState() };
     }
   }
+
+  // 过量伤害即死（T-M21-02）：伤害把生命值打到 0 后余量仍 ≥ 生命值上限 → 立即死亡。
+  // 判据用「扣之前的真实生命」与「打到真实生命上的伤害」；hp 照旧置 0。
+  if (kind === 'damage' && isMassiveDamage({ hpBefore: current, hpMax: max, damage: hpDamage })) {
+    const base = sheet.deathSaves ?? emptyDeathSaveState();
+    sheet = { ...sheet, deathSaves: { ...base, dead: true } };
+    // 死亡的落地形态是「0 血 + 昏迷」，保持「0 血必有昏迷标记」的既有不变量
+    if (!conditions.some((c) => c.id === 'unconscious')) {
+      conditions = [...conditions, { id: 'unconscious' as const, label: '昏迷' }];
+    }
+  }
+
   // 恢复任意生命值：脱离昏迷并清空死亡豁免计数（规则书：恢复任意生命值时计数归零）
   if (next > 0 && current === 0) {
     conditions = conditions.filter((c) => c.id !== 'unconscious');
-    sheet = { ...sheet, deathSaves: { successes: 0, failures: 0, stable: false, dead: false } };
+    sheet = { ...sheet, deathSaves: healResetsDeathSaves() };
   }
 
   return {

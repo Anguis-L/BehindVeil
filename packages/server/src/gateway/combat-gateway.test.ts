@@ -938,11 +938,13 @@ describe('撤离免借机（T-M20-07）', () => {
 
   it('普通玩家伪造 data.disengage:true（没花动作）→ 仍然触发借机', async () => {
     const ctx = await setupCombat('撤离房3');
-    // 先把 Host 的棋子挪远，保证只有地精威胁玩家
+    // 先把 Host 的棋子挪远，保证只有地精威胁玩家。
+    // 这里显式带 disengage（Host 临场豁免），否则地精会在摆位阶段先消耗掉借机反应。
     await ackOf<SimpleAck>(ctx.sock, 'map:move', {
       tokenId: `pc:${ctx.memberId}`,
       to: { col: 10, row: 9 },
       force: true,
+      disengage: true,
     });
     await sleep(300);
     // 地精挪到 (1,1)：玩家棋子稍后 sync 到 (0,0)，与地精相邻
@@ -981,6 +983,295 @@ describe('撤离免借机（T-M20-07）', () => {
     expect(mv.ok).toBe(true);
     await sleep(400);
     expect(dice.filter((d) => /^1d20/.test(d.expr))).toHaveLength(0);
+    ctx.sock.close();
+  });
+});
+
+/**
+ * 借机攻击消耗反应（M20 / T-M20-09）。
+ *
+ * 规则书「反应」：反应在你自己的回合之外使用，用过后直到你下个回合开始前都不能再用。
+ * 借机攻击就是反应的一种——同一只怪同一轮只能借机一次，但每只生物各自有一个反应。
+ */
+describe('借机攻击消耗反应（T-M20-09）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  type DiceMsg = { msg?: { type?: string; roll?: { expr: string; total: number } } };
+  type NoticeMsg = { msg?: { type?: string; content?: string } };
+  type SimpleAck = { ok?: boolean; message?: string };
+
+  function collectDice(sock: Socket): Array<{ expr: string; total: number }> {
+    const rolls: Array<{ expr: string; total: number }> = [];
+    sock.on('msg:broadcast', (p: DiceMsg) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+    });
+    return rolls;
+  }
+
+  function collectNotices(sock: Socket): string[] {
+    const out: string[] = [];
+    sock.on('msg:broadcast', (p: NoticeMsg) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') out.push(p.msg.content);
+    });
+    return out;
+  }
+
+  const PC_SHEET = {
+    rulebook: 'dnd5e',
+    playerName: '二号角色',
+    occupation: '战士',
+    abilities: { str: 16, dex: 12, con: 14, int: 10, wis: 13, cha: 8 },
+    proficiencyBonus: 2,
+    ac: 8,
+    hp: { max: 40, current: 40 },
+    proficientSkills: [],
+    proficientSaves: [],
+    classId: 'fighter',
+    level: 3,
+  };
+
+  /** 已开团会话里补一个 PC（declarePc 只写 roster，不进已开团的状态板） */
+  async function addPcKey(hostSock: Socket, roomId: string, key: string): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })).json() as {
+      stateBoard: { version: number };
+    };
+    hostSock.emit('state:update', {
+      patch: { pcs: { [key]: { sheet: PC_SHEET, conditions: [], resources: [] } } },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  it('同一只怪同一轮两次借机机会 → 只掷第一次骰，第二次记「反应」', async () => {
+    const ctx = await setupCombat('反应房1');
+    // 补一个 PC（先只进状态板；地图令牌会在下一次移动同步时补位）
+    await addPcKey(ctx.sock, ctx.roomId, 'second-pc');
+
+    const dice = collectDice(ctx.sock);
+    const notices = collectNotices(ctx.sock);
+
+    // ① Host 自己的 PC 从地精身边走开 → 地精的第一次借机（消耗反应）
+    const mv1 = await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: { col: 0, row: 3 },
+    });
+    expect(mv1.ok).toBe(true);
+    await sleep(400);
+
+    // 把补位的第二个 PC 摆到地精旁边（Host 摆位，不触发额外借机）
+    const mid = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        map: {
+          tokens: Array<{ id: string; cell: { col: number; row: number } }>;
+          [k: string]: unknown;
+        };
+      };
+    };
+    const goblinCell = mid.stateBoard.map.tokens.find((tk) => tk.id === ctx.monsterTokenId)!.cell;
+    const spot = { col: goblinCell.col, row: goblinCell.row + 1 };
+    ctx.sock.emit('state:update', {
+      patch: {
+        map: {
+          ...mid.stateBoard.map,
+          tokens: mid.stateBoard.map.tokens.map((tk) =>
+            tk.id === 'pc:second-pc' ? { ...tk, cell: spot } : tk,
+          ),
+        },
+      },
+      expectedVersion: mid.stateBoard.version,
+    } as never);
+    await sleep(400);
+
+    // ② 第二个 PC 也从同一只地精身边走开 → 反应已用完，不再掷骰
+    const mv2 = await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: 'pc:second-pc',
+      to: { col: spot.col, row: spot.row + 5 },
+    });
+    expect(mv2.ok).toBe(true);
+    await sleep(400);
+
+    // 整轮只掷了 1 次攻击骰
+    expect(dice.filter((d) => /^1d20/.test(d.expr))).toHaveLength(1);
+    expect(notices.join('\n')).toContain('反应已用完');
+    ctx.sock.close();
+  });
+
+  it('换一只怪 → 反应各算各的，两只怪都能借机', async () => {
+    const ctx = await setupCombat('反应房2');
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        monsters: Record<string, unknown>;
+        map: { tokens: Array<Record<string, unknown> & { id: string }>; [k: string]: unknown };
+      };
+    };
+    // 在 (0,1) 放第二只地精（与 Host 的 PC 相邻）
+    ctx.sock.emit('state:update', {
+      patch: {
+        monsters: {
+          ...st.stateBoard.monsters,
+          'goblin-2': {
+            id: 'goblin-2',
+            name: '地精二号',
+            ac: 15,
+            hp: { max: 7, current: 7 },
+            attackBonus: 4,
+            damageExpr: '1d6+2',
+          },
+        },
+        map: {
+          ...st.stateBoard.map,
+          tokens: [
+            ...st.stateBoard.map.tokens,
+            { id: 'mon:goblin-2', cell: { col: 0, row: 1 }, size: 1, speedFt: 30, movedFt: 0 },
+          ],
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(500);
+
+    const dice = collectDice(ctx.sock);
+    const mv = await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: { col: 0, row: 3 },
+    });
+    expect(mv.ok).toBe(true);
+    await sleep(400);
+    // 两只怪各自有一个反应 → 两次借机攻击骰
+    expect(dice.filter((d) => /^1d20/.test(d.expr))).toHaveLength(2);
+    ctx.sock.close();
+  });
+
+  it('回归钉：单次借机与改造前一致（掷骰 + note 文案）', async () => {
+    const ctx = await setupCombat('反应房3');
+    const dice = collectDice(ctx.sock);
+    const notices = collectNotices(ctx.sock);
+    const mv = await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: { col: 0, row: 3 },
+    });
+    expect(mv.ok).toBe(true);
+    await sleep(400);
+    expect(dice.filter((d) => /^1d20/.test(d.expr))).toHaveLength(1);
+    expect(notices.some((n) => n.includes('借机攻击：') && n.includes('地精'))).toBe(true);
+    ctx.sock.close();
+  });
+});
+
+/**
+ * 陷阱豁免走 resolveSave（M21 / T-M21-06）。
+ *
+ * 陷阱豁免是「豁免」不是「攻击」：要吃到力竭惩罚、要按「麻痹/震慑/石化/昏迷自动失败
+ * 力量与敏捷豁免」结算。统一走 resolveSave 后，这些口径与 planAttack 那条线一致。
+ */
+describe('陷阱豁免走 resolveSave（T-M21-06）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  type DiceMsg = { msg?: { type?: string; roll?: { expr: string; total: number } } };
+  type NoticeMsg = { msg?: { type?: string; content?: string } };
+  type SimpleAck = { ok?: boolean; message?: string };
+  type ConditionRow = { id: string; label: string; level?: number };
+
+  /** 陷阱格子：PC 出生点旁（PC 在 (1,0)，地精在 (2,0)，这里仍在触及内 → 不引发借机） */
+  const TRAP_CELL = { col: 2, row: 1 };
+
+  function collectDice(sock: Socket): Array<{ expr: string; total: number }> {
+    const rolls: Array<{ expr: string; total: number }> = [];
+    sock.on('msg:broadcast', (p: DiceMsg) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+    });
+    return rolls;
+  }
+
+  function collectNotices(sock: Socket): string[] {
+    const out: string[] = [];
+    sock.on('msg:broadcast', (p: NoticeMsg) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') out.push(p.msg.content);
+    });
+    return out;
+  }
+
+  async function addTrap(ctx: Ctx): Promise<void> {
+    const res = await ackOf<SimpleAck>(ctx.sock, 'map:add-mark', {
+      kind: 'hazard',
+      name: '绊网',
+      cell: TRAP_CELL,
+      dc: 12,
+      saveAbility: 'dex',
+      damageExpr: '1d6',
+    });
+    expect(res.ok).toBe(true);
+    await sleep(400);
+  }
+
+  async function setPcConditions(ctx: Ctx, conditions: ConditionRow[]): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: { version: number; pcs: Record<string, Record<string, unknown>> };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: { pcs: { [ctx.memberId]: { ...pc, conditions } } },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  /** 陷阱豁免骰（DC12 的那颗；攻击骰目标是 AC，不会撞 >=12） */
+  function trapSaveRolls(rolls: Array<{ expr: string; total: number }>) {
+    return rolls.filter((d) => d.expr.includes('>=12'));
+  }
+
+  it('普通 PC 踩陷阱 → 掷 1d20+1>=12 豁免（回归钉）', async () => {
+    const ctx = await setupCombat('陷阱房1');
+    await addTrap(ctx);
+    const dice = collectDice(ctx.sock);
+    const mv = await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: TRAP_CELL,
+    });
+    expect(mv.ok).toBe(true);
+    await sleep(400);
+    const saves = trapSaveRolls(dice);
+    expect(saves).toHaveLength(1);
+    // dex 12 → 调整值 +1，无熟练、无力竭、无掩体
+    expect(saves[0]!.expr).toBe('1d20+1>=12');
+    ctx.sock.close();
+  });
+
+  it('PC 麻痹（paralyzed）→ 不掷骰，按自动失败全额结算，notice 含「自动失败」', async () => {
+    const ctx = await setupCombat('陷阱房2');
+    await addTrap(ctx);
+    await setPcConditions(ctx, [{ id: 'paralyzed', label: '麻痹' }]);
+    const dice = collectDice(ctx.sock);
+    const notices = collectNotices(ctx.sock);
+    const mv = await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: TRAP_CELL,
+    });
+    expect(mv.ok).toBe(true);
+    await sleep(400);
+    // 自动失败不掷豁免骰
+    expect(trapSaveRolls(dice)).toHaveLength(0);
+    expect(notices.join('\n')).toContain('自动失败');
+    ctx.sock.close();
+  });
+
+  it('力竭 2 级 → 豁免修正比正常小 4（1d20-3>=12）', async () => {
+    const ctx = await setupCombat('陷阱房3');
+    await addTrap(ctx);
+    await setPcConditions(ctx, [{ id: 'exhaustion', label: '力竭', level: 2 }]);
+    const dice = collectDice(ctx.sock);
+    const mv = await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: TRAP_CELL,
+    });
+    expect(mv.ok).toBe(true);
+    await sleep(400);
+    const saves = trapSaveRolls(dice);
+    expect(saves).toHaveLength(1);
+    // base +1，力竭 2 级 -4 → -3
+    expect(saves[0]!.expr).toBe('1d20-3>=12');
     ctx.sock.close();
   });
 });

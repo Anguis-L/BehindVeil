@@ -72,6 +72,7 @@ import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
 import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/attack.js';
 import { conditionsOf } from '../domain/combat/condition-source.js';
 import { applyResolvedDamage, resolveAttack } from '../domain/combat/resolve-attack.js';
+import { resolveSave } from '../domain/combat/resolve-save.js';
 import {
   d20FaceOf,
   resolveDeathSave,
@@ -80,7 +81,7 @@ import {
   STABILIZE_DC,
 } from '../domain/combat/death.js';
 import { chooseOption, generateOptions, attacksPerTurnOf } from '../domain/combat/tactics.js';
-import { spendTokenAction } from '../domain/combat/action-economy.js';
+import { spendTokenAction, spendTokenReaction } from '../domain/combat/action-economy.js';
 import {
   armorClassOf,
   attackBonusOf,
@@ -1331,28 +1332,44 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       if (trap && trap.dc !== undefined && trap.saveAbility !== undefined) {
         const key = data.tokenId.startsWith('pc:') ? data.tokenId.slice('pc:'.length) : '';
         const sheet = key !== '' ? mapLock.next.pcs[key]?.sheet : undefined;
-        const mod =
+        // 豁免修正：属性调整值 +（熟练 ? 熟练加值 : 0）。掩体 / 力竭 / 自动失败交给 resolveSave。
+        const base =
           sheet !== undefined && sheet.rulebook === 'dnd5e'
             ? abilityModifier(sheet.abilities[trap.saveAbility]) +
               (sheet.proficientSaves.includes(trap.saveAbility) ? sheet.proficiencyBonus : 0)
             : 0;
-        const savedRoll = rollDice(`1d20${mod >= 0 ? `+${mod}` : mod}>=${trap.dc}`, {
-          random,
-          rulebook: trapRulebook,
-          kind: 'save',
+        const pcConditions = conditionsOf(mapLock.next, mapLock.next.map ?? synced, data.tokenId);
+        const savePlan = resolveSave({
+          base,
+          ability: trap.saveAbility,
+          conditions: pcConditions,
+          dc: trap.dc,
+          cover: 'none',
         });
-        const savedDice = await recordDice(me.roomId, sessionId, savedRoll, { hidden: false });
-        await persistAndDeliver(me.roomId, sessionId, {
-          type: 'dice',
-          roll: savedDice,
-          hidden: false,
-        });
-        const passed = savedRoll.check?.outcome === 'success';
-        noticeParts.push(
-          passed
-            ? `豁免成功 ${savedRoll.total}≥${trap.dc}`
-            : `豁免失败 ${savedRoll.total}<${trap.dc}`,
-        );
+        // 自动失败（麻痹/震慑/石化/昏迷）或不可选为目标（全掩体）：不掷骰，按豁免失败全额结算。
+        const autoFailReason = savePlan.autoFail ?? savePlan.blocked;
+        let passed = false;
+        if (autoFailReason !== undefined) {
+          noticeParts.push(`豁免失败（${autoFailReason}）`);
+        } else {
+          const savedRoll = rollDice(savePlan.expr, {
+            random,
+            rulebook: trapRulebook,
+            kind: 'save',
+          });
+          const savedDice = await recordDice(me.roomId, sessionId, savedRoll, { hidden: false });
+          await persistAndDeliver(me.roomId, sessionId, {
+            type: 'dice',
+            roll: savedDice,
+            hidden: false,
+          });
+          passed = savedRoll.check?.outcome === 'success';
+          noticeParts.push(
+            passed
+              ? `豁免成功 ${savedRoll.total}≥${trap.dc}`
+              : `豁免失败 ${savedRoll.total}<${trap.dc}`,
+          );
+        }
         if (
           (!passed || trap.halfOnSuccess === true) &&
           trap.damageExpr !== undefined &&
@@ -2523,6 +2540,28 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       if (attacker.tokenId.startsWith('mon:')) {
         const mon = current.monsters?.[attacker.tokenId.slice('mon:'.length)];
         if (mon !== undefined && mon.hp.current <= 0) continue;
+      }
+      // 反应每轮一次（T-M20-09）：借机攻击属于反应，出手前先扣攻击者的反应槽。
+      // 反应写在令牌 slots 上——这里只在内存里的 current 上改，**不**落盘广播，
+      // 整轮结束后仍统一落盘广播一次（保持既有「一次广播」行为）。
+      // 没有地图/令牌时（理论上不会发生）跳过扣反应，保持旧行为。
+      const mapNow = current.map;
+      if (mapNow !== undefined) {
+        const attackerToken = mapNow.tokens.find((tk) => tk.id === attacker.tokenId);
+        if (attackerToken !== undefined) {
+          const attackerConditions = conditionsOf(current, mapNow, attacker.tokenId);
+          const spent = spendTokenReaction(attackerToken, attackerConditions);
+          if (!spent.ok) {
+            notes.push(`${attacker.name} 的反应已用完，本轮不能再借机`);
+            continue;
+          }
+          const reactedMap = {
+            ...mapNow,
+            tokens: mapNow.tokens.map((tk) => (tk.id === attacker.tokenId ? spent.token : tk)),
+          };
+          const lock = applyStatePatch(current, { map: reactedMap }, current.version);
+          if (lock.ok) current = lock.next;
+        }
       }
       const attack = rollDice(
         `1d20${attacker.attackBonus >= 0 ? `+${attacker.attackBonus}` : attacker.attackBonus}>=${defenderAc}`,

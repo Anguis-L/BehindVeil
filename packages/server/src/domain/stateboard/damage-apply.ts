@@ -37,6 +37,8 @@ export type PlanDamageResult =
  * - `tokenId` 形如 `pc:<memberId>` 或 `mon:<monsterId>`（地图令牌 id 一律带前缀，
  *   见 battlemap/map.ts 的 tokenIdOfPc/tokenIdOfMonster）。以 `mon:` 开头走怪物，
  *   其余一律按 PC 处理（与既有调用点的分流口径一致）。
+ * - `opts.critical`：这次伤害是否来自重击。只对 PC 有意义（0 血期间受伤记两次失败，
+ *   见 hpPatch），怪物分支忽略——怪物没有死亡豁免。
  * - PC：`before/after` 是真实生命值（`sheet.hp.current`），`applied` 含临时血吸收量。
  * - 怪物：`before/after` 取自 monsterHpPatch，`applied` 归一为 before − after
  *   （怪物无临时血，二者一致）。
@@ -47,11 +49,13 @@ export function planDamage(
   tokenId: string,
   kind: 'damage' | 'heal',
   roll: ParsedRoll,
+  opts?: { critical?: boolean },
 ): PlanDamageResult {
   if (tokenId.startsWith('mon:')) {
+    // 怪物伤害不涉及死亡豁免，opts 直接忽略
     return planMonsterDamage(board, tokenId, kind, roll);
   }
-  return planPcDamage(board, tokenId, kind, roll);
+  return planPcDamage(board, tokenId, kind, roll, opts);
 }
 
 function planPcDamage(
@@ -59,12 +63,13 @@ function planPcDamage(
   tokenId: string,
   kind: 'damage' | 'heal',
   roll: ParsedRoll,
+  opts?: { critical?: boolean },
 ): PlanDamageResult {
   const key = tokenId.startsWith('pc:') ? tokenId.slice('pc:'.length) : tokenId;
   const pc = board.pcs[key];
   if (pc === undefined) return { ok: false, reason: 'pc-not-found' };
 
-  const produced = hpPatch(board, key, kind, roll);
+  const produced = hpPatch(board, key, kind, roll, opts);
   if (!produced.ok) return { ok: false, reason: produced.reason };
 
   // hpPatch 成功即代表这是 5e 卡，patch 里是该 PC 的新整条记录；

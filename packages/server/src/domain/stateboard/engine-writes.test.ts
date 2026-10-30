@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { StateBoard } from '@behindveil/shared';
+import type { DeathSaveState, StateBoard } from '@behindveil/shared';
 import type { ParsedRoll } from '../dice/evaluator.js';
 import { Coc7RuleBook } from '../rulebook/coc7.js';
 import type { RuleBook } from '../rulebook/types.js';
 import { hpPatch, resourcePatch, sanityLossPatch } from './engine-writes.js';
 import { applyStatePatch } from './board.js';
+import { planDamage } from './damage-apply.js';
 
 /**
  * T-M5-08：引擎写路径示例——COC7 sanityRule 理智扣除 → state patch（FR-05/09）。
@@ -47,8 +48,13 @@ const board = (san = ALICE_SAN): StateBoard => ({
   updatedAt: '1970-01-01T00:00:00.000Z',
 });
 
-/** 5e 板（T-M8-03）：艾恩 22/22 HP；tempHp 可选（T-M20-10 临时生命值用） */
-const board5e = (current = 22, max = 22, tempHp?: number): StateBoard => ({
+/** 5e 板（T-M8-03）：艾恩 22/22 HP；tempHp / deathSaves 可选（T-M20-10 / T-M21-01） */
+const board5e = (
+  current = 22,
+  max = 22,
+  tempHp?: number,
+  deathSaves?: DeathSaveState,
+): StateBoard => ({
   version: 4,
   pcs: {
     m1: {
@@ -61,6 +67,7 @@ const board5e = (current = 22, max = 22, tempHp?: number): StateBoard => ({
         ac: 15,
         hp: { max, current },
         ...(tempHp !== undefined ? { tempHp } : {}),
+        ...(deathSaves !== undefined ? { deathSaves } : {}),
         proficientSkills: ['察觉'],
         proficientSaves: ['dex', 'int'],
       },
@@ -409,5 +416,148 @@ describe('hpPatch 临时生命值（T-M20-10）', () => {
     expect(pc?.sheet).toMatchObject({ tempHp: 2 });
     expect(pc?.conditions).toEqual([{ label: '重伤', note: '左臂' }]);
     expect(pc?.resources).toHaveLength(2);
+  });
+});
+
+/** 怪物板（T-M21 回归钉）：地精 7/7 HP */
+const boardMonster = (current = 7): StateBoard => ({
+  version: 2,
+  pcs: {},
+  monsters: {
+    'goblin-1': {
+      id: 'goblin-1',
+      name: '地精',
+      ac: 15,
+      hp: { max: 7, current },
+      attackBonus: 4,
+      damageExpr: '1d6+2',
+    },
+  },
+  scene: { name: '', time: '', publicDesc: '' },
+  facts: [],
+  updatedAt: '1970-01-01T00:00:00.000Z',
+});
+
+/**
+ * 死亡链条接线（T-M21-01/02/03）。
+ *
+ * `death.ts` 里三个规则此前「写了但零调用方」：0 血继续挨打不累计失败、过量伤害不
+ * 致死、治疗清零是 hpPatch 里手写的一段等价逻辑。这里钉住它们真的接上了。
+ */
+describe('hpPatch 死亡链条（T-M21-01/02/03）', () => {
+  /** 濒死板：0 血 + 指定死亡豁免记录（hpMax 默认 10） */
+  const dying = (deathSaves: DeathSaveState, max = 10): StateBoard =>
+    board5e(0, max, undefined, deathSaves);
+
+  it('0 血再吃 5 伤 → failures=1，且「稳定」失效', () => {
+    const r = hpPatch(
+      dying({ successes: 0, failures: 0, stable: true, dead: false }),
+      'm1',
+      'damage',
+      lossRollOf(5),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({
+      hp: { max: 10, current: 0 },
+      deathSaves: { successes: 0, failures: 1, stable: false, dead: false },
+    });
+  });
+
+  it('0 血吃到重击 → failures=2（重击记两次失败）', () => {
+    const r = hpPatch(
+      dying({ successes: 0, failures: 0, stable: false, dead: false }),
+      'm1',
+      'damage',
+      lossRollOf(5),
+      { critical: true },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({ deathSaves: { failures: 2, dead: false } });
+  });
+
+  it('failures=2 时再受伤 → dead=true（三次失败）', () => {
+    const r = hpPatch(
+      dying({ successes: 1, failures: 2, stable: false, dead: false }),
+      'm1',
+      'damage',
+      lossRollOf(3),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({ deathSaves: { failures: 3, dead: true } });
+  });
+
+  it('过量伤害即死：6/10 血吃 20 伤 → dead=true（hp 仍置 0）', () => {
+    const r = hpPatch(board5e(6, 10), 'm1', 'damage', lossRollOf(20));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({
+      hp: { max: 10, current: 0 },
+      deathSaves: { dead: true },
+    });
+    expect(JSON.stringify(r.patch)).toContain('unconscious');
+  });
+
+  it('打到 0 但余量不足上限 → 只是 0 血，不即死（回归钉）', () => {
+    const r = hpPatch(board5e(6, 10), 'm1', 'damage', lossRollOf(6));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({
+      hp: { max: 10, current: 0 },
+      deathSaves: { failures: 0, dead: false },
+    });
+  });
+
+  it('6/10 血吃 3 伤 → 没打到 0，不进入死亡流程（回归钉）', () => {
+    const r = hpPatch(board5e(6, 10), 'm1', 'damage', lossRollOf(3));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({ hp: { max: 10, current: 3 } });
+    expect(r.patch.pcs?.['m1']?.sheet).not.toHaveProperty('deathSaves');
+  });
+
+  it('0 血治疗 1 点 → 死亡豁免归零、昏迷移除、HP=1（回归钉）', () => {
+    const r = hpPatch(
+      dying({ successes: 2, failures: 1, stable: true, dead: false }),
+      'm1',
+      'heal',
+      lossRollOf(1),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({
+      hp: { max: 10, current: 1 },
+      deathSaves: { successes: 0, failures: 0, stable: false, dead: false },
+    });
+    expect(JSON.stringify(r.patch)).not.toContain('unconscious');
+  });
+
+  it('planDamage 把 opts.critical 透传给 hpPatch（PC 0 血受伤记两次失败）', () => {
+    const r = planDamage(
+      dying({ successes: 0, failures: 0, stable: false, dead: false }),
+      'pc:m1',
+      'damage',
+      lossRollOf(5),
+      { critical: true },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({ deathSaves: { failures: 2 } });
+  });
+
+  it('怪物伤害走 planDamage 不受死亡豁免影响（回归钉）', () => {
+    const r = planDamage(boardMonster(), 'mon:goblin-1', 'damage', lossRollOf(3), {
+      critical: true,
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.after).toBe(4);
+    expect(r.patch.monsters?.['goblin-1']?.hp).toEqual({ max: 7, current: 4 });
+    // 怪物没有死亡豁免/昏迷：critical 也不该产生这些字段
+    const dump = JSON.stringify(r.patch);
+    expect(dump).not.toContain('deathSaves');
+    expect(dump).not.toContain('unconscious');
   });
 });

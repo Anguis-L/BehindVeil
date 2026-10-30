@@ -1,4 +1,5 @@
 import {
+  TOKEN_MON_PREFIX,
   cellInBounds,
   cellsOverlap,
   distanceFt,
@@ -210,6 +211,15 @@ export function generateOptions(input: TacticsInput): TacticalOption[] {
   // 速度归零（受擒/束缚/麻痹/震慑/石化/昏迷）：还能打触及内的目标，但任何移动候选都不该出现
   const canMove = !actorEffects.speedZero;
 
+  // 行动者的远程攻击数据（M22 / T-M22-08）：怪物卡上的 `ranged{normalFt,longFt}` 与 `reachFt`。
+  // 以前这里完全不看远程，导致带弓的怪一律冲脸。PC 没有远程武器数据 → ranged 为 undefined，
+  // 行为与改造前逐字一致（回归口径）。触及缺省 5 尺，与既有近战判定同口径。
+  const actorMonster = actorId.startsWith(TOKEN_MON_PREFIX)
+    ? board.monsters?.[actorId.slice(TOKEN_MON_PREFIX.length)]
+    : undefined;
+  const ranged = actorMonster?.ranged;
+  const actorReachFt = actorMonster?.reachFt ?? 5;
+
   // ① 士气：该跑就跑（条款优先于一切战术考量）
   if (situation.morale.shouldFlee) {
     const nearest = aliveEnemies[0];
@@ -263,6 +273,28 @@ export function generateOptions(input: TacticsInput): TacticalOption[] {
           enemy.hp.current <= Math.floor(enemy.hp.max * 0.5)
             ? `${enemy.name} 已浴血，优先解决受伤的目标`
             : `已经在触及范围内，直接攻击${enemy.name}`,
+        targetTokenId: enemy.tokenId,
+        moveFt: 0,
+        usesAction: true,
+        score: SCORE.attackInReach + bonus,
+      });
+      continue;
+    }
+
+    // 远程攻击（M22 / T-M22-08）：超过触及、但在长射程内 → 直接射击。
+    // 用 continue 吃掉后面的 charge-/approach/dash：射程内不该冲脸（本次要修的问题）。
+    // 放在 canMove 判定之前：射击不是移动，速度归零（受擒/束缚）时仍可射击。
+    // 分数沿用「已在触及内直接攻击」档（SCORE.attackInReach）：远程不耗移动、
+    // 也不比近战差，不该被疾走/逼近的分数盖过；不动 SCORE 表。
+    if (ranged !== undefined && distFt > actorReachFt && distFt <= ranged.longFt) {
+      const inNormalRange = distFt <= ranged.normalFt;
+      push({
+        id: `ranged-${enemy.tokenId}`,
+        kind: 'attack-ranged',
+        label: `远程射击 ${enemy.name}`,
+        rationale: inNormalRange
+          ? `距离 ${distFt} 尺，在常规射程内（${ranged.normalFt} 尺）：直接远程射击${enemy.name}`
+          : `距离 ${distFt} 尺，超出常规射程（常规 ${ranged.normalFt} 尺，攻击有劣势）：仍可直接远程射击${enemy.name}`,
         targetTokenId: enemy.tokenId,
         moveFt: 0,
         usesAction: true,

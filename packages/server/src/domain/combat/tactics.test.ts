@@ -429,3 +429,101 @@ describe('generateOptions（回归钉：无状态时候选 id 与改造前一致
     ]);
   });
 });
+
+/**
+ * 远程攻击候选（M22 / T-M22-08）。
+ *
+ * 以前 `attack-ranged` 这个 kind 只声明、永不产生，带弓的怪一律冲脸。
+ * 口径：超过触及、仍在长射程内 → 直接射击，不再生成冲锋类候选；
+ * 超过长射程 → 只能靠近/疾走；没有 ranged 数据 → 行为与改造前一致。
+ */
+describe('generateOptions：远程攻击候选（T-M22-08）', () => {
+  /** 大图：12×8 的默认图放不下 80 尺的射程用例（最大对角 55 尺） */
+  const BIG_GRID = { cols: 20, rows: 16, ftPerCell: 5 };
+
+  function bigMapWith(tokens: Array<{ id: string; col: number; row: number }>): BattleMapState {
+    return {
+      name: '测试图',
+      asset: 'a.webp',
+      grid: BIG_GRID,
+      tokens: tokens.map((t) => ({
+        id: t.id,
+        cell: { col: t.col, row: t.row },
+        size: 1,
+        speedFt: 30,
+        movedFt: 0,
+      })),
+      hazards: [],
+      pois: [],
+      playerVisible: true,
+    };
+  }
+
+  /** 带弓的地精：常规 20 尺 / 长射程 60 尺 */
+  function archerBoard(): StateBoard {
+    return boardWith({ monsters: { g1: goblin({ ranged: { normalFt: 20, longFt: 60 } }) } });
+  }
+
+  it('40 尺（>触及、<=长射程）→ 生成 attack-ranged，且不再生成冲锋/疾走', () => {
+    const map = bigMapWith([
+      { id: 'mon:g1', col: 0, row: 0 },
+      { id: 'pc:m1', col: 8, row: 0 }, // 8 格 = 40 尺
+    ]);
+    const options = plan(map, archerBoard());
+    expect(options.some((o) => o.kind === 'attack-ranged')).toBe(true);
+    const ids = options.map((o) => o.id);
+    expect(ids.some((id) => id.startsWith('charge-'))).toBe(false);
+    expect(ids).not.toContain('dash-pc:m1');
+    expect(ids).not.toContain('approach-pc:m1');
+  });
+
+  it('15 尺（常规射程内）→ attack-ranged，rationale 说「常规射程内」', () => {
+    const map = bigMapWith([
+      { id: 'mon:g1', col: 0, row: 0 },
+      { id: 'pc:m1', col: 3, row: 0 }, // 15 尺
+    ]);
+    const options = plan(map, archerBoard());
+    const shot = options.find((o) => o.kind === 'attack-ranged');
+    expect(shot).toBeDefined();
+    expect(shot?.rationale).toContain('常规射程内');
+    expect(shot?.moveFt).toBe(0);
+    expect(chooseOption(options)?.kind).toBe('attack-ranged');
+  });
+
+  it('80 尺（>长射程）→ 不生成 attack-ranged，仍生成 approach/dash', () => {
+    const map = bigMapWith([
+      { id: 'mon:g1', col: 0, row: 0 },
+      { id: 'pc:m1', col: 16, row: 0 }, // 16 格 = 80 尺
+    ]);
+    const options = plan(map, archerBoard());
+    expect(options.some((o) => o.kind === 'attack-ranged')).toBe(false);
+    const kinds = options.map((o) => o.kind);
+    expect(kinds).toContain('approach');
+    expect(kinds).toContain('dash');
+  });
+
+  it('没有 ranged 字段 → 候选 id 与改造前一致（回归钉）', () => {
+    // 同一 40 尺夹具，换成普通地精（无 ranged）：仍走「够不着就疾走/接近」
+    const map = bigMapWith([
+      { id: 'mon:g1', col: 0, row: 0 },
+      { id: 'pc:m1', col: 8, row: 0 },
+    ]);
+    expect(plan(map, boardWith()).map((o) => o.id)).toEqual(['dash-pc:m1', 'approach-pc:m1']);
+    // 既有小图夹具（与 T-M22-07 回归钉同口径）
+    const small = mapWith([
+      { id: 'mon:g1', col: 0, row: 0 },
+      { id: 'pc:m1', col: 11, row: 7 },
+    ]);
+    expect(plan(small, boardWith()).map((o) => o.id)).toEqual(['dash-pc:m1', 'approach-pc:m1']);
+  });
+
+  it('目标贴身（<=触及）→ 远程怪也走 attack-melee（回归钉）', () => {
+    const map = bigMapWith([
+      { id: 'mon:g1', col: 5, row: 5 },
+      { id: 'pc:m1', col: 6, row: 5 },
+    ]);
+    const options = plan(map, archerBoard());
+    expect(options.map((o) => o.kind)).toContain('attack-melee');
+    expect(options.some((o) => o.kind === 'attack-ranged')).toBe(false);
+  });
+});
