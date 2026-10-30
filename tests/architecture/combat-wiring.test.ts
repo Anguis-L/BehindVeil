@@ -51,7 +51,11 @@ const REQUIRED_NAMES = [
 const REQUIRED_CONSUMERS: Record<string, readonly string[]> = {
   resolveAttack: ['packages/server/src/gateway/socket.ts'],
   applyResolvedDamage: ['packages/server/src/gateway/socket.ts'],
-  planDamage: ['packages/server/src/gateway/socket.ts'],
+  // T-M22-01 坠落路由也走 planDamage（掉血口径与战斗内一致）
+  planDamage: [
+    'packages/server/src/gateway/http/combat-fall.ts',
+    'packages/server/src/gateway/socket.ts',
+  ],
   planAttack: [
     'packages/server/src/domain/ai-directive/executor.ts',
     'packages/server/src/domain/combat/attack-extras.ts',

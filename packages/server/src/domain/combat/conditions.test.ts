@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ConditionState } from '@behindveil/shared';
-import { canAct, effectsOf, exhaustionPenalty } from './conditions.js';
+import { canAct, effectsOf, exhaustionPenalty, tickConditionRounds } from './conditions.js';
 
 /**
  * 状态机制（M19）。
@@ -130,5 +130,37 @@ describe('canAct', () => {
 
   it('中毒仍能行动', () => {
     expect(canAct([cond('poisoned')])).toBe(true);
+  });
+});
+
+describe('tickConditionRounds（回合推进时的轮数递减）', () => {
+  it('rounds=2 → 减为 1，且不算到期', () => {
+    const { next, expired } = tickConditionRounds([cond('prone', { rounds: 2 })]);
+    expect(next).toEqual([{ id: 'prone', label: 'prone', rounds: 1 }]);
+    expect(expired).toEqual([]);
+  });
+
+  it('rounds=1 → 移除，并把 label 收进 expired', () => {
+    const { next, expired } = tickConditionRounds([cond('poisoned', { rounds: 1 })]);
+    expect(next).toEqual([]);
+    expect(expired).toEqual(['poisoned']);
+  });
+
+  it('无 rounds 的状态原样保留（不自动到期）', () => {
+    const untouched = cond('blinded');
+    const { next, expired } = tickConditionRounds([untouched]);
+    expect(next).toEqual([untouched]);
+    expect(expired).toEqual([]);
+  });
+
+  it('空数组 / 全部无 rounds：返回新数组但内容等价（回归钉）', () => {
+    const empty = tickConditionRounds([]);
+    expect(empty).toEqual({ next: [], expired: [] });
+
+    const input = [cond('poisoned'), cond('prone')];
+    const { next, expired } = tickConditionRounds(input);
+    expect(next).toEqual(input);
+    expect(next).not.toBe(input); // 新数组，调用方可以安全并进 patch
+    expect(expired).toEqual([]);
   });
 });

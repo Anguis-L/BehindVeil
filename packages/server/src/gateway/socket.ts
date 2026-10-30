@@ -71,6 +71,7 @@ import { buildCombatSituation } from '../domain/combat/assessment.js';
 import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
 import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/attack.js';
 import { conditionsOf } from '../domain/combat/condition-source.js';
+import { tickConditionRounds } from '../domain/combat/conditions.js';
 import { applyResolvedDamage, resolveAttack } from '../domain/combat/resolve-attack.js';
 import { resolveSave } from '../domain/combat/resolve-save.js';
 import {
@@ -1060,10 +1061,32 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       // 回合推进 → 移动力重置（M17 续作）：Host 改先攻表（轮次/当前行动者变化）时
       // 把「本回合已移动」清零，否则玩家走完一次之后永远走不动。
       const advanced = initiativeAdvanced(board.scene.initiative, data.patch.scene?.initiative);
-      const effectivePatch =
-        advanced && board.map !== undefined && data.patch.map === undefined
-          ? { ...data.patch, map: resetMovement(board.map) }
-          : data.patch;
+
+      // 回合推进 → 状态轮数递减（M21 / T-M21-08）：只在这处 Host 真正推进时扣，
+      // 改名字/改事实不白扣回合。状态的权威来源有两处（PC 在状态板、怪物在地图
+      // 令牌，见 condition-source.ts），两处都要递减。
+      const expiredLabels: string[] = [];
+      let effectivePatch: StatePatch = data.patch;
+      if (advanced) {
+        const pcs: StateBoard['pcs'] = {};
+        for (const [key, pc] of Object.entries(board.pcs)) {
+          const ticked = tickConditionRounds(pc.conditions);
+          expiredLabels.push(...ticked.expired);
+          pcs[key] = { ...pc, conditions: ticked.next };
+        }
+        // Host 同一次 patch 里给的状态是「他刚设的」，原样保留、不立刻扣一轮
+        const patch: StatePatch = { ...data.patch, pcs: { ...pcs, ...(data.patch.pcs ?? {}) } };
+        if (board.map !== undefined && data.patch.map === undefined) {
+          const tokens = board.map.tokens.map((token) => {
+            const ticked = tickConditionRounds(token.conditions ?? []);
+            expiredLabels.push(...ticked.expired);
+            return { ...token, conditions: ticked.next };
+          });
+          patch.map = resetMovement({ ...board.map, tokens });
+        }
+        effectivePatch = patch;
+      }
+
       const result = applyStatePatch(board, effectivePatch, data.expectedVersion);
       if (!result.ok) {
         emitError(socket, 'E-ST-01', '状态板已被他人更新，请以最新版为准重试');
@@ -1075,6 +1098,16 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       stateBoards.set(sessionId, result.next);
       await saveStateBoard(layout, me.roomId, sessionId, result.next);
       emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: result.next });
+
+      // 有状态到期时补一条系统提示：到期是规则结算的结果，玩家要看得见
+      const expired = [...new Set(expiredLabels)];
+      if (expired.length > 0) {
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'system',
+          subtype: 'notice',
+          content: `状态到期：${expired.join('、')}`,
+        });
+      }
     });
   }
 

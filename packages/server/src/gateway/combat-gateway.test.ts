@@ -1552,3 +1552,148 @@ describe('combat:condition（Host 施加/解除状态）', () => {
     ctx.sock.close();
   });
 });
+
+/**
+ * 状态轮数递减（M21 / T-M21-08）。
+ *
+ * `ConditionState.rounds` 此前只有 schema 和 UI，没有任何递减逻辑——填了
+ * 「2 回合」的状态永远不消失。本组用例钉住：Host 手动推进回合时递减一次、
+ * 第二次推进到期移除并给系统提示；**不推进（只改事实）时不扣回合**。
+ *
+ * 推进仍只来自 Host 的 `state:update`（ADR-3-06：没有定时器、不自动推进）。
+ */
+describe('state:update（回合推进的状态轮数递减）', () => {
+  interface TickStateShape {
+    stateBoard: {
+      version: number;
+      scene: {
+        name: string;
+        time: string;
+        publicDesc: string;
+        initiative?: { order: unknown[]; currentIdx: number; round: number } | null;
+      };
+      pcs: Record<string, { conditions: Array<Record<string, unknown>> }>;
+      map: { tokens: Array<{ id: string; conditions?: Array<Record<string, unknown>> }> };
+    };
+  }
+
+  interface CondAck {
+    ok?: boolean;
+    message?: string;
+  }
+
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  function condAck(sock: Socket, payload: unknown): Promise<CondAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (sock as unknown as { emit: (e: string, p: unknown, cb: (r: CondAck) => void) => void }).emit(
+        'combat:condition',
+        payload,
+        (resp: CondAck) => {
+          clearTimeout(timer);
+          resolve(resp ?? {});
+        },
+      );
+    });
+  }
+
+  async function readBoard(roomId: string): Promise<TickStateShape> {
+    return (
+      await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })
+    ).json() as TickStateShape;
+  }
+
+  /** 模拟 Host 手动推进一步：轮次 +1（整块 scene 替换，符合 patch 语义） */
+  async function advanceRound(ctx: Ctx): Promise<void> {
+    const st = await readBoard(ctx.roomId);
+    const scene = st.stateBoard.scene;
+    const initiative = scene.initiative ?? { order: [], currentIdx: 0, round: 0 };
+    ctx.sock.emit('state:update', {
+      patch: {
+        scene: { ...scene, initiative: { ...initiative, round: initiative.round + 1 } },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  function collectNotices(sock: Socket): string[] {
+    const notices: string[] = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; content?: string } }) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') {
+        notices.push(p.msg.content);
+      }
+    });
+    return notices;
+  }
+
+  function tokenConditions(st: TickStateShape, tokenId: string): Array<Record<string, unknown>> {
+    return st.stateBoard.map.tokens.find((t) => t.id === tokenId)?.conditions ?? [];
+  }
+
+  it('推进一步 rounds 2→1，再推进 → 消失且系统提示含「到期」', async () => {
+    const ctx = await setupCombat('轮数房1');
+    const notices = collectNotices(ctx.sock);
+
+    // 怪物状态写地图令牌、PC 状态写状态板——两处来源都要递减
+    await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: ctx.monsterTokenId,
+      condition: { id: 'prone', label: '倒地', rounds: 2 },
+    });
+    await sleep(400);
+    await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: `pc:${ctx.memberId}`,
+      condition: { id: 'poisoned', label: '中毒', rounds: 2 },
+    });
+    await sleep(400);
+
+    // 第一步：2 → 1
+    await advanceRound(ctx);
+    let st = await readBoard(ctx.roomId);
+    expect(
+      tokenConditions(st, ctx.monsterTokenId).find((c) => c['id'] === 'prone')?.['rounds'],
+    ).toBe(1);
+    expect(
+      st.stateBoard.pcs[ctx.memberId]!.conditions.find((c) => c['id'] === 'poisoned')?.['rounds'],
+    ).toBe(1);
+
+    // 第二步：1 → 到期移除
+    await advanceRound(ctx);
+    st = await readBoard(ctx.roomId);
+    expect(tokenConditions(st, ctx.monsterTokenId).some((c) => c['id'] === 'prone')).toBe(false);
+    expect(st.stateBoard.pcs[ctx.memberId]!.conditions.some((c) => c['id'] === 'poisoned')).toBe(
+      false,
+    );
+    expect(notices.some((n) => n.includes('到期'))).toBe(true);
+    expect(notices.some((n) => n.includes('倒地') && n.includes('中毒'))).toBe(true);
+
+    ctx.sock.close();
+  });
+
+  it('回归钉：不推进（只改 facts）时 rounds 不变', async () => {
+    const ctx = await setupCombat('轮数房2');
+    await condAck(ctx.sock, {
+      op: 'apply',
+      tokenId: ctx.monsterTokenId,
+      condition: { id: 'prone', label: '倒地', rounds: 2 },
+    });
+    await sleep(400);
+
+    const before = await readBoard(ctx.roomId);
+    ctx.sock.emit('state:update', {
+      // 只改事实：没有任何回合推进信息，rounds 不该被扣
+      patch: { facts: ['只改了一条事实'] },
+      expectedVersion: before.stateBoard.version,
+    } as never);
+    await sleep(400);
+
+    const after = await readBoard(ctx.roomId);
+    expect(
+      tokenConditions(after, ctx.monsterTokenId).find((c) => c['id'] === 'prone')?.['rounds'],
+    ).toBe(2);
+    ctx.sock.close();
+  });
+});

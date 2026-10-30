@@ -176,3 +176,39 @@ export function effectsOf(conditions: readonly ConditionState[]): ConditionEffec
 export function canAct(conditions: readonly ConditionState[]): boolean {
   return !effectsOf(conditions).incapacitated;
 }
+
+// ---- 状态轮数递减（M21 / T-M21-08）----
+
+/**
+ * 回合推进时给带 `rounds` 的状态递减一轮。
+ *
+ * 规则依据：状态上写的「持续 N 回合」由 Host **手动推进回合**时结算一次——
+ * 服务端不做任何按真实时间自动到期的路径（ADR-3-06 / M14 决议 3：推进只来自
+ * Host 的 `state:update`，无定时器）。因此本函数是纯函数，由网关在推进分支调用。
+ *
+ * 口径：
+ * - 没写 `rounds` 的状态**不自动到期**（缺省=由 Host/KP 手动解除）；
+ * - `rounds > 1` → 减 1；
+ * - `rounds <= 1` → 移除，并把可读标签收进 `expired`（供提示「谁到期了」）。
+ *
+ * 返回新数组、不改入参：调用方要把它并进同一次 patch 落盘。
+ */
+export function tickConditionRounds(conditions: readonly ConditionState[]): {
+  next: ConditionState[];
+  expired: string[];
+} {
+  const next: ConditionState[] = [];
+  const expired: string[] = [];
+  for (const cond of conditions) {
+    if (cond.rounds === undefined) {
+      next.push(cond);
+      continue;
+    }
+    if (cond.rounds > 1) {
+      next.push({ ...cond, rounds: cond.rounds - 1 });
+      continue;
+    }
+    expired.push(cond.label);
+  }
+  return { next, expired };
+}
