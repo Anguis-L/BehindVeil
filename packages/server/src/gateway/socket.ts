@@ -70,9 +70,10 @@ import { abilityModifier } from '../domain/dnd2024/progression.js';
 import { buildCombatSituation } from '../domain/combat/assessment.js';
 import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
 import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/attack.js';
-import { applyResolvedDamage, resolveAttack } from '../domain/combat/resolve-attack.js';
 import { conditionsOf } from '../domain/combat/condition-source.js';
+import { applyResolvedDamage, resolveAttack } from '../domain/combat/resolve-attack.js';
 import {
+  d20FaceOf,
   resolveDeathSave,
   stabilize,
   stabilizeSucceeds,
@@ -117,6 +118,7 @@ import {
 } from '../observability/preview.js';
 import { MetricsCollector } from '../observability/metrics.js';
 import type {
+  ActionKind,
   DiceRollPayload,
   MsgSendPayload,
   RoomJoinPayload,
@@ -124,6 +126,7 @@ import type {
   StateBoard,
   StatePatch,
   StateUpdatePayload,
+  TacticKind,
 } from '@behindveil/shared';
 
 /**
@@ -158,6 +161,31 @@ const MSG_RATE_WINDOW_MS = 30_000;
 
 /** 快照提醒周期（T-M5-07，SDD §5.4：每 N=20 条消息提醒 Host 确认生成快照） */
 const SNAPSHOT_REMINDER_EVERY = 20;
+
+/**
+ * 战术候选 kind → 行动经济的动作 kind（T-M20-05）。
+ *
+ * 规则书「一回合一个动作」：需要动作的候选先把槽位扣掉，扣不动就整轮作废。
+ * 不消耗动作的候选（approach/hold）返回 null。flee 本质是「双移动」按 dash 计。
+ */
+function actionKindOfOption(kind: TacticKind): ActionKind | null {
+  switch (kind) {
+    case 'attack-melee':
+    case 'attack-ranged':
+      return 'attack';
+    case 'dash':
+    case 'flee':
+      return 'dash';
+    case 'disengage':
+      return 'disengage';
+    case 'dodge':
+      return 'dodge';
+    case 'parley':
+      return 'influence';
+    default:
+      return null;
+  }
+}
 
 /**
  * 会话规则书（T-M7-04）：按会话落盘的规则书标识装配（缺省 coc7，v1 存量数据无该字段）。
@@ -1242,13 +1270,19 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       }
       // 借机攻击：先按「起点/终点」判定谁会打，落盘之后再结算（顺序不能反，
       // 否则结算时读到的还是旧位置）
+      // 取**移动前**的令牌（撤离动作写在它的 slots 上；移动后的令牌是另一份）。
+      const moverBefore = synced.tokens.find((tk) => tk.id === data.tokenId);
+      // 免借机只认「真花过撤离动作」（令牌 slots.disengaged）；客户端传的 data.disengage
+      // 只能由 Host 当「临场豁免」用——普通玩家不能凭它白嫖。
+      const slotDisengage = moverBefore?.slots?.disengaged === true;
+      const declaredDisengage = isHost && data.disengage === true;
       const opportunity = opportunityAttackers({
         map: synced,
         board,
         moverId: data.tokenId,
-        from: synced.tokens.find((tk) => tk.id === data.tokenId)!.cell,
+        from: moverBefore!.cell,
         to: data.to,
-        ...(data.disengage === true ? { disengage: true } : {}),
+        ...(declaredDisengage || slotDisengage ? { disengage: true } : {}),
       });
 
       // 陷阱：落到危险格 → 揭示 + 消耗。
@@ -1444,7 +1478,8 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         hidden: false,
       });
 
-      const outcome = resolveDeathSave(current, Number(roll.raw));
+      // 死亡豁免只看 d20 面值：用 d20FaceOf 取 kept[0]（roll.raw 是表达式文本，不能用）
+      const outcome = resolveDeathSave(current, d20FaceOf(roll));
       resultOut = outcome;
 
       const nextSheet = {
@@ -1946,7 +1981,8 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       }
 
       // 决定谁行动：显式 tokenId → 先攻当前行动者 → 第一只活着的怪物
-      const map = board.map;
+      // 注意：下面扣动作槽会改写地图（令牌 slots），所以 map 用 let 保持与 board.map 同步。
+      let map = board.map;
       let actorId = data.tokenId;
       if (actorId === undefined) {
         const initiative = board.scene.initiative;
@@ -1989,6 +2025,37 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       }
       planOut = { actorTokenId: actorId, option, options };
 
+      // 行动者状态取权威源（T-M20-05）：PC 读状态板、怪物读地图令牌（见 condition-source.ts）。
+      const actorConditions = conditionsOf(board, map, actorId);
+
+      // 一回合一个动作（T-M20-05）：需要动作的候选先扣槽位，扣不动就整轮作废（不移动不掷骰）。
+      if (option.usesAction === true) {
+        const actionKind = actionKindOfOption(option.kind);
+        if (actionKind !== null) {
+          const actorToken = map.tokens.find((tk) => tk.id === actorId);
+          if (actorToken === undefined) {
+            failure = { message: `地图上没有这个棋子：${actorId}` };
+            return;
+          }
+          const spent = spendTokenAction(actorToken, actionKind, actorConditions);
+          if (!spent.ok) {
+            failure = { message: spent.message };
+            return;
+          }
+          const spentMap = {
+            ...map,
+            tokens: map.tokens.map((tk) => (tk.id === actorId ? spent.token : tk)),
+          };
+          const nextBoard = await commitBoard(me.roomId, sessionId, board, { map: spentMap });
+          if (nextBoard === null) {
+            failure = { message: '状态板已被他人更新，请重试' };
+            return;
+          }
+          board = nextBoard;
+          map = spentMap;
+        }
+      }
+
       const notes: string[] = [];
 
       // ① 移动（域层已校验预算，这里仍走 moveToken，越界/占位会被拒）
@@ -1998,6 +2065,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
           const lock = applyStatePatch(board, { map: moved.map }, board.version);
           if (lock.ok) {
             board = lock.next;
+            map = moved.map;
             stateBoards.set(sessionId, board);
             await saveStateBoard(layout, me.roomId, sessionId, board);
             emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: board });
@@ -2041,10 +2109,10 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             break;
           }
           const nth = attackTimes > 1 ? `第 ${attackIdx + 1} 击：` : '';
-          // 状态影响 / 掩体 / 力竭 / 自动重击都在引擎里算（M19），这里只喂数据
-          const defenderConditions = targetId.startsWith('pc:')
-            ? (board.pcs[targetId.slice('pc:'.length)]?.conditions ?? [])
-            : [];
+          // 状态影响 / 力竭 / 自动重击都在引擎里算（M19），这里只喂数据。
+          // 双方状态统一走 condition-source.ts（PC 读状态板、怪物读令牌），不各自手写前缀判断。
+          const defenderConditions = conditionsOf(board, map, targetId);
+          const targetToken = map.tokens.find((tk) => tk.id === targetId);
           const actorCellNow = board.map?.tokens.find((tk) => tk.id === actorId)?.cell;
           const targetCellNow = board.map?.tokens.find((tk) => tk.id === targetId)?.cell;
           const distanceFt =
@@ -2055,8 +2123,13 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                 ) * board.map.grid.ftPerCell
               : 0;
           const plan = planAttack({
-            attacker: { conditions: [], attackBonus: situation.actor.attackBonus },
-            defender: { conditions: defenderConditions, ac: armorClassOf(board, targetId) },
+            attacker: { conditions: actorConditions, attackBonus: situation.actor.attackBonus },
+            defender: {
+              conditions: defenderConditions,
+              ac: armorClassOf(board, targetId),
+              // 目标本回合执行过「回避」→ 对它的攻击有劣势（来源：令牌 slots.dodging）
+              dodging: targetToken?.slots?.dodging === true,
+            },
             cover: 'none',
             distanceFt,
             reachFt: situation.actor.reachFt,
@@ -2102,6 +2175,10 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
               : undefined;
             const rules = applyDamageRules({
               total: dmgRoll.total,
+              // 攻击者的伤害类型（怪物卡可带）→ 才能命中目标的抗性/免疫/易伤分支
+              ...(monsterForActor?.damageType !== undefined
+                ? { damageType: monsterForActor.damageType }
+                : {}),
               ...(defenderMon?.resistances !== undefined
                 ? { resistances: defenderMon.resistances }
                 : {}),

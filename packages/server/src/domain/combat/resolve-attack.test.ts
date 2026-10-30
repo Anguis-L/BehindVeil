@@ -282,3 +282,65 @@ describe('⑧ 回避透传（T-M20-08）', () => {
     expect(dodged.damage).toEqual(plain.damage);
   });
 });
+
+describe('⑨ 环境修正（M22 / T-M22-03：水下 / 骑乘）', () => {
+  it('未传 environment：输出与旧实现逐字段一致（回归钉）', () => {
+    const plain = base();
+    // 显式传 environment: undefined 与完全不传必须等价
+    expect(resolveAttack({ ...base(), environment: undefined })).toEqual(resolveAttack(plain));
+
+    const res = resolveAttack(plain);
+    const plan = manualPlan(plain);
+    expect(res.attackExpr).toBe(plan.expr);
+    expect(res.effectiveAc).toBe(plan.effectiveAc);
+    expect(res.mode).toBe(plan.mode);
+    expect(res.reasons).toEqual(plan.reasons);
+    expect(res.autoCritical).toBe(plan.autoCritical);
+    expect(res.blocked).toBe(plan.blocked);
+    // 没有环境就不该凭空多出抗性字段（旧输出形状不变）
+    expect(res.damage?.rules).toEqual({ damageType: 'slashing' });
+  });
+
+  it('水下远程超出常规射程 → blocked 且原因含「水下」', () => {
+    const res = resolveAttack(
+      base({
+        distanceFt: 60,
+        ranged: { normalFt: 30, longFt: 120 },
+        environment: { underwater: { hasSwimSpeed: false, piercing: false, normalFt: 30 } },
+      }),
+    );
+    expect(res.blocked).toBeDefined();
+    expect(res.blocked).toContain('水下');
+    expect(res.damage).toBeUndefined();
+  });
+
+  it('水下近战（无游泳速度且非穿刺）→ 劣势；已有优势则抵消为普通', () => {
+    const environment = {
+      underwater: { hasSwimSpeed: false, piercing: false, normalFt: 30 },
+    };
+    const res = resolveAttack(base({ environment }));
+    expect(res.mode).toBe('disadvantage');
+    expect(res.attackExpr).toBe('1d20+5>=15 dis');
+    expect(res.reasons.join()).toContain('水下');
+
+    // 目标倒地（5 尺内）本来是优势，叠加水下近战劣势 → 抵消为普通
+    const prone = resolveAttack(
+      base({ defender: { conditions: [cond('prone', '倒地')], ac: 15 }, environment }),
+    );
+    expect(prone.mode).toBe('normal');
+    expect(prone.attackExpr).toBe('1d20+5>=15');
+  });
+
+  it('水下火焰伤害 → 目标获得火焰抗性，applyResolvedDamage 伤害减半', () => {
+    const res = resolveAttack(
+      base({
+        attacker: { conditions: [], attackBonus: 5, damageExpr: '1d8', damageType: 'fire' },
+        defender: { conditions: [], ac: 15 },
+        environment: { underwater: { hasSwimSpeed: true, piercing: true, normalFt: 30 } },
+      }),
+    );
+    expect(res.damage?.rules.resistances).toContain('fire');
+    expect(applyResolvedDamage(res, 7)?.hpDamage).toBe(3);
+    expect(res.steps.some((s) => s.includes('水下') && s.includes('火焰抗性'))).toBe(true);
+  });
+});

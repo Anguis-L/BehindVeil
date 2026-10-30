@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MonsterSchema } from '@behindveil/shared';
+import { MonsterSchema, type MonsterCardInput } from '@behindveil/shared';
 import { createDataLayout, type DataLayout } from '../../adapters/storage/layout.js';
 import {
   deleteMonsterCard,
@@ -193,5 +193,118 @@ describe('放桌时拷贝伤害类型与 CR（T-M20-11）', () => {
     expect(m.damageType).toBe('fire');
     // 枚举校验：实例上的值必须是 13 种伤害类型之一
     expect(MonsterSchema.safeParse(m).success).toBe(true);
+  });
+});
+
+/**
+ * T-M22-05：把一张「全字段卡」（等价于规则书里一张真实数据卡）放到桌上。
+ *
+ * `spawnMonsters` 的拷贝是**逐字段手写**的，漏一个字段不会编译报错、只会让
+ * 下游拿不到数据（多重攻击的怪只打一下、带抗性的怪抗性失效、远程怪没有射程）。
+ * 所以这里用一个全字段卡把九个字段逐个钉死，再用 `toEqual` 做子集断言，
+ * 确保「拷的是卡上的值」而不是碰巧相等的默认值。
+ */
+describe('放桌时拷贝数据卡字段（T-M22-05）', () => {
+  // 显式标注成建卡入参类型：数组字段才能被上下文推断成 DamageType 枚举，
+  // 否则 `['fire','cold']` 只会推成 string[]，过不了类型检查。
+  const FULL_CARD_INPUT: MonsterCardInput = {
+    ...GOBLIN_INPUT,
+    damageType: 'slashing',
+    speedFt: 40,
+    attacksPerTurn: 2,
+    reachFt: 10,
+    size: 2,
+    initiativeBonus: 3,
+    resistances: ['fire', 'cold'],
+    immunities: ['poison'],
+    vulnerabilities: ['radiant'],
+    ranged: { normalFt: 80, longFt: 320 },
+  };
+
+  /** 卡上的九个字段 → 期望在实例上出现的形状（逐字段 toEqual 子集断言用） */
+  const EXPECTED_SUBSET = {
+    speedFt: 40,
+    attacksPerTurn: 2,
+    reachFt: 10,
+    size: 2,
+    initiativeBonus: 3,
+    resistances: ['fire', 'cold'],
+    immunities: ['poison'],
+    vulnerabilities: ['radiant'],
+    ranged: { normalFt: 80, longFt: 320 },
+  };
+
+  it('全字段卡放桌 2 只：每只实例逐字段等于卡上的值', async () => {
+    const saved = await saveMonsterCard(layout, FULL_CARD_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 2, undefined);
+    expect(added).toHaveLength(2);
+    for (const m of added) {
+      // 子集断言：只比这九个字段，实例还有 id/name/hp 等正常字段
+      expect(m).toMatchObject(EXPECTED_SUBSET);
+      // 逐字段再钉一次，失败时能直接看出是哪个字段漏拷
+      expect(m.speedFt).toBe(40);
+      expect(m.attacksPerTurn).toBe(2);
+      expect(m.reachFt).toBe(10);
+      expect(m.size).toBe(2);
+      expect(m.initiativeBonus).toBe(3);
+      expect(m.resistances).toEqual(['fire', 'cold']);
+      expect(m.immunities).toEqual(['poison']);
+      expect(m.vulnerabilities).toEqual(['radiant']);
+      expect(m.ranged).toEqual({ normalFt: 80, longFt: 320 });
+      // 拷完的实例必须过 schema 校验（不是把卡上乱七八糟的东西塞进来）
+      expect(MonsterSchema.safeParse(m).success).toBe(true);
+    }
+  });
+
+  it('卡上没有这些字段时，实例上也没有（not.toHaveProperty 回归钉）', async () => {
+    // GOBLIN_INPUT 只有老字段，等价于改造前建出来的卡
+    const saved = await saveMonsterCard(layout, GOBLIN_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 2, undefined);
+    expect(added).toHaveLength(2);
+    for (const m of added) {
+      for (const key of [
+        'speedFt',
+        'attacksPerTurn',
+        'reachFt',
+        'size',
+        'initiativeBonus',
+        'resistances',
+        'immunities',
+        'vulnerabilities',
+        'ranged',
+      ] as const) {
+        expect(m).not.toHaveProperty(key);
+      }
+    }
+  });
+
+  it('整对象展开的反面证据：实例上没有卡专用字段（hpExpr/source/createdAt 不该泄漏）', async () => {
+    const saved = await saveMonsterCard(layout, FULL_CARD_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 1, undefined);
+    const m = added[0]!;
+    for (const key of ['hpExpr', 'source', 'createdAt'] as const) {
+      expect(m).not.toHaveProperty(key);
+    }
+    // 卡的 id 只以 cardId 形式出现在实例上，不覆盖实例 id
+    expect(m.cardId).toBe(saved.card.id);
+    expect(m.id).not.toBe(saved.card.id);
+  });
+
+  it('只有部分字段的卡：给了的拷过去，没给的仍不出现（逐字段独立）', async () => {
+    const saved = await saveMonsterCard(layout, {
+      ...GOBLIN_INPUT,
+      speedFt: 60,
+      initiativeBonus: -1,
+    });
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 1, undefined);
+    const m = added[0]!;
+    expect(m.speedFt).toBe(60);
+    expect(m.initiativeBonus).toBe(-1);
+    expect(m).not.toHaveProperty('ranged');
+    expect(m).not.toHaveProperty('resistances');
   });
 });

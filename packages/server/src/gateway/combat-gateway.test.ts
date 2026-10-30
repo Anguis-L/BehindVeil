@@ -385,7 +385,7 @@ describe('combat:death-save（死亡豁免）', () => {
     });
     await new Promise((r) => setTimeout(r, 700));
 
-    const res = await ackOf<{ ok?: boolean; message?: string }>(ctx.sock, 'combat:death-save', {});
+    const res = await ackOf<unknown>(ctx.sock, 'combat:death-save', {});
     expect(res.ok).toBe(true);
     await new Promise((r) => setTimeout(r, 500));
     expect(dice.some((d) => d.expr.startsWith('1d20'))).toBe(true);
@@ -399,8 +399,20 @@ describe('combat:death-save（死亡豁免）', () => {
     };
     const ds = after.stateBoard.pcs[ctx.memberId]?.sheet.deathSaves;
     expect(ds).toBeDefined();
-    // 要么成功计数 +1，要么失败计数 +1（nat20 会清零回血，单独判定）
-    expect((ds?.successes ?? 0) + (ds?.failures ?? 0)).toBeGreaterThanOrEqual(0);
+    // 一次死亡豁免必须真的记账（旧缺陷 Number("1d20")=NaN 时判定全失效）。
+    // 随机骰可能是 nat1（记 2 次失败）或 nat20（清零回血），按服务端返回的 outcome
+    // 精确校验以避免 1/20 概率的偶发红；普通结果一定是「恰好 1 个」。
+    const sum = (ds?.successes ?? 0) + (ds?.failures ?? 0);
+    // ack 顶层字段是 outcome（AckShape 只声明了 plan，故这里显式窄化）
+    const outcome = (res as unknown as { outcome?: { kind: string; note: string } }).outcome;
+    expect(outcome).toBeDefined();
+    if (outcome?.kind === 'revive') {
+      expect(sum).toBe(0); // nat20：计数清零、HP 回 1
+    } else if (outcome?.note.includes('两次')) {
+      expect(sum).toBe(2); // nat1：记两次失败
+    } else {
+      expect(sum).toBe(1); // 普通成功/失败恰好记 1 个
+    }
     ctx.sock.close();
   });
 
@@ -697,6 +709,278 @@ describe('combat:attack（玩家侧攻击走引擎）', () => {
     expect(res.ok).toBe(false);
     expect(res.message).toContain('只能用自己的棋子攻击');
     intruder.close();
+    ctx.sock.close();
+  });
+});
+
+/**
+ * KP 怪物回合的动作槽 + 状态权威源（M20 / T-M20-05）。
+ *
+ * 锁住两个洞：Host 连点「怪物回合」不能让同一只怪一回合攻击多次；
+ * 攻击用的双方状态与「目标回避」必须取自权威源（状态板 / 地图令牌），不再恒空。
+ */
+describe('KP 怪物回合的动作槽与状态（T-M20-05）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  type DiceMsg = { msg?: { type?: string; roll?: { expr: string; total: number } } };
+
+  function collectDice(sock: Socket): Array<{ expr: string; total: number }> {
+    const rolls: Array<{ expr: string; total: number }> = [];
+    sock.on('msg:broadcast', (p: DiceMsg) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+    });
+    return rolls;
+  }
+
+  it('同一只怪连点两次：第二次因动作已用过被拒', async () => {
+    const ctx = await setupCombat('动作槽房1');
+    const optionId = `attack-pc:${ctx.memberId}`;
+    const first = await ackOf<PlanShape>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+      optionId,
+    });
+    expect(first.ok).toBe(true);
+    await sleep(300);
+    const second = await ackOf<PlanShape>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+      optionId,
+    });
+    expect(second.ok).toBe(false);
+    expect(String(second.message)).toContain('动作已经用过');
+    ctx.sock.close();
+  });
+
+  it('怪物被施加 unconscious → 不掷攻击骰（只 hold 或直接拒）', async () => {
+    const ctx = await setupCombat('动作槽房2');
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        map: { tokens: Array<{ id: string; [k: string]: unknown }>; [k: string]: unknown };
+      };
+    };
+    const map = st.stateBoard.map;
+    const tokens = map.tokens.map((t) =>
+      t.id === ctx.monsterTokenId
+        ? { ...t, conditions: [{ id: 'unconscious', label: '昏迷' }] }
+        : t,
+    );
+    ctx.sock.emit('state:update', {
+      patch: { map: { ...map, tokens } },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(700);
+
+    const dice = collectDice(ctx.sock);
+    const res = await ackOf<PlanShape>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+    });
+    await sleep(400);
+    // 失能 ⇒ 不掷任何攻击骰
+    expect(dice.filter((d) => /^2?d20/.test(d.expr))).toHaveLength(0);
+    if (res.ok === true) expect(res.plan?.option.kind).toBe('hold');
+    ctx.sock.close();
+  });
+
+  it('目标回避（令牌 slots.dodging）→ 攻击骰带劣势（2d20kl1）', async () => {
+    const ctx = await setupCombat('动作槽房3');
+    const dodge = await ackOf<{ ok?: boolean; message?: string }>(ctx.sock, 'combat:action', {
+      action: 'dodge',
+    });
+    expect(dodge.ok).toBe(true);
+    await sleep(400);
+
+    const dice = collectDice(ctx.sock);
+    const res = await ackOf<PlanShape>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+      optionId: `attack-pc:${ctx.memberId}`,
+    });
+    expect(res.ok).toBe(true);
+    await sleep(500);
+    const attackRolls = dice.filter((d) => /^2?d20/.test(d.expr));
+    expect(attackRolls.length).toBeGreaterThanOrEqual(1);
+    // 劣势在骰式里展开成 2d20kl1（canonicalize 后不再带 " dis" 文本）
+    expect(attackRolls[0]!.expr).toContain('kl1');
+    ctx.sock.close();
+  });
+
+  it('回归钉：无状态、无回避时仍掷攻击骰并（命中则）扣血', async () => {
+    const ctx = await setupCombat('动作槽房4');
+    const before = (
+      await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+    ).json() as {
+      stateBoard: { pcs: Record<string, { sheet: { hp: { current: number } } }> };
+    };
+    const hpBefore = before.stateBoard.pcs[ctx.memberId]!.sheet.hp.current;
+
+    const dice = collectDice(ctx.sock);
+    const res = await ackOf<PlanShape>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+      optionId: `attack-pc:${ctx.memberId}`,
+    });
+    expect(res.ok).toBe(true);
+    await sleep(500);
+    expect(dice.some((d) => /^1d20/.test(d.expr))).toBe(true);
+
+    const after = (
+      await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+    ).json() as {
+      stateBoard: { pcs: Record<string, { sheet: { hp: { current: number } } }> };
+    };
+    const hpAfter = after.stateBoard.pcs[ctx.memberId]!.sheet.hp.current;
+    expect(hpAfter).toBeLessThanOrEqual(hpBefore);
+    ctx.sock.close();
+  });
+});
+
+/**
+ * 撤离（Disengage）真正免借机（M20 / T-M20-07）。
+ *
+ * 免借机只认令牌上的 slots.disengaged（花过撤离动作）；客户端传的 data.disengage
+ * 仅 Host 可当临场豁免用——普通玩家伪造它不能白嫖。
+ */
+describe('撤离免借机（T-M20-07）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  type DiceMsg = { msg?: { type?: string; roll?: { expr: string; total: number } } };
+  type SimpleAck = { ok?: boolean; message?: string };
+
+  function collectDice(sock: Socket): Array<{ expr: string; total: number }> {
+    const rolls: Array<{ expr: string; total: number }> = [];
+    sock.on('msg:broadcast', (p: DiceMsg) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+    });
+    return rolls;
+  }
+
+  interface JoinResult {
+    sock: Socket;
+    memberId: string;
+  }
+
+  async function joinPlayer(inviteCode: string, name: string): Promise<JoinResult> {
+    const sock = await connect();
+    const syncP = new Promise<{ members: Array<{ id: string; name: string }> }>((r) =>
+      sock.once('room:sync', r as never),
+    );
+    sock.emit('room:join', { inviteCode, name } as never);
+    const sync = await syncP;
+    return { sock, memberId: sync.members.find((m) => m.name === name)!.id };
+  }
+
+  async function addPcToBoard(
+    hostSock: Socket,
+    roomId: string,
+    memberId: string,
+    playerName: string,
+  ): Promise<void> {
+    // 已开团的会话里新加 PC：declarePc 只写 roster，不进已开团的状态板，
+    // 这里用 Host 的 state:update 直接补一条 PC（地图令牌会在下一次同步时补位）。
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })).json() as {
+      stateBoard: { version: number };
+    };
+    hostSock.emit('state:update', {
+      patch: {
+        pcs: {
+          [memberId]: {
+            sheet: {
+              rulebook: 'dnd5e',
+              playerName,
+              occupation: '战士',
+              abilities: { str: 16, dex: 12, con: 14, int: 10, wis: 13, cha: 8 },
+              proficiencyBonus: 2,
+              ac: 8,
+              hp: { max: 40, current: 40 },
+              proficientSkills: [],
+              proficientSaves: [],
+              classId: 'fighter',
+              level: 3,
+            },
+            conditions: [],
+            resources: [],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  it('花动作撤离后再移动离开相邻格 → 不触发借机（无攻击骰）', async () => {
+    const ctx = await setupCombat('撤离房1');
+    const act = await ackOf<SimpleAck>(ctx.sock, 'combat:action', { action: 'disengage' });
+    expect(act.ok).toBe(true);
+    await sleep(300);
+
+    const dice = collectDice(ctx.sock);
+    const mv = await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: { col: 0, row: 3 },
+    });
+    expect(mv.ok).toBe(true);
+    await sleep(400);
+    // 撤离动作写入 slots.disengaged，移动不再引发借机
+    expect(dice.filter((d) => /^1d20/.test(d.expr))).toHaveLength(0);
+    ctx.sock.close();
+  });
+
+  it('回归钉：没花撤离动作就移动离开 → 触发借机（有攻击骰）', async () => {
+    const ctx = await setupCombat('撤离房2');
+    const dice = collectDice(ctx.sock);
+    const mv = await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: { col: 0, row: 3 },
+    });
+    expect(mv.ok).toBe(true);
+    await sleep(400);
+    expect(dice.filter((d) => /^1d20/.test(d.expr)).length).toBeGreaterThanOrEqual(1);
+    ctx.sock.close();
+  });
+
+  it('普通玩家伪造 data.disengage:true（没花动作）→ 仍然触发借机', async () => {
+    const ctx = await setupCombat('撤离房3');
+    // 先把 Host 的棋子挪远，保证只有地精威胁玩家
+    await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: { col: 10, row: 9 },
+      force: true,
+    });
+    await sleep(300);
+    // 地精挪到 (1,1)：玩家棋子稍后 sync 到 (0,0)，与地精相邻
+    await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: ctx.monsterTokenId,
+      to: { col: 1, row: 1 },
+      force: true,
+    });
+    await sleep(300);
+
+    const player = await joinPlayer(ctx.inviteCode, '玩家甲');
+    await addPcToBoard(ctx.sock, ctx.roomId, player.memberId, '玩家甲角色');
+
+    const dice = collectDice(ctx.sock);
+    const mv = await ackOf<SimpleAck>(player.sock, 'map:move', {
+      tokenId: `pc:${player.memberId}`,
+      to: { col: 0, row: 6 },
+      disengage: true,
+    } as never);
+    expect(mv.ok).toBe(true);
+    await sleep(400);
+    // 普通玩家不能凭客户端字段白嫖：仍应吃借机
+    expect(dice.filter((d) => /^1d20/.test(d.expr)).length).toBeGreaterThanOrEqual(1);
+    player.sock.close();
+    ctx.sock.close();
+  });
+
+  it('Host 带 data.disengage:true → 免借机（Host 临场豁免）', async () => {
+    const ctx = await setupCombat('撤离房4');
+    const dice = collectDice(ctx.sock);
+    const mv = await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: { col: 0, row: 3 },
+      disengage: true,
+    });
+    expect(mv.ok).toBe(true);
+    await sleep(400);
+    expect(dice.filter((d) => /^1d20/.test(d.expr))).toHaveLength(0);
     ctx.sock.close();
   });
 });

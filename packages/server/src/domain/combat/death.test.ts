@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { emptyDeathSaveState } from '@behindveil/shared';
+import { rollDice } from '../dice/evaluator.js';
+import type { RandomSource } from '../dice/random.js';
 import {
+  d20FaceOf,
   damageWhileDying,
   healResetsDeathSaves,
   isMassiveDamage,
@@ -159,5 +162,22 @@ describe('伤势稳定（协助急救）', () => {
     expect(stableRecovery(3)).toEqual({ recovered: true, hours: 3 });
     expect(stableRecovery(0).hours).toBe(1);
     expect(stableRecovery(9).hours).toBe(4);
+  });
+});
+
+describe('d20FaceOf（BUGFIX：死亡豁免取 d20 面值而非骰式文本）', () => {
+  const fixed = (n: number): RandomSource => ({ int: () => n });
+
+  it('1d20 掷出 17 → 面值 17（不是 Number("1d20") 的 NaN）', () => {
+    const roll = rollDice('1d20', { random: fixed(17) });
+    expect(d20FaceOf(roll)).toBe(17);
+  });
+
+  it('1d20 掷出 1 → 面值 1（Nat1 双失败分支能进）', () => {
+    expect(d20FaceOf(rollDice('1d20', { random: fixed(1) }))).toBe(1);
+  });
+
+  it('1d20 掷出 20 → 面值 20（Nat20 复活分支能进）', () => {
+    expect(d20FaceOf(rollDice('1d20', { random: fixed(20) }))).toBe(20);
   });
 });

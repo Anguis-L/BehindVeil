@@ -13,6 +13,7 @@ import {
   type AttackInput,
   type DamageRulesInput,
 } from './attack.js';
+import { planAttackWithEnvironment, type AttackEnvironment } from './attack-extras.js';
 
 /**
  * 一次攻击的完整解析（M20 / T-M20-01）。
@@ -75,6 +76,18 @@ export interface AttackResolutionInput {
   ranged?: { normalFt: number; longFt: number };
   /** 攻击者 5 尺内是否有「能看到它且未失能」的敌人（远程近身劣势） */
   enemyWithin5ft?: boolean;
+  /**
+   * 环境修正（M22 / T-M22-03，可选）：水下 / 骑乘。
+   *
+   * **未传时本函数输出与旧实现逐字段一致**（回归钉）；传了才叠加：
+   * - 水下远程超常规射程 → `blocked`（自动失手）；
+   * - 水下近战 → 与既有 mode 合并为劣势（已有优势则抵消为 normal）；
+   * - 水下 + 火焰伤害 → 目标获得火焰抗性（并入 `rules.resistances`）；
+   * - `mounted` → 仅追加 `reasons: ['骑乘中']` 占位，不改骰（移动代价在 map 侧）。
+   *
+   * 形状与 `attack-extras.ts` 的 `AttackEnvironment` 一致，复用同一套口径。
+   */
+  environment?: AttackEnvironment;
 }
 
 /**
@@ -143,7 +156,21 @@ function damageTypeLabel(type: DamageType | undefined): string {
  * 本函数只做**编排**，不重复实现任何规则——这样以后口径只改一处。
  */
 export function resolveAttack(input: AttackResolutionInput): AttackResolution {
-  const plan = planAttack(toAttackInput(input));
+  const baseInput = toAttackInput(input);
+  // 环境修正走 attack-extras 的叠加层（M22 / T-M22-03）：未传 environment 时
+  // 仍调 `planAttack` 本体，输出与旧实现逐字段一致（回归钉）。
+  const plan =
+    input.environment === undefined
+      ? planAttack(baseInput)
+      : planAttackWithEnvironment({
+          ...baseInput,
+          ...(input.environment.underwater !== undefined
+            ? { underwater: input.environment.underwater }
+            : {}),
+          ...(input.environment.mounted !== undefined
+            ? { mounted: input.environment.mounted }
+            : {}),
+        });
   const steps: string[] = [];
 
   const resolution: AttackResolution = {
@@ -178,13 +205,20 @@ export function resolveAttack(input: AttackResolutionInput): AttackResolution {
   const typeLabel = damageTypeLabel(type);
   const critExpr = critDamageExpr(rawDamageExpr);
 
+  // 水下环境：完全浸没的生物具有火焰抗性（玩家手册 2024「水下战斗」）。
+  // 只在「水下 + 火焰伤害」时把 'fire' 并入抗性；其余情况保持调用方给的抗性原样
+  // （未传 environment / 非火焰时这里是同一个引用，保证输出与旧实现一致）。
+  const underwaterFireResistance = input.environment?.underwater !== undefined && type === 'fire';
+  const resistances =
+    underwaterFireResistance && !(input.defender.resistances ?? []).includes('fire')
+      ? [...(input.defender.resistances ?? []), 'fire' as const]
+      : input.defender.resistances;
+
   // 抗性/免疫/易伤只在**知道伤害类型**时才谈得上——没有类型就是无类型伤害，
   // 任何一条都不匹配（这正是当前线上路径漏掉的那一环）。
   const rules: Omit<DamageRulesInput, 'total'> = {
     ...(type !== undefined ? { damageType: type } : {}),
-    ...(input.defender.resistances !== undefined
-      ? { resistances: input.defender.resistances }
-      : {}),
+    ...(resistances !== undefined ? { resistances } : {}),
     ...(input.defender.immunities !== undefined ? { immunities: input.defender.immunities } : {}),
     ...(input.defender.vulnerabilities !== undefined
       ? { vulnerabilities: input.defender.vulnerabilities }
@@ -201,11 +235,12 @@ export function resolveAttack(input: AttackResolutionInput): AttackResolution {
   };
 
   steps.push(`伤害 ${rawDamageExpr}（${typeLabel}），重击时 ${critExpr}`);
+  if (underwaterFireResistance) steps.push('水下：目标具有火焰抗性');
 
   if (type !== undefined) {
     if ((input.defender.immunities ?? []).includes(type)) {
       steps.push(`目标免疫${typeLabel}：伤害为 0`);
-    } else if ((input.defender.resistances ?? []).includes(type)) {
+    } else if ((resistances ?? []).includes(type)) {
       steps.push(`目标抗${typeLabel}：伤害减半（向下取整）`);
     }
     if ((input.defender.vulnerabilities ?? []).includes(type)) {

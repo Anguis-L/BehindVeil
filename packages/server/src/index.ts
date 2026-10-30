@@ -24,6 +24,7 @@ import { registerMonsterRoutes } from './gateway/http/monsters.js';
 import { registerPcCardRoutes } from './gateway/http/pc-cards.js';
 import { registerDnd2024Routes } from './gateway/http/dnd2024.js';
 import { registerCombatToolsRoutes } from './gateway/http/combat-tools.js';
+import { registerCombatRecoveryRoutes } from './gateway/http/combat-recovery.js';
 import { registerRoomRoutes } from './gateway/http/rooms.js';
 import { registerSearchRoutes } from './gateway/http/search.js';
 import { registerWorldBookRoutes } from './gateway/http/worldbook.js';
@@ -197,6 +198,8 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   registerDnd2024Routes(app, { layout, adminToken: cfg.adminToken });
   // 战斗工具（M19 续作）：遭遇构建评估 + 怪群结算，纯计算端点
   registerCombatToolsRoutes(app, { adminToken: cfg.adminToken });
+  // 稳定恢复（M21）：Host 手动触发「稳定角色 1d4 小时后 HP=1」，无定时器
+  registerCombatRecoveryRoutes(app, { layout, adminToken: cfg.adminToken });
   registerModuleRoutes(app, { layout, adminToken: cfg.adminToken });
   // 模组美术素材（只读）：地图与角色卡随模组包分发，图册页从这里取
   registerModuleAssetRoutes(app, { layout });

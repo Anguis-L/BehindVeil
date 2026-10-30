@@ -19,6 +19,17 @@ import { DamageTypeSchema } from './combat-rules.js';
  *   够跑一场遭遇战，不追求做成 VTT。
  */
 
+/**
+ * 射程（远程攻击）：常规射程内正常，超出常规但在长射程内则劣势（5e 2024 口径）。
+ *
+ * 卡与实例共用同一形状，避免两处写岔；不做 `longFt ≥ normalFt` 的交叉校验——
+ * 那会把「先填常规射程、长射程稍后再补」的建卡过程卡住，由下游按口径取用即可。
+ */
+const RangedSchema = z.object({
+  normalFt: z.number().int().min(5),
+  longFt: z.number().int().min(5),
+});
+
 /** 单只怪物（状态板内实例） */
 export const MonsterSchema = z.object({
   /** 实例 id（如 `mon-goblin-1`），注入 prompt 与指令 target 用 */
@@ -52,6 +63,20 @@ export const MonsterSchema = z.object({
    * 缺省 1；由 KP 战斗回合按次数连续结算。
    */
   attacksPerTurn: z.number().int().min(1).max(6).optional(),
+  /**
+   * 触及（尺）：近战能打到的距离，如 5（中/小型）、10（多数大型）、15（触手）。
+   * 缺省 5，由攻击判定按 `max(reachFt, 5)` 取用。
+   */
+  reachFt: z.number().int().min(0).max(30).optional(),
+  /**
+   * 体型（占几格）：1=中/小型（1 格）、2=大型（2×2）、3=巨型、4=超巨型。
+   * 与地图令牌的 `TokenState.size` 同口径，放桌时据此摆位。
+   */
+  size: z.number().int().min(1).max(4).optional(),
+  /** 先攻加值：战斗开始时 d20 + 它（规则书数据卡的「先攻」栏） */
+  initiativeBonus: z.number().int().min(-10).max(30).optional(),
+  /** 远程攻击射程；缺省则视为无远程攻击 */
+  ranged: RangedSchema.optional(),
   /** 伤害抗性（减半，M19 战斗规则） */
   resistances: z.array(DamageTypeSchema).max(13).optional(),
   /** 伤害免疫（为 0） */
@@ -85,6 +110,29 @@ export const MonsterCardSchema = z.object({
   damageExpr: z.string().max(40).optional(),
   /** 该卡描述的攻击造成的伤害类型（放桌时拷到实例，供抗性/免疫/易伤判定） */
   damageType: DamageTypeSchema.optional(),
+  /**
+   * 以下字段让一张卡足以描述规则书里的真实数据卡（速度/多动作/触及/体型/
+   * 先攻/抗性/射程）。全部 optional 且不用 default：老卡读回时不该凭空长字段，
+   * 缺省语义由下游按规则书口径补（如速度缺省 30、触及缺省 5）。
+   */
+  /** 移动速度（尺/回合），如 30 / 40 / 飞行 60 */
+  speedFt: z.number().int().min(0).max(200).optional(),
+  /** 每回合攻击次数（「多重攻击」） */
+  attacksPerTurn: z.number().int().min(1).max(6).optional(),
+  /** 触及（尺）：近战能打到的距离 */
+  reachFt: z.number().int().min(0).max(30).optional(),
+  /** 体型（占几格，与令牌 `size` 同口径） */
+  size: z.number().int().min(1).max(4).optional(),
+  /** 先攻加值 */
+  initiativeBonus: z.number().int().min(-10).max(30).optional(),
+  /** 伤害抗性（减半） */
+  resistances: z.array(DamageTypeSchema).max(13).optional(),
+  /** 伤害免疫（为 0） */
+  immunities: z.array(DamageTypeSchema).max(13).optional(),
+  /** 伤害易伤（翻倍） */
+  vulnerabilities: z.array(DamageTypeSchema).max(13).optional(),
+  /** 远程攻击射程；缺省则视为该卡没有远程攻击 */
+  ranged: RangedSchema.optional(),
   notes: z.string().max(500).optional(),
   /** 来源标注（如 "LMoP 附录 B"），便于合规与追溯 */
   source: z.string().max(120).optional(),

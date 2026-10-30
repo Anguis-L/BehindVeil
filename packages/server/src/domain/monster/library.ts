@@ -141,6 +141,19 @@ export function spawnMonsters(
       // 判定在真实攻击路径上就永远拿不到伤害类型（见 T-M20-11）。
       ...(card.damageType !== undefined ? { damageType: card.damageType } : {}),
       ...(card.cr !== undefined ? { cr: card.cr } : {}),
+      // 以下为 T-M22-05 补齐的数据卡字段。**逐个条件展开**，不要整对象展开
+      // （`...card` 会把 `id`/`createdAt`/`hpExpr`/`source` 这些卡专用字段带进实例，
+      // 且会让实例多出 schema 里没有的属性）。条件展开同时保证了「卡上没有的字段，
+      // 实例上也不出现」——老卡/老存档读回时不会凭空长出属性。
+      ...(card.speedFt !== undefined ? { speedFt: card.speedFt } : {}),
+      ...(card.attacksPerTurn !== undefined ? { attacksPerTurn: card.attacksPerTurn } : {}),
+      ...(card.reachFt !== undefined ? { reachFt: card.reachFt } : {}),
+      ...(card.size !== undefined ? { size: card.size } : {}),
+      ...(card.initiativeBonus !== undefined ? { initiativeBonus: card.initiativeBonus } : {}),
+      ...(card.resistances !== undefined ? { resistances: card.resistances } : {}),
+      ...(card.immunities !== undefined ? { immunities: card.immunities } : {}),
+      ...(card.vulnerabilities !== undefined ? { vulnerabilities: card.vulnerabilities } : {}),
+      ...(card.ranged !== undefined ? { ranged: card.ranged } : {}),
       ...(card.notes !== undefined ? { notes: card.notes } : {}),
       cardId: card.id,
     };

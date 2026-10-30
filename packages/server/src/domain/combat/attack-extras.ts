@@ -97,8 +97,8 @@ export function planAttackWithEnvironment(input: EnvironmentAttackInput): Attack
 
   if (mounted === true) {
     // 规则口径：2024 骑乘不给攻击检定加值（骑乘限制的是坐骑的动作与移动力），
-    // 所以这里只留一条提示，绝不凭空造优势/劣势。
-    extraReasons.push('骑乘中（坐骑动作受控：疾走/撤离/回避）');
+    // 所以这里只留一条占位提示，绝不凭空造优势/劣势。
+    extraReasons.push('骑乘中');
   }
 
   if (extraReasons.length === 0) return result;

@@ -4,7 +4,7 @@ import { useSessionStore } from '../stores/session';
 import { conditionText } from '@behindveil/shared';
 import type {
   Coc7Sheet,
-  Condition,
+  ConditionId,
   Dnd5eAbility,
   Initiative,
   PCSheet,
@@ -13,6 +13,13 @@ import type {
   StateBoardPc,
   StatePatch,
 } from '@behindveil/shared';
+import {
+  CONDITION_OPTIONS,
+  conditionLabelOf,
+  conditionsToSubmit,
+  toConditionRow,
+  type ConditionRow,
+} from '../stateboard-edit';
 
 /**
  * 状态板面板（T-M5-10 / T-M8-07，FR-09/24）：全房可见的场景/事实/PC 状态展示；
@@ -32,14 +39,14 @@ type PcDraft =
       san: number;
       hp: number;
       mp: number;
-      conditions: Condition[];
+      conditions: ConditionRow[];
       resources: Resource[];
     }
   | {
       rulebook: 'dnd5e';
       hpCurrent: number;
       hpMax: number;
-      conditions: Condition[];
+      conditions: ConditionRow[];
       resources: Resource[];
     };
 
@@ -73,8 +80,8 @@ watch(
 );
 
 function pickEditable(pc: StateBoardPc): PcDraft {
-  // 状态条目是对象（v3 FR-39）：逐条浅拷贝，避免草稿与原板共用引用
-  const conditions = pc.conditions.map((c) => ({ ...c }));
+  // 状态条目是对象（v3 FR-39）：逐条转编辑草稿（undefined→空串，输入框好绑定）
+  const conditions = pc.conditions.map((c) => toConditionRow(c));
   if (pc.sheet.rulebook === 'dnd5e') {
     return {
       rulebook: 'dnd5e',
@@ -184,9 +191,13 @@ function removeFact(index: number): void {
   draft.facts.splice(index, 1);
 }
 
-/** 状态条目编辑（FR-39）：标签必填，说明与到期提示选填——到期只是给人看的提示，不做自动解除 */
+/**
+ * 状态条目编辑（FR-39 / T-M21-09）：先选结构化 id（或不选 = 自由文本），
+ * 标签必填；说明、到期提示、来源、持续回合、力竭等级按需填。
+ * 到期只是给人看的提示，不做自动解除（红线：看板不替人做裁决）。
+ */
 function addCondition(memberId: string): void {
-  draft.pcs[memberId]?.conditions.push({ label: '' });
+  draft.pcs[memberId]?.conditions.push({ label: '', id: '' });
 }
 
 function removeCondition(memberId: string, index: number): void {
@@ -225,16 +236,49 @@ function setResourceMeta(
   else res.resetOn = value as ResourceResetOn;
 }
 
-function setConditionField<K extends 'label' | 'note' | 'expiresHint'>(
+/**
+ * 改一行状态草稿的某个字段（T-M21-09）。
+ *
+ * - `id`：来自下拉；选空串 = 自由文本。选中结构化状态时若标签还空着，自动填中文名
+ *   （否则空 label 行会在保存时被过滤，等于白选）。
+ * - `rounds` / `level`：数字输入，空串删键（不自动到期 / 不填等级）。
+ * - 文本字段：空串删键，避免把空串写进落库对象。
+ */
+function setConditionField(
   memberId: string,
   index: number,
-  field: K,
+  field: 'label' | 'id' | 'note' | 'expiresHint' | 'sourceTokenId' | 'rounds' | 'level',
   value: string,
 ): void {
   const cond = draft.pcs[memberId]?.conditions[index];
   if (!cond) return;
-  if (value === '') delete cond[field];
-  else cond[field] = value;
+  if (field === 'label') {
+    cond.label = value;
+    return;
+  }
+  if (field === 'id') {
+    const id = value as ConditionId | '';
+    cond.id = id;
+    if (id !== '' && cond.label.trim() === '') cond.label = conditionLabelOf(id);
+    return;
+  }
+  if (field === 'rounds' || field === 'level') {
+    if (value === '') {
+      delete cond[field];
+      return;
+    }
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) {
+      delete cond[field];
+      return;
+    }
+    cond[field] = Math.trunc(parsed);
+    return;
+  }
+  // note / expiresHint / sourceTokenId：空串删键，有值去首尾空白后写入
+  const trimmed = value.trim();
+  if (trimmed === '') delete cond[field];
+  else cond[field] = trimmed;
 }
 
 function save(): void {
@@ -251,9 +295,7 @@ function save(): void {
           id,
           {
             sheet,
-            conditions: edited
-              ? edited.conditions.filter((c) => c.label.trim() !== '')
-              : pc.conditions,
+            conditions: edited ? conditionsToSubmit(edited.conditions) : pc.conditions,
             resources: edited ? edited.resources.filter((r) => r.name.trim() !== '') : pc.resources,
           },
         ];
@@ -552,6 +594,17 @@ function hpPercent(current: number, max: number): number {
         </div>
         <div v-if="draft.active && draft.pcs[id]" class="bv-board__cond-edit">
           <div v-for="(cond, ci) in draft.pcs[id]!.conditions" :key="ci" class="bv-board__cond-row">
+            <select
+              :value="cond.id ?? ''"
+              class="bv-board__input bv-board__input--cond"
+              title="结构化状态（选「自由文本」则只记名字、不参与规则计算）"
+              @change="setConditionField(id, ci, 'id', ($event.target as HTMLSelectElement).value)"
+            >
+              <option value="">自由文本（无 id）</option>
+              <option v-for="opt in CONDITION_OPTIONS" :key="opt.id" :value="opt.id">
+                {{ opt.label }}
+              </option>
+            </select>
             <input
               :value="cond.label"
               class="bv-board__input bv-board__input--cond"
@@ -572,6 +625,46 @@ function hpPercent(current: number, max: number): number {
                 setConditionField(id, ci, 'expiresHint', ($event.target as HTMLInputElement).value)
               "
             />
+            <template v-if="cond.id">
+              <input
+                :value="cond.rounds ?? ''"
+                class="bv-board__input bv-board__num"
+                type="number"
+                min="0"
+                max="99"
+                placeholder="回合"
+                title="剩余回合（0–99，留空 = 不自动到期）"
+                @input="
+                  setConditionField(id, ci, 'rounds', ($event.target as HTMLInputElement).value)
+                "
+              />
+              <input
+                v-if="cond.id === 'exhaustion'"
+                :value="cond.level ?? ''"
+                class="bv-board__input bv-board__num"
+                type="number"
+                min="1"
+                max="6"
+                placeholder="级"
+                title="力竭等级 1–6"
+                @input="
+                  setConditionField(id, ci, 'level', ($event.target as HTMLInputElement).value)
+                "
+              />
+              <input
+                :value="cond.sourceTokenId ?? ''"
+                class="bv-board__input bv-board__input--cond"
+                placeholder="来源令牌（选填）"
+                @input="
+                  setConditionField(
+                    id,
+                    ci,
+                    'sourceTokenId',
+                    ($event.target as HTMLInputElement).value,
+                  )
+                "
+              />
+            </template>
             <button
               class="bv-board__btn bv-board__btn--ghost"
               title="移除该状态"

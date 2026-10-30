@@ -1,4 +1,5 @@
 import { emptyDeathSaveState, type DeathSaveState } from '@behindveil/shared';
+import type { ParsedRoll } from '../dice/evaluator.js';
 
 /**
  * 死亡与濒死（M19 续作）。
@@ -18,6 +19,19 @@ export type DeathSaveOutcome =
   | { kind: 'stable'; state: DeathSaveState; note: string }
   | { kind: 'dead'; state: DeathSaveState; note: string }
   | { kind: 'revive'; state: DeathSaveState; note: string };
+
+/**
+ * 从一次掷骰结果里取那颗 d20 的**面值**（死亡豁免这类「只看 d20」的判定用）。
+ *
+ * 不能用 `roll.raw`：它是骰式原文（如 "1d20"），`Number("1d20")` 得到 NaN——历史上
+ * 死亡豁免正因此整体失效（永远掷不出 20 复活、也凑不满计数）。`kept[0]` 才是求值后
+ * 保留下来的那颗骰子面值：`1d20` / `2d20kh1`（优势取高）/ `2d20kl1`（劣势取低）
+ * 都只保留这一颗，故一律适用。极端兜底：没有 kept 时退回 total 的整数部分。
+ */
+export function d20FaceOf(roll: ParsedRoll): number {
+  const face = roll.kept[0];
+  return face !== undefined ? Math.trunc(face) : Math.trunc(roll.total);
+}
 
 /**
  * 结算一次死亡豁免（输入 d20 原始面值，不含任何修正——「这个检定与任何属性值无关」）。
