@@ -50,11 +50,21 @@ export interface ActionButtonView {
  * `slots` 缺省表示「这一回合的资源没被追踪」（例如地图上没有该棋子），
  * 此时不拦人——全部给可用，避免界面比服务端更严把人挡住。
  */
+/**
+ * 这些动作**不由 `combat:action` 结算**，因此不该出现在动作按钮里。
+ *
+ * `cast-bonus`（附赠动作施法）：真正施法走 `combat:cast`（它要选法术、环阶、目标）。
+ * 若把这一项也渲染成按钮，玩家点它会「扣掉附赠动作却什么也没发生」——
+ * 这类假按钮比没有按钮更糟，它会让玩家以为功能坏了。
+ * 附赠动作施法的入口在施法面板里（法术按自己的施法时间扣对应的槽）。
+ */
+const NOT_ACTION_BUTTONS: ReadonlySet<ActionKind> = new Set<ActionKind>(['cast-bonus']);
+
 export function actionButtons(
   slots?: TurnSlots,
   options: { incapacitated?: boolean } = {},
 ): ActionButtonView[] {
-  const all = ACTION_KINDS;
+  const all = ACTION_KINDS.filter((kind) => !NOT_ACTION_BUTTONS.has(kind));
   if (options.incapacitated === true) {
     return all.map((kind) => ({
       kind,

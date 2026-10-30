@@ -38,9 +38,19 @@ import {
 describe('actionButtons', () => {
   it('满资源时全部动作可用（14 项标准动作）', () => {
     const list = actionButtons(emptyTurnSlots());
-    expect(list).toHaveLength(ACTION_KINDS.length);
+    // `cast-bonus`（附赠动作施法）刻意不在按钮里：它走 combat:cast（要选法术/环阶/目标），
+    // 渲染成按钮会让玩家「扣掉附赠动作却什么也没发生」。
+    expect(list).toHaveLength(ACTION_KINDS.length - 1);
+    expect(list.some((b) => b.kind === 'cast-bonus')).toBe(false);
     expect(list.every((b) => b.enabled)).toBe(true);
     expect(list.every((b) => b.hint === '')).toBe(true);
+  });
+
+  it('附赠动作施法不出现在动作按钮里（它有自己的入口）', () => {
+    const list = actionButtons(emptyTurnSlots());
+    expect(list.map((b) => b.kind)).not.toContain('cast-bonus');
+    // 但动作表里确实有这一项（服务端按它扣附赠动作槽）
+    expect(ACTION_KINDS).toContain('cast-bonus');
   });
 
   it('动作已用：动作类按钮全部不可用，并给出原因', () => {
