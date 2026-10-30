@@ -1,5 +1,13 @@
-import type { CombatAdvice, CombatSuggestion, Monster, StateBoard } from '@behindveil/shared';
-import type { ClassDefinition } from '@behindveil/shared';
+import type {
+  ClassDefinition,
+  CombatAdvice,
+  CombatSuggestion,
+  Monster,
+  SpellLibrary,
+  StateBoard,
+} from '@behindveil/shared';
+import { SPELL_SLOT_RESOURCE_NAMES } from '@behindveil/shared';
+import { maxSpellLevelFor } from './spells.js';
 
 /**
  * 战斗辅助建议（M16）。
@@ -30,6 +38,14 @@ export interface CombatAdviceInput {
   /** 该 PC 的职业定义（可选：没有就少给职业相关建议） */
   cls?: ClassDefinition;
   inInitiative?: boolean;
+  /**
+   * 法术机制库（M24，可选）：给了就能报出**具体法术名**与剩余法术位，
+   * 而不是「考虑用范围法术」这种念目录的建议。
+   *
+   * 为什么是入参而不是在这里 await：本函数是同步纯函数（可测、无 IO），
+   * 装载数据是调用方的职责——与 `recommend.ts` 的 `spells?:` 同一模式。
+   */
+  spellLibrary?: SpellLibrary;
 }
 
 function hpRatioOf(board: StateBoard, pcKey: string): number {
@@ -45,6 +61,73 @@ function hpRatioOf(board: StateBoard, pcKey: string): number {
 /** 场上还活着的怪物 */
 export function aliveMonsters(board: StateBoard): Monster[] {
   return Object.values(board.monsters ?? {}).filter((m) => m.hp.current > 0);
+}
+
+/** 一条「具名范围法术」建议所需的全部事实 */
+export interface NamedAreaSpell {
+  /** 法术 id（施法事件用它） */
+  id: string;
+  /** 中文名（界面与提示用） */
+  name: string;
+  /** 法术环阶 */
+  level: number;
+  /** 该环阶还剩几个法术位 */
+  remaining: number;
+}
+
+/**
+ * 挑出这个角色**现在真的能施**的范围法术（M24）。
+ *
+ * 判据四条，缺一不可：
+ * 1. 在角色的职业法术列表里（`spell.classes` 含该 classId）
+ * 2. 有 `area`（范围效应）——单体法术不在「打一群」的候选里
+ * 3. 角色等级够（`maxSpellLevelFor`）——不能推荐一个 5 级法师还施不了的法术
+ * 4. 该环阶还有法术位余额（`SPELL_SLOT_RESOURCE_NAMES` 约定名）
+ *
+ * 排序：环阶升序（省位优先）→ 名称。**不按「伤害期望」排**——那需要知道敌人血量与
+ * 抗性，属于越界计算；这里只回答「有哪几道能打」，选哪道是玩家的事。
+ */
+export function namedAreaSpells(
+  board: StateBoard,
+  pcKey: string,
+  library?: SpellLibrary,
+): NamedAreaSpell[] {
+  if (library === undefined) return [];
+  const pc = board.pcs[pcKey];
+  if (pc === undefined || pc.sheet.rulebook !== 'dnd5e') return [];
+  const sheet = pc.sheet;
+  const classId = sheet.classId;
+  if (classId === undefined) return [];
+  const level = sheet.level ?? 1;
+  const maxLevel = maxSpellLevelFor(classId, level);
+
+  const out: NamedAreaSpell[] = [];
+  for (const spell of library.spells) {
+    if (spell.area === undefined) continue;
+    if (!spell.classes.includes(classId)) continue;
+    // 戏法（0 环）也算：不耗位，是最省的清场手段
+    if (spell.level > maxLevel) continue;
+    const slotName = SPELL_SLOT_RESOURCE_NAMES[spell.level];
+    const remaining =
+      spell.level === 0
+        ? Number.POSITIVE_INFINITY
+        : slotName === undefined
+          ? 0
+          : (pc.resources.find((r) => r.name === slotName)?.current ?? 0);
+    if (remaining <= 0) continue;
+    out.push({
+      id: spell.id,
+      name: spell.name,
+      level: spell.level,
+      // 戏法不耗位，报一个大数会让提示看起来像 bug；统一按「不耗位」展示
+      remaining: spell.level === 0 ? 0 : remaining,
+    });
+  }
+
+  return out.sort((a, b) => {
+    if (a.level !== b.level) return a.level - b.level;
+    return a.name.localeCompare(b.name, 'zh');
+  });
 }
 
 /**
@@ -75,7 +158,7 @@ export function dangerOf(
 
 /** 生成战斗建议 */
 export function adviseCombat(input: CombatAdviceInput): CombatAdvice {
-  const { board, pcKey, cls, inInitiative } = input;
+  const { board, pcKey, cls, inInitiative, spellLibrary } = input;
   const pc = board.pcs[pcKey];
   const monsters = aliveMonsters(board);
   const aliveAllies = Object.values(board.pcs).filter((p) => {
@@ -143,14 +226,35 @@ export function adviseCombat(input: CombatAdviceInput): CombatAdvice {
     });
   }
 
-  // ---- 施法者：多敌人时的范围解法 ----
+  // ---- 施法者：多敌人时给出**具名**的范围/控制法术（M24）----
+  // 以前这条只会说「考虑范围/控制法术」，那不是建议，是把规则书目录念一遍。
+  // 现在数据齐了：按学派挑出该角色**真的有法术位**的范围法术，报出名字与剩余位。
   if (cls?.spellcasting && monsters.length >= 3) {
-    suggestions.push({
-      slot: 'action',
-      title: '考虑范围/控制法术而不是单体伤害',
-      reason: `敌人有 ${monsters.length} 个，一个控制或范围法术能同时影响多个目标，比单点输出更值`,
-      priority: 'normal',
-    });
+    const named = namedAreaSpells(board, pcKey, spellLibrary);
+    if (named.length > 0) {
+      const top = named[0]!;
+      suggestions.push({
+        slot: 'action',
+        title: `用 ${top.name}（${top.level} 环，剩 ${top.remaining} 位）打这一群`,
+        reason:
+          `敌人有 ${monsters.length} 个，${top.name} 是范围法术，一个动作能同时影响多个目标；` +
+          `你现在还有 ${top.remaining} 个${top.level} 环法术位` +
+          (named.length > 1
+            ? `（备选：${named
+                .slice(1, 3)
+                .map((n) => n.name)
+                .join('、')}）`
+            : ''),
+        priority: 'high',
+      });
+    } else {
+      suggestions.push({
+        slot: 'action',
+        title: '考虑范围/控制法术而不是单体伤害',
+        reason: `敌人有 ${monsters.length} 个，一个控制或范围法术能同时影响多个目标，比单点输出更值（你没有可用的范围法术位，或职业表里没有范围法术）`,
+        priority: 'normal',
+      });
+    }
   }
 
   // ---- 挨打风险（有怪物且知道 AC 时）----

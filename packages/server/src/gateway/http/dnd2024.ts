@@ -337,11 +337,15 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
       sheet.rulebook === 'dnd5e' && sheet.classId !== undefined
         ? data.classes.get(sheet.classId)
         : undefined;
+    // 法术机制库（M24）：有它才能给出**具体法术名**与剩余法术位，
+    // 而不是「考虑用范围法术」这种念目录的建议。缺失时退回旧文案，不影响接口可用性。
+    const spellLibrary = (await loadSpellLibrary(layout)) ?? undefined;
     return adviseCombat({
       board: effectiveBoard,
       pcKey: parsed.data.pcKey,
       ...(cls ? { cls } : {}),
       inInitiative: (board.scene.initiative?.order.length ?? 0) > 0,
+      ...(spellLibrary !== undefined ? { spellLibrary } : {}),
     });
   });
 }

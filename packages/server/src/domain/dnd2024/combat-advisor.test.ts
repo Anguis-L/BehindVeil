@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { ClassDefinition, Monster, StateBoard } from '@behindveil/shared';
+import type { ClassDefinition, Monster, Spell, SpellLibrary, StateBoard } from '@behindveil/shared';
 import {
   adviseCombat,
   aliveMonsters,
   dangerOf,
   hitChanceHint,
+  namedAreaSpells,
   pickFocusTarget,
 } from './combat-advisor.js';
 
@@ -236,6 +237,167 @@ describe('adviseCombat', () => {
     );
     const advice = adviseCombat({ board: b, pcKey: 'm1', cls: FIGHTER_CLASS, inInitiative: true });
     for (const s of advice.suggestions) expect(s.reason.length).toBeGreaterThan(4);
+  });
+});
+
+describe('namedAreaSpells（M24：具名范围法术建议）', () => {
+  /** 一道范围法术夹具 */
+  function areaSpell(over: Partial<Spell> = {}): Spell {
+    return {
+      id: 'fireball',
+      name: '火球术',
+      enName: 'Fireball',
+      level: 3,
+      school: '塑能',
+      classes: ['wizard', 'sorcerer'],
+      castingTime: { kind: 'action', text: '动作' },
+      range: { kind: 'ranged', ft: 150, text: '150尺' },
+      components: { v: true, s: true, m: true },
+      duration: { concentration: false, text: '立即' },
+      ritual: false,
+      resolution: 'save',
+      save: { ability: 'dex', halfOnSuccess: true },
+      damage: { expr: '8d6', type: 'fire' },
+      area: { shape: 'sphere', ft: 20, originIncluded: true },
+      targeting: 'point',
+      reviewed: true,
+      ...over,
+    };
+  }
+
+  function wizardPc(level: number, slots: Array<[string, number]>): StateBoard['pcs'][string] {
+    return {
+      sheet: {
+        rulebook: 'dnd5e',
+        playerName: '法师',
+        occupation: '',
+        abilities: { str: 8, dex: 12, con: 12, int: 16, wis: 10, cha: 8 },
+        proficiencyBonus: 2,
+        ac: 12,
+        hp: { max: 20, current: 20 },
+        proficientSkills: [],
+        proficientSaves: [],
+        classId: 'wizard',
+        level,
+      },
+      conditions: [],
+      resources: slots.map(([name, current]) => ({
+        name,
+        current,
+        max: 4,
+        resetOn: 'long_rest',
+      })),
+    } as StateBoard['pcs'][string];
+  }
+
+  const library = (...spells: Spell[]): SpellLibrary => ({
+    source: 'test',
+    generatedAt: '',
+    spells,
+  });
+
+  it('挑出有法术位、等级够、属于本职业的范围法术', () => {
+    const b = board({ w: wizardPc(5, [['三环法术位', 2]]) }, {});
+    const named = namedAreaSpells(b, 'w', library(areaSpell()));
+    expect(named).toHaveLength(1);
+    expect(named[0]).toMatchObject({ id: 'fireball', name: '火球术', level: 3, remaining: 2 });
+  });
+
+  it('没有该环法术位 → 不推荐（不能推荐一个施不出来的法术）', () => {
+    const b = board({ w: wizardPc(5, [['一环法术位', 4]]) }, {});
+    expect(namedAreaSpells(b, 'w', library(areaSpell()))).toEqual([]);
+  });
+
+  it('等级不够 → 不推荐', () => {
+    const b = board({ w: wizardPc(2, [['三环法术位', 2]]) }, {});
+    expect(namedAreaSpells(b, 'w', library(areaSpell()))).toEqual([]);
+  });
+
+  it('不是本职业的法术 → 不推荐', () => {
+    const b = board({ w: wizardPc(5, [['三环法术位', 2]]) }, {});
+    const clericOnly = areaSpell({ classes: ['druid'] });
+    expect(namedAreaSpells(b, 'w', library(clericOnly))).toEqual([]);
+  });
+
+  it('单体法术（无 area）不进候选', () => {
+    const b = board({ w: wizardPc(5, [['三环法术位', 2]]) }, {});
+    const single = areaSpell({ area: undefined, name: '魔法飞弹', id: 'magic-missile' });
+    expect(namedAreaSpells(b, 'w', library(single))).toEqual([]);
+  });
+
+  it('戏法范围法术不耗位，永远可用（remaining 记 0 表示不耗位）', () => {
+    const b = board({ w: wizardPc(1, []) }, {});
+    const cantrip = areaSpell({
+      id: 'thunderclap',
+      name: '雷鸣击',
+      level: 0,
+      area: { shape: 'sphere', ft: 5, originIncluded: true },
+    });
+    const named = namedAreaSpells(b, 'w', library(cantrip));
+    expect(named).toHaveLength(1);
+    expect(named[0]!.remaining).toBe(0);
+  });
+
+  it('按环阶升序排（省位优先）', () => {
+    const b = board(
+      {
+        w: wizardPc(9, [
+          ['三环法术位', 1],
+          ['一环法术位', 2],
+        ]),
+      },
+      {},
+    );
+    const low = areaSpell({ id: 'burning-hands', name: '燃烧之手', level: 1 });
+    const high = areaSpell({ id: 'fireball', name: '火球术', level: 3 });
+    const named = namedAreaSpells(b, 'w', library(high, low));
+    expect(named.map((n) => n.level)).toEqual([1, 3]);
+  });
+
+  it('没有法术库 → 空数组（退回旧文案，不崩）', () => {
+    const b = board({ w: wizardPc(5, [['三环法术位', 2]]) }, {});
+    expect(namedAreaSpells(b, 'w', undefined)).toEqual([]);
+  });
+
+  it('非 5e 卡 / 没填职业 → 空数组', () => {
+    const b = board({ w: wizardPc(5, [['三环法术位', 2]]) }, {});
+    expect(namedAreaSpells(b, '不存在', library(areaSpell()))).toEqual([]);
+  });
+
+  it('多敌人时建议里出现**具体法术名**（不是「考虑范围法术」）', () => {
+    const b = board(
+      { w: wizardPc(5, [['三环法术位', 2]]) },
+      { g1: monster({ id: 'g1' }), g2: monster({ id: 'g2' }), g3: monster({ id: 'g3' }) },
+    );
+    const advice = adviseCombat({
+      board: b,
+      pcKey: 'w',
+      cls: WIZARD_CLASS,
+      spellLibrary: library(areaSpell()),
+    });
+    const spellSuggestion = advice.suggestions.find((s) => s.title.includes('火球术'));
+    expect(
+      spellSuggestion,
+      `建议：${advice.suggestions.map((s) => s.title).join(' / ')}`,
+    ).toBeDefined();
+    expect(spellSuggestion!.title).toContain('剩 2 位');
+    expect(spellSuggestion!.priority).toBe('high');
+  });
+
+  it('没有可用范围法术时退回旧文案（并说明原因）', () => {
+    const b = board(
+      { w: wizardPc(5, [['一环法术位', 4]]) },
+      { g1: monster({ id: 'g1' }), g2: monster({ id: 'g2' }), g3: monster({ id: 'g3' }) },
+    );
+    const advice = adviseCombat({
+      board: b,
+      pcKey: 'w',
+      cls: WIZARD_CLASS,
+      spellLibrary: library(areaSpell()),
+    });
+    const fallback = advice.suggestions.find((s) => s.title.includes('范围/控制法术'));
+    expect(fallback).toBeDefined();
+    expect(fallback!.reason).toContain('没有可用的范围法术位');
   });
 });
 
