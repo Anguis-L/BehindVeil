@@ -2449,6 +2449,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       }
 
       // ⑤ 解析施法（纯函数，不掷骰）
+      // 反应法术的触发事件**只认 Host 给的**：玩家不能自己声明「我刚被命中」，
+      // 否则等于白送一次护盾术。非 Host 传了也一律忽略。
+      const reactionEvent = isHost ? data.reactionEvent : undefined;
       const resolution = resolveCast({
         spell,
         caster: {
@@ -2467,6 +2470,8 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         ...(spell.area !== undefined ? { area: spell.area } : {}),
         ...(areaTargetCount !== undefined ? { areaTargetCount } : {}),
         distanceFt,
+        ...(reactionEvent !== undefined ? { reactionEvent } : {}),
+        ...(slotsNow?.reactionUsed === true ? { reactionUsed: true } : {}),
       });
       if (resolution.blocked !== undefined) {
         failure = { message: resolution.blocked };
@@ -2476,10 +2481,15 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       // ⑥ 先记账落板：动作槽 + 法术位 + 专注（都在掷骰之前）
       const notes: string[] = [...resolution.steps];
       let tokensNext = map.tokens;
-      // 施法时间决定消耗哪个槽：动作 → magic，附赠动作 → cast-bonus（M24）。
-      // 归错槽会让 35 条附赠动作法术既浪费动作、又永远用不掉附赠动作。
+      // 施法时间决定消耗哪个槽（M24）：
+      //   动作 → magic；附赠动作 → cast-bonus；反应 → spendTokenReaction（独立槽）。
+      // 归错槽会让 35 条附赠动作法术既浪费动作、又永远用不掉附赠动作；
+      // 反应法术扣动作槽则等于「用动作换了一次反应」，两边的账都是错的。
+      const isReactionSpell = spell.castingTime.kind === 'reaction';
       const spellActionKind = spell.castingTime.kind === 'bonus' ? 'cast-bonus' : 'magic';
-      const spent = spendTokenAction(casterToken, spellActionKind, casterConditions);
+      const spent = isReactionSpell
+        ? spendTokenReaction(casterToken, casterConditions)
+        : spendTokenAction(casterToken, spellActionKind, casterConditions);
       if (!spent.ok) {
         failure = { message: spent.message };
         return;

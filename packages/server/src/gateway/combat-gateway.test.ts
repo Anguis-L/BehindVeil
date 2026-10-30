@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -124,10 +124,37 @@ function ackOf<T>(sock: Socket, event: string, payload: unknown): Promise<AckSha
   });
 }
 
+/**
+ * 把仓库里的法术数据拷进测试用的临时 data 目录（M24）。
+ *
+ * 只拷这次用得到的两个文件：`mechanics.json`（法术机制库）与 `spell-slots.json`（法术位表）。
+ * 不拷整个 examples/ 是为了让这个测试保持快——它只需要「护盾术存在且能被结算」。
+ */
+async function seedDnd2024(): Promise<void> {
+  const src = path.join(process.cwd(), 'examples', 'dnd2024');
+  const dst = path.join(dir, 'dnd2024');
+  await mkdir(path.join(dst, 'spells'), { recursive: true });
+  await copyFile(
+    path.join(src, 'spells', 'mechanics.json'),
+    path.join(dst, 'spells', 'mechanics.json'),
+  );
+  await copyFile(path.join(src, 'spell-slots.json'), path.join(dst, 'spell-slots.json'));
+  // 职业数据（施法属性解析要用）：整个 classes 目录一起拷
+  await mkdir(path.join(dst, 'classes'), { recursive: true });
+  for (const f of await readdir(path.join(src, 'classes'))) {
+    if (f.endsWith('.json')) {
+      await copyFile(path.join(src, 'classes', f), path.join(dst, 'classes', f));
+    }
+  }
+}
+
 beforeAll(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'bv-combat-'));
   layout = createDataLayout(dir);
   await writeModule();
+  // 法术数据（M24）：反应法术用例需要 mechanics.json 与 spell-slots.json，
+  // 否则 combat:cast 会因「法术数据未装载」失败，测不到真正要测的东西。
+  await seedDnd2024();
   app = Fastify({ logger: false });
   registerModuleRoutes(app, { layout, adminToken: undefined });
   registerRoomRoutes(app, { layout, adminToken: undefined });
@@ -2517,6 +2544,160 @@ describe('专注被打断（M24）', () => {
       expect(dc).toBeGreaterThanOrEqual(10);
       expect(dc).toBeLessThanOrEqual(30);
     }
+    ctx.sock.close();
+  });
+});
+
+/**
+ * 反应法术走网关（M24）。
+ *
+ * 规则书里反应法术只在**触发条件满足时**可用。这一组测的是网关侧的两条红线：
+ * 1. 玩家不能自己声明触发条件（否则随时白送一次护盾术）
+ * 2. 触发条件不匹配时明确拒绝，而不是当普通法术结算
+ *
+ * 触发条件本身的判定在 domain/combat/reaction.test.ts。
+ */
+describe('反应法术（M24）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  interface CastAck {
+    ok?: boolean;
+    message?: string;
+    result?: { spell: string; slotLevelUsed: number; steps: string[] };
+  }
+
+  function castAck(sock: Socket, payload: unknown): Promise<CastAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (sock as unknown as { emit: (e: string, p: unknown, cb: (r: CastAck) => void) => void }).emit(
+        'combat:cast',
+        payload,
+        (resp: CastAck) => {
+          clearTimeout(timer);
+          resolve(resp ?? {});
+        },
+      );
+    });
+  }
+
+  /** 把 PC 改成有法术位的法师（护盾术是一环法术） */
+  async function makeWizardWithSlot(ctx: Ctx): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        pcs: Record<string, { sheet: Record<string, unknown>; conditions: unknown[] }>;
+      };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            sheet: {
+              ...pc.sheet,
+              classId: 'wizard',
+              level: 5,
+              abilities: { str: 10, dex: 12, con: 14, int: 16, wis: 10, cha: 8 },
+            },
+            conditions: pc.conditions,
+            resources: [{ name: '一环法术位', current: 2, max: 2, resetOn: 'long_rest' }],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  it('玩家不能自己声明触发条件：没给事件时拒绝（否则等于白送护盾术）', async () => {
+    const ctx = await setupCombat('反应房1');
+    await makeWizardWithSlot(ctx);
+
+    const res = await castAck(ctx.sock, { spell: 'shield', slotLevel: 1 });
+    // Host 在场不传 reactionEvent → 也拒绝：触发条件是事实，不是声明
+    expect(res.ok).toBe(false);
+    expect(String(res.message)).toContain('反应');
+    expect(String(res.message)).toContain('触发条件');
+    ctx.sock.close();
+  });
+
+  it('Host 给出匹配的触发事件时，护盾术可以施放', async () => {
+    const ctx = await setupCombat('反应房2');
+    await makeWizardWithSlot(ctx);
+
+    const res = await castAck(ctx.sock, {
+      spell: 'shield',
+      slotLevel: 1,
+      reactionEvent: { event: 'hit-by-attack' },
+    });
+    expect(res.ok, `msg=${String(res.message ?? '')}`).toBe(true);
+    expect(res.result?.spell).toBe('护盾术');
+    // 反应法术扣反应槽，不扣动作槽
+    expect(res.result?.steps.join()).toContain('反应触发');
+    ctx.sock.close();
+  });
+
+  it('触发事件不匹配时拒绝（不能用护盾术应付坠落）', async () => {
+    const ctx = await setupCombat('反应房3');
+    await makeWizardWithSlot(ctx);
+
+    const res = await castAck(ctx.sock, {
+      spell: 'shield',
+      slotLevel: 1,
+      reactionEvent: { event: 'falling' },
+    });
+    expect(res.ok).toBe(false);
+    expect(String(res.message)).toContain('只能在');
+    ctx.sock.close();
+  });
+
+  it('反应法术消耗反应槽：施放后反应槽被置为已用', async () => {
+    const ctx = await setupCombat('反应房4');
+    await makeWizardWithSlot(ctx);
+
+    const first = await castAck(ctx.sock, {
+      spell: 'shield',
+      slotLevel: 1,
+      reactionEvent: { event: 'hit-by-attack' },
+    });
+    expect(first.ok, `msg=${String(first.message ?? '')}`).toBe(true);
+    await sleep(400);
+
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        map: {
+          tokens: Array<{ id: string; slots?: { reactionUsed?: boolean; actionUsed?: boolean } }>;
+        };
+      };
+    };
+    const token = st.stateBoard.map.tokens.find((t) => t.id === `pc:${ctx.memberId}`);
+    // 关键：反应被消耗，而**动作槽没被动过**——反应法术扣错槽正是这条要防的
+    expect(token?.slots?.reactionUsed).toBe(true);
+    expect(token?.slots?.actionUsed).toBe(false);
+    ctx.sock.close();
+  });
+
+  it('反应法术仍受「每回合至多一个法术位」限制（它也消耗法术位）', async () => {
+    const ctx = await setupCombat('反应房5');
+    await makeWizardWithSlot(ctx);
+
+    const first = await castAck(ctx.sock, {
+      spell: 'shield',
+      slotLevel: 1,
+      reactionEvent: { event: 'hit-by-attack' },
+    });
+    expect(first.ok).toBe(true);
+    await sleep(400);
+
+    // 第二次：先撞上「每回合一个法术位」那条（它比反应槽更前置），这也是对的——
+    // 规则书那条限速针对的是「通过施法消耗法术位」，反应施法同样消耗法术位。
+    const second = await castAck(ctx.sock, {
+      spell: 'shield',
+      slotLevel: 1,
+      reactionEvent: { event: 'hit-by-attack' },
+    });
+    expect(second.ok).toBe(false);
+    expect(String(second.message)).toMatch(/每回合/);
     ctx.sock.close();
   });
 });

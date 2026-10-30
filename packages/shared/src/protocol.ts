@@ -341,6 +341,30 @@ export const CombatCastSchema = z.object({
     .optional(),
   /** 锥状/线状法术的方向（弧度，0 = 向右）；缺省 0 */
   directionRad: z.number().min(-Math.PI).max(Math.PI).optional(),
+  /**
+   * 反应法术的触发事件（M24，仅反应法术需要）。
+   *
+   * **只接受 Host/副 Host 提供**：触发条件是「刚刚发生了什么」的事实，
+   * 若允许玩家自己声明，等于可以随时声称「我刚被命中」白送一次护盾术。
+   * 玩家施放反应法术时必须由 Host 在真实动作发生后把事件带过来。
+   */
+  reactionEvent: z
+    .object({
+      event: z.enum([
+        'hit-by-attack',
+        'targeted-by-magic-missile',
+        'damaged-by-visible-creature',
+        'falling',
+        'creature-casts-spell',
+      ]),
+      /** 事件涉及者的令牌 id */
+      subjectTokenId: z.string().min(1).max(80).optional(),
+      /** 施法者与事件涉及者的距离（尺） */
+      distanceFt: z.number().int().min(0).max(10_000).optional(),
+      /** 施法者是否看得见事件涉及者 */
+      visible: z.boolean().optional(),
+    })
+    .optional(),
 });
 export type CombatCastPayload = z.infer<typeof CombatCastSchema>;
 
