@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BattleMapState, Monster, StateBoard } from '@behindveil/shared';
+import type { BattleMapState, Monster, PcWeapon, StateBoard } from '@behindveil/shared';
 import {
   DEFAULT_REACH_FT,
   armorClassOf,
@@ -7,6 +7,7 @@ import {
   damageExprOf,
   opportunityAttackers,
   opportunityPreview,
+  weaponOf,
 } from './opportunity.js';
 
 /**
@@ -290,5 +291,85 @@ describe('opportunityPreview', () => {
     });
     expect(lines[0]).toContain('地精');
     expect(lines[0]).toContain('攻击 +4');
+  });
+});
+
+/**
+ * 武器数据（M20 / T-M20-13）。
+ *
+ * 没有武器清单时沿用旧口径（力/敏取高 + 熟练、伤害 `1d8`+力量）——这组回归钉保证旧卡零变化；
+ * 有清单时射程与伤害类型才有来源，抗性与「远程超程劣势」才可能被触发。
+ */
+describe('weaponOf / 武器驱动的攻击数据（T-M20-13）', () => {
+  const melee: PcWeapon = { name: '长剑', damageExpr: '1d8+3', damageType: 'slashing' };
+  const bow: PcWeapon = {
+    name: '短弓',
+    damageExpr: '1d6+1',
+    damageType: 'piercing',
+    rangeFt: { normalFt: 20, longFt: 80 },
+  };
+
+  function withWeapons(weapons: PcWeapon[], equippedWeapon?: string): StateBoard {
+    return boardWith({
+      pcs: {
+        m1: {
+          sheet: {
+            ...FIGHTER,
+            weapons,
+            ...(equippedWeapon !== undefined ? { equippedWeapon } : {}),
+          },
+          conditions: [],
+          resources: [],
+        },
+      },
+    });
+  }
+
+  it('没有武器清单时 weaponOf 返回 undefined（旧卡零迁移）', () => {
+    expect(weaponOf(boardWith(), 'pc:m1')).toBeUndefined();
+  });
+
+  it('怪物没有武器', () => {
+    expect(weaponOf(boardWith(), 'mon:g1')).toBeUndefined();
+  });
+
+  it('近战武器用力量：攻击 +5，伤害取武器骰式', () => {
+    const b = withWeapons([melee]);
+    expect(weaponOf(b, 'pc:m1')?.name).toBe('长剑');
+    expect(attackBonusOf(b, 'pc:m1')).toBe(5); // 力量 +3 + 熟练 2
+    expect(damageExprOf(b, 'pc:m1')).toBe('1d8+3');
+  });
+
+  it('远程武器默认用敏捷：攻击 +3', () => {
+    const b = withWeapons([bow]);
+    expect(attackBonusOf(b, 'pc:m1')).toBe(3); // 敏捷 +1 + 熟练 2
+    expect(damageExprOf(b, 'pc:m1')).toBe('1d6+1');
+  });
+
+  it('equippedWeapon 按名字选中（两件武器时）', () => {
+    const b = withWeapons([melee, bow], '短弓');
+    expect(weaponOf(b, 'pc:m1')?.name).toBe('短弓');
+    expect(attackBonusOf(b, 'pc:m1')).toBe(3);
+  });
+
+  it('equippedWeapon 指向不存在的武器时回落到第一件', () => {
+    expect(weaponOf(withWeapons([melee, bow], '不存在的武器'), 'pc:m1')?.name).toBe('长剑');
+  });
+
+  it('ability 显式覆盖（灵巧武器用敏捷）', () => {
+    const dagger: PcWeapon = {
+      name: '匕首',
+      damageExpr: '1d4+1',
+      damageType: 'piercing',
+      ability: 'dex',
+    };
+    expect(attackBonusOf(withWeapons([dagger]), 'pc:m1')).toBe(3);
+  });
+
+  it('旧口径在无清单时仍是「力/敏取高」，不是只用力量', () => {
+    const dexier = { ...FIGHTER, abilities: { ...FIGHTER.abilities, str: 8, dex: 18 } };
+    const b = boardWith({ pcs: { m1: { sheet: dexier, conditions: [], resources: [] } } });
+    // 敏捷 18 → +4，熟练 +2 → +6
+    expect(attackBonusOf(b, 'pc:m1')).toBe(6);
   });
 });

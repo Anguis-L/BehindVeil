@@ -84,9 +84,8 @@ import {
 } from '../domain/battlemap/opportunity.js';
 import type { LlmAdapter } from '../domain/llm.js';
 import { applyStatePatch, readStateBoard, saveStateBoard } from '../domain/stateboard/board.js';
+import { planDamage } from '../domain/stateboard/damage-apply.js';
 import {
-  hpPatch,
-  monsterHpPatch,
   narrativePatch,
   resourcePatch,
   sanityLossPatch,
@@ -117,6 +116,7 @@ import type {
   RoomJoinPayload,
   SessionStartPayload,
   StateBoard,
+  StatePatch,
   StateUpdatePayload,
 } from '@behindveil/shared';
 
@@ -511,6 +511,30 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     const board = await readStateBoard(layout, roomId, sessionId);
     stateBoards.set(sessionId, board);
     return board;
+  }
+
+  /**
+   * 落板助手（T-M20-02）：把「乐观锁 → 内存态 → 原子落盘 → 全员广播」收敛成一处。
+   * 原先四个伤害/治疗源（KP 回合、借机、陷阱、AI 指令）各自抄了一遍这段。
+   *
+   * 成功返回新板；版本冲突（E-ST-01）时广播最新板并返回 null——**不吞掉失败信号**，
+   * 由调用方决定是否额外告警（AI 指令那处冲突时要 alert 副 Host）。
+   */
+  async function commitBoard(
+    roomId: string,
+    sessionId: string,
+    board: StateBoard,
+    patch: StatePatch,
+  ): Promise<StateBoard | null> {
+    const lock = applyStatePatch(board, patch, board.version);
+    if (!lock.ok) {
+      emitChecked(io.to(`room:${roomId}`), 'state:broadcast', { stateBoard: lock.current });
+      return null;
+    }
+    stateBoards.set(sessionId, lock.next);
+    await saveStateBoard(layout, roomId, sessionId, lock.next);
+    emitChecked(io.to(`room:${roomId}`), 'state:broadcast', { stateBoard: lock.next });
+    return lock.next;
   }
 
   function buildMessage(sessionId: string, appendable: AppendableMessage, seq: number): Message {
@@ -1301,23 +1325,15 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
           // 规则书：豁免成功则伤害减半（向下取整）。halfOnSuccess 未标记时成功即完全躲开。
           const appliedAmt = passed ? Math.floor(dmg.total / 2) : dmg.total;
           const effRoll = { ...dmg, total: appliedAmt };
-          const pc = mapLock.next.pcs[key];
-          if (pc !== undefined && pc.sheet.rulebook === 'dnd5e') {
-            const patched = hpPatch(mapLock.next, key, 'damage', effRoll);
-            if (patched.ok) {
-              const damageLock = applyStatePatch(mapLock.next, patched.patch, mapLock.next.version);
-              if (damageLock.ok) {
-                stateBoards.set(sessionId, damageLock.next);
-                await saveStateBoard(layout, me.roomId, sessionId, damageLock.next);
-                emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
-                  stateBoard: damageLock.next,
-                });
-                noticeParts.push(
-                  passed
-                    ? `豁免成功：半伤 ${appliedAmt} 点（掷出 ${dmg.total}）`
-                    : `受到 ${dmg.total} 点伤害`,
-                );
-              }
+          const planned = planDamage(mapLock.next, data.tokenId, 'damage', effRoll);
+          if (planned.ok) {
+            const nextBoard = await commitBoard(me.roomId, sessionId, mapLock.next, planned.patch);
+            if (nextBoard !== null) {
+              noticeParts.push(
+                passed
+                  ? `豁免成功：半伤 ${appliedAmt} 点（掷出 ${dmg.total}）`
+                  : `受到 ${dmg.total} 点伤害`,
+              );
             }
           }
         }
@@ -1872,40 +1888,17 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
               roll: dmgDice,
               hidden: false,
             });
-            if (targetId.startsWith('pc:')) {
-              const key = targetId.slice('pc:'.length);
-              const pc = board.pcs[key];
-              if (pc !== undefined && pc.sheet.rulebook === 'dnd5e') {
-                const patched = hpPatch(board, key, 'damage', dmg);
-                if (patched.ok) {
-                  const lock = applyStatePatch(board, patched.patch, board.version);
-                  if (lock.ok) {
-                    board = lock.next;
-                    stateBoards.set(sessionId, board);
-                    await saveStateBoard(layout, me.roomId, sessionId, board);
-                    emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
-                      stateBoard: board,
-                    });
-                    const after = board.pcs[key]?.sheet;
-                    const left =
-                      after !== undefined && after.rulebook === 'dnd5e' ? after.hp.current : 0;
-                    notes.push(`造成 ${patched.applied} 点伤害（剩余 ${left}）`);
-                  }
-                }
-              }
-            } else {
-              const patched = monsterHpPatch(board, targetId, 'damage', dmg);
-              if (patched.ok) {
-                const lock = applyStatePatch(board, patched.patch, board.version);
-                if (lock.ok) {
-                  board = lock.next;
-                  stateBoards.set(sessionId, board);
-                  await saveStateBoard(layout, me.roomId, sessionId, board);
-                  emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', {
-                    stateBoard: board,
-                  });
-                  notes.push(`造成 ${dmg.total} 点伤害（${patched.before}→${patched.after}）`);
-                }
+            // 掉血统一走 planDamage（PC/怪物分流）+ commitBoard（乐观锁+落盘+广播）。
+            const planned = planDamage(board, targetId, 'damage', dmg);
+            if (planned.ok) {
+              const nextBoard = await commitBoard(me.roomId, sessionId, board, planned.patch);
+              if (nextBoard !== null) {
+                board = nextBoard;
+                notes.push(
+                  planned.target === 'pc'
+                    ? `造成 ${planned.applied} 点伤害（剩余 ${planned.after}）`
+                    : `造成 ${dmg.total} 点伤害（${planned.before}→${planned.after}）`,
+                );
               }
             }
           }
@@ -2195,7 +2188,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
    * 结算借机攻击（M17）。
    *
    * 攻击与伤害都由服务端掷（与玩家掷骰同一条审计通道）。已倒下的敌人不再出手；
-   * 命中后按目标类型分别走 hpPatch / monsterHpPatch 扣血。
+   * 命中后走 planDamage（按令牌前缀分流 PC/怪物）扣血。
    */
   async function resolveOpportunityAttacks(
     roomId: string,
@@ -2250,33 +2243,19 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         hidden: false,
       });
 
-      if (moverId.startsWith('mon:')) {
-        const monId = moverId.slice('mon:'.length);
-        const patched = monsterHpPatch(current, `mon:${monId}`, 'damage', dmg);
-        if (patched.ok) {
-          const lock = applyStatePatch(current, patched.patch, current.version);
-          if (lock.ok) {
-            current = lock.next;
-            notes.push(`受到 ${dmg.total} 点伤害（${patched.before}→${patched.after}）`);
-          }
-        }
-      } else {
-        const key = moverId.slice('pc:'.length);
-        const pc = current.pcs[key];
-        if (pc !== undefined && pc.sheet.rulebook === 'dnd5e') {
-          const patched = hpPatch(current, key, 'damage', dmg);
-          if (patched.ok) {
-            const lock = applyStatePatch(current, patched.patch, current.version);
-            if (lock.ok) {
-              const sheetAfter = lock.next.pcs[key]?.sheet;
-              const hpLeft =
-                sheetAfter !== undefined && sheetAfter.rulebook === 'dnd5e'
-                  ? sheetAfter.hp.current
-                  : 0;
-              current = lock.next;
-              notes.push(`受到 ${patched.applied} 点伤害（剩余 ${hpLeft}）`);
-            }
-          }
+      // 掉血统一走 planDamage（PC/怪物分流）。借机攻击沿用原行为：循环内只在内存里
+      // 累加（不落盘不广播），整轮结束后统一落盘广播一次——所以这里不调 commitBoard，
+      // 否则 N 次攻击会变成 N 次落盘/广播（广播次数会变）。
+      const planned = planDamage(current, moverId, 'damage', dmg);
+      if (planned.ok) {
+        const lock = applyStatePatch(current, planned.patch, current.version);
+        if (lock.ok) {
+          current = lock.next;
+          notes.push(
+            planned.target === 'monster'
+              ? `受到 ${dmg.total} 点伤害（${planned.before}→${planned.after}）`
+              : `受到 ${planned.applied} 点伤害（剩余 ${planned.after}）`,
+          );
         }
       }
     }
@@ -2573,48 +2552,24 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
               let applied: { before: number; after: number } | null = null;
               await enqueue(roomId, async () => {
                 const board = await boardFor(roomId, sessionId);
-
-                // 怪物掉血（M15）：key 形如 mon:<id>，与 PC 分支分开处理
-                if (key.startsWith('mon:')) {
-                  const monsterPatch = monsterHpPatch(board, key, kind, roll);
-                  if (!monsterPatch.ok) return;
-                  const lock = applyStatePatch(board, monsterPatch.patch, board.version);
-                  if (!lock.ok) {
-                    emitChecked(io.to(`room:${roomId}`), 'state:broadcast', {
-                      stateBoard: lock.current,
-                    });
-                    return;
+                // 落血统一走 planDamage（PC/怪物分流）+ commitBoard（乐观锁+落盘+广播）。
+                const planned = planDamage(board, key, kind, roll);
+                if (!planned.ok) return;
+                const next = await commitBoard(roomId, sessionId, board, planned.patch);
+                if (next === null) {
+                  // 版本冲突：PC 掉血要告警副 Host（原怪物分支只广播不告警，这里保持一致）。
+                  if (planned.target === 'pc') {
+                    for (const socketId of alertTargets()) {
+                      emitError(
+                        io.to(socketId),
+                        'E-ST-01',
+                        '引擎写状态板时版本冲突，本次效果未落盘',
+                      );
+                    }
                   }
-                  stateBoards.set(sessionId, lock.next);
-                  await saveStateBoard(layout, roomId, sessionId, lock.next);
-                  emitChecked(io.to(`room:${roomId}`), 'state:broadcast', {
-                    stateBoard: lock.next,
-                  });
-                  applied = { before: monsterPatch.before, after: monsterPatch.after };
                   return;
                 }
-
-                const produced = hpPatch(board, key, kind, roll);
-                if (!produced.ok) return;
-                const pc = board.pcs[key];
-                if (!pc || pc.sheet.rulebook !== 'dnd5e') return;
-                const lock = applyStatePatch(board, produced.patch, board.version);
-                if (!lock.ok) {
-                  for (const socketId of alertTargets()) {
-                    emitError(io.to(socketId), 'E-ST-01', '引擎写状态板时版本冲突，本次效果未落盘');
-                  }
-                  emitChecked(io.to(`room:${roomId}`), 'state:broadcast', {
-                    stateBoard: lock.current,
-                  });
-                  return;
-                }
-                const before = pc.sheet.hp.current;
-                const after = lock.next.pcs[key]?.sheet;
-                if (!after || after.rulebook !== 'dnd5e') return;
-                stateBoards.set(sessionId, lock.next);
-                await saveStateBoard(layout, roomId, sessionId, lock.next);
-                emitChecked(io.to(`room:${roomId}`), 'state:broadcast', { stateBoard: lock.next });
-                applied = { before, after: after.hp.current };
+                applied = { before: planned.before, after: planned.after };
               });
               return applied;
             },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BattleMapState, Monster, StateBoard } from '@behindveil/shared';
+import type { BattleMapState, ConditionState, Monster, StateBoard } from '@behindveil/shared';
 import { buildCombatSituation } from './assessment.js';
 import { chooseOption, generateOptions, stepAway, stepToward } from './tactics.js';
 
@@ -12,7 +12,9 @@ import { chooseOption, generateOptions, stepAway, stepToward } from './tactics.j
 
 const GRID = { cols: 12, rows: 8, ftPerCell: 5 };
 
-function mapWith(tokens: Array<{ id: string; col: number; row: number }>): BattleMapState {
+function mapWith(
+  tokens: Array<{ id: string; col: number; row: number; conditions?: ConditionState[] }>,
+): BattleMapState {
   return {
     name: '测试图',
     asset: 'a.webp',
@@ -23,6 +25,7 @@ function mapWith(tokens: Array<{ id: string; col: number; row: number }>): Battl
       size: 1,
       speedFt: 30,
       movedFt: 0,
+      ...(t.conditions !== undefined ? { conditions: t.conditions } : {}),
     })),
     hazards: [],
     pois: [],
@@ -289,5 +292,140 @@ describe('generateOptions（决策优先级）', () => {
     const options = plan(map, board);
     expect(options.some((o) => o.targetTokenId === 'pc:m1')).toBe(false);
     expect(options.some((o) => o.targetTokenId === 'pc:m2')).toBe(true);
+  });
+});
+
+describe('generateOptions（吃行动者状态，T-M22-07）', () => {
+  it('失能的怪：只返回一条 hold（kind=hold），不生成任何动作类候选', () => {
+    // 怪物状态在令牌上（见 condition-source.ts）；即便敌人就在触及内也不能攻击
+    const map = mapWith([
+      { id: 'mon:g1', col: 5, row: 5, conditions: [{ id: 'incapacitated', label: '失能' }] },
+      { id: 'pc:m1', col: 6, row: 5 },
+    ]);
+    const options = plan(map, boardWith());
+    expect(options).toHaveLength(1);
+    expect(options[0]?.kind).toBe('hold');
+    expect(options[0]?.rationale).toContain('失能');
+  });
+
+  it('失能压过士气：该跑的怪也得留在原地（只一条 hold）', () => {
+    // 与「士气成立 → 逃跑优先」同一夹具，只给行动者加失能：逃跑必须被压掉
+    const map = mapWith([
+      { id: 'mon:g1', col: 5, row: 5, conditions: [{ id: 'incapacitated', label: '失能' }] },
+      { id: 'mon:g2', col: 5, row: 6 },
+      { id: 'mon:g3', col: 5, row: 4 },
+      { id: 'pc:m1', col: 6, row: 5 },
+    ]);
+    const board = boardWith({
+      monsters: {
+        g1: goblin({ hp: { max: 7, current: 3 } }), // 浴血，本会触发士气逃跑
+        g2: goblin({ id: 'g2', hp: { max: 7, current: 0 } }),
+        g3: goblin({ id: 'g3', hp: { max: 7, current: 0 } }),
+      },
+    });
+    const options = plan(map, board);
+    expect(options).toHaveLength(1);
+    expect(options[0]?.kind).toBe('hold');
+  });
+
+  it('PC 行动者的状态从状态板读：失能的 PC 也只剩 hold', () => {
+    // 与怪物相反，PC 的状态在状态板上（condition-source.ts 的两处来源口径）
+    const map = mapWith([
+      { id: 'pc:m1', col: 5, row: 5 },
+      { id: 'mon:g1', col: 6, row: 5 },
+    ]);
+    const board = boardWith({
+      pcs: {
+        m1: { sheet: FIGHTER, conditions: [{ id: 'incapacitated', label: '失能' }], resources: [] },
+      },
+      monsters: { g1: goblin() },
+    });
+    const options = plan(map, board, 'pc:m1');
+    expect(options).toHaveLength(1);
+    expect(options[0]?.kind).toBe('hold');
+  });
+
+  it('被擒抱（速度 0）：不生成任何移动类候选，目标在触及内仍可近战攻击', () => {
+    const map = mapWith([
+      { id: 'mon:g1', col: 5, row: 5, conditions: [{ id: 'grappled', label: '受擒' }] },
+      { id: 'pc:m1', col: 6, row: 5 },
+    ]);
+    const options = plan(map, boardWith());
+    const ids = options.map((o) => o.id);
+    expect(ids).not.toContain('approach-pc:m1');
+    expect(ids).not.toContain('dash-pc:m1');
+    expect(ids).not.toContain('charge-pc:m1');
+    expect(ids).toContain('attack-pc:m1');
+  });
+
+  it('被擒抱（速度 0）且目标够不着：没有任何移动候选，只剩 hold', () => {
+    const map = mapWith([
+      { id: 'mon:g1', col: 0, row: 0, conditions: [{ id: 'grappled', label: '受擒' }] },
+      { id: 'pc:m1', col: 11, row: 7 },
+    ]);
+    const options = plan(map, boardWith());
+    expect(options).toHaveLength(1);
+    expect(options[0]?.kind).toBe('hold');
+  });
+
+  it('被束缚（restrained，速度 0）同样不移动，但贴身仍能攻击', () => {
+    const map = mapWith([
+      { id: 'mon:g1', col: 5, row: 5, conditions: [{ id: 'restrained', label: '束缚' }] },
+      { id: 'pc:m1', col: 6, row: 5 },
+    ]);
+    const options = plan(map, boardWith());
+    const ids = options.map((o) => o.id);
+    expect(ids).not.toContain('approach-pc:m1');
+    expect(ids).not.toContain('dash-pc:m1');
+    expect(ids).not.toContain('charge-pc:m1');
+    expect(ids).toContain('attack-pc:m1');
+  });
+});
+
+describe('generateOptions（回归钉：无状态时候选 id 与改造前一致）', () => {
+  it('贴身 → 直接攻击', () => {
+    const map = mapWith([
+      { id: 'mon:g1', col: 5, row: 5 },
+      { id: 'pc:m1', col: 6, row: 5 },
+    ]);
+    expect(plan(map, boardWith()).map((o) => o.id)).toEqual(['attack-pc:m1']);
+  });
+
+  it('够得着（需移动一步）→ 冲上去打', () => {
+    const map = mapWith([
+      { id: 'mon:g1', col: 0, row: 0 },
+      { id: 'pc:m1', col: 6, row: 0 },
+    ]);
+    expect(plan(map, boardWith()).map((o) => o.id)).toEqual(['charge-pc:m1']);
+  });
+
+  it('完全够不着 → 疾走 + 接近', () => {
+    const map = mapWith([
+      { id: 'mon:g1', col: 0, row: 0 },
+      { id: 'pc:m1', col: 11, row: 7 },
+    ]);
+    expect(plan(map, boardWith()).map((o) => o.id)).toEqual(['dash-pc:m1', 'approach-pc:m1']);
+  });
+
+  it('士气成立 → 逃跑优先（flee/parley/攻击/撤离）', () => {
+    const map = mapWith([
+      { id: 'mon:g1', col: 5, row: 5 },
+      { id: 'mon:g2', col: 5, row: 6 },
+      { id: 'mon:g3', col: 5, row: 4 },
+      { id: 'pc:m1', col: 6, row: 5 },
+    ]);
+    const board = boardWith({
+      monsters: {
+        g1: goblin({ hp: { max: 7, current: 3 } }),
+        g2: goblin({ id: 'g2', hp: { max: 7, current: 0 } }),
+        g3: goblin({ id: 'g3', hp: { max: 7, current: 0 } }),
+      },
+    });
+    expect(plan(map, board).map((o) => o.id)).toEqual([
+      'flee',
+      'parley',
+      'attack-pc:m1',
+      'disengage',
+    ]);
   });
 });

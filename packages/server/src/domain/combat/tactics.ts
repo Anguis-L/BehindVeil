@@ -9,6 +9,8 @@ import {
   type TacticalOption,
 } from '@behindveil/shared';
 import { opportunityAttackers } from '../battlemap/opportunity.js';
+import { conditionsOf } from './condition-source.js';
+import { effectsOf } from './conditions.js';
 
 /**
  * KP 战术候选生成与打分（M18）。
@@ -187,20 +189,52 @@ export function generateOptions(input: TacticsInput): TacticalOption[] {
     });
   };
 
+  // ⓪ 行动者的状态（唯一来源见 condition-source.ts）：失能就什么都做不了，
+  // 速度归零就一步也挪不动。以前这里完全不看状态，导致「被定住的怪还在满场跑」。
+  const actorEffects = effectsOf(conditionsOf(board, map, actorId));
+
+  // 失能（含派生失能的麻痹/震慑/石化/昏迷）：规则书「失能」条款——不能执行动作、
+  // 附赠动作或反应。必须压过士气逃跑（逃跑本身也是动作），所以放在最前面直接返回。
+  if (actorEffects.incapacitated) {
+    push({
+      id: 'hold',
+      kind: 'hold',
+      label: '原地戒备',
+      rationale: '处于失能状态，无法执行动作、附赠动作或反应，本回合不能行动',
+      usesAction: false,
+      score: SCORE.hold,
+    });
+    return options;
+  }
+
+  // 速度归零（受擒/束缚/麻痹/震慑/石化/昏迷）：还能打触及内的目标，但任何移动候选都不该出现
+  const canMove = !actorEffects.speedZero;
+
   // ① 士气：该跑就跑（条款优先于一切战术考量）
   if (situation.morale.shouldFlee) {
     const nearest = aliveEnemies[0];
-    const away = nearest
-      ? stepAway(map, actorCell, tokenOfCell(map, nearest.tokenId, actorCell), budgetCells, actorId)
-      : { cell: actorCell, steps: 0 };
+    // 速度归零时「逃跑」的移动部分不成立：保留逃跑意图，但不生成落点与位移
+    const away = canMove
+      ? nearest
+        ? stepAway(
+            map,
+            actorCell,
+            tokenOfCell(map, nearest.tokenId, actorCell),
+            budgetCells,
+            actorId,
+          )
+        : { cell: actorCell, steps: 0 }
+      : null;
     push({
       id: 'flee',
       kind: 'flee',
       label: '脱离战斗逃跑',
-      rationale: `士气判定成立（${situation.morale.reason}）：求生本能会让它放弃这场战斗`,
+      rationale: canMove
+        ? `士气判定成立（${situation.morale.reason}）：求生本能会让它放弃这场战斗`
+        : `士气判定成立（${situation.morale.reason}），但速度已归零，想跑也挪不动`,
       ...(nearest ? { targetTokenId: nearest.tokenId } : {}),
-      toCell: away.cell,
-      moveFt: away.steps * ftPerCell,
+      ...(away !== null ? { toCell: away.cell } : {}),
+      moveFt: away !== null ? away.steps * ftPerCell : 0,
       usesAction: true,
       score: SCORE.flee,
     });
@@ -236,6 +270,9 @@ export function generateOptions(input: TacticsInput): TacticalOption[] {
       });
       continue;
     }
+
+    // 速度归零：够不着也挪不过去，本回合不生成 charge-/approach/dash 这类移动候选
+    if (!canMove) continue;
 
     // 移动后能否进入触及
     const spot = adjacentFreeCell(map, enemyCell, actorCell, actorId);
@@ -294,7 +331,7 @@ export function generateOptions(input: TacticsInput): TacticalOption[] {
 
   // ③ 残血脱身：撤离（移动不引发借机攻击）
   const adjacentEnemies = aliveEnemies.filter((e) => e.distanceFt <= situation.actor.reachFt);
-  if (situation.actor.bloodied && adjacentEnemies.length > 0 && budgetCells > 0) {
+  if (canMove && situation.actor.bloodied && adjacentEnemies.length > 0 && budgetCells > 0) {
     const nearest = adjacentEnemies[0]!;
     const away = stepAway(
       map,

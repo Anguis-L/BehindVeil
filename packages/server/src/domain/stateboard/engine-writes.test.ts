@@ -47,8 +47,8 @@ const board = (san = ALICE_SAN): StateBoard => ({
   updatedAt: '1970-01-01T00:00:00.000Z',
 });
 
-/** 5e 板（T-M8-03）：艾恩 22/22 HP */
-const board5e = (current = 22, max = 22): StateBoard => ({
+/** 5e 板（T-M8-03）：艾恩 22/22 HP；tempHp 可选（T-M20-10 临时生命值用） */
+const board5e = (current = 22, max = 22, tempHp?: number): StateBoard => ({
   version: 4,
   pcs: {
     m1: {
@@ -60,6 +60,7 @@ const board5e = (current = 22, max = 22): StateBoard => ({
         proficiencyBonus: 2,
         ac: 15,
         hp: { max, current },
+        ...(tempHp !== undefined ? { tempHp } : {}),
         proficientSkills: ['察觉'],
         proficientSaves: ['dex', 'int'],
       },
@@ -203,9 +204,9 @@ describe('hpPatch（T-M8-03，FR-25）', () => {
   });
 });
 
-/** 带资源与状态的 5e 板（T-M12-02） */
-const boardWithResources = (): StateBoard => {
-  const base = board5e();
+/** 带资源与状态的 5e 板（T-M12-02）；tempHp 可选（T-M20-10） */
+const boardWithResources = (tempHp?: number): StateBoard => {
+  const base = board5e(22, 22, tempHp);
   base.pcs['m1'] = {
     ...base.pcs['m1']!,
     conditions: [{ label: '重伤', note: '左臂' }],
@@ -323,5 +324,90 @@ describe('hpPatch 0 血分支（M19 续作）', () => {
     const dump = r.ok ? JSON.stringify(r.patch) : r.reason;
     expect(dump).not.toContain('unconscious');
     expect(dump).toContain('deathSaves');
+  });
+});
+
+describe('hpPatch 临时生命值（T-M20-10）', () => {
+  it('5 临时血吃 7 伤 → 真实 hp 只掉 2、tempHp 归零、applied=7', () => {
+    const r = hpPatch(board5e(22, 22, 5), 'm1', 'damage', lossRollOf(7));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.applied).toBe(7);
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({ hp: { max: 22, current: 20 }, tempHp: 0 });
+  });
+
+  it('10 临时血吃 5 伤 → 真实 hp 不变、tempHp 剩 5', () => {
+    const r = hpPatch(board5e(22, 22, 10), 'm1', 'damage', lossRollOf(5));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.applied).toBe(5);
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({ hp: { max: 22, current: 22 }, tempHp: 5 });
+  });
+
+  it('无 tempHp 字段 → 与改造前逐字段一致（回归钉，不新增 tempHp 键）', () => {
+    const base = board5e(22, 22);
+    const pc = base.pcs['m1']!;
+    const r = hpPatch(base, 'm1', 'damage', lossRollOf(7));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.applied).toBe(7);
+    expect(r.patch).toEqual({
+      pcs: {
+        m1: {
+          sheet: { ...pc.sheet, hp: { max: 22, current: 15 } },
+          conditions: pc.conditions,
+          resources: pc.resources,
+        },
+      },
+    });
+    expect(r.patch.pcs?.['m1']?.sheet).not.toHaveProperty('tempHp');
+  });
+
+  it('治疗不碰临时生命值（只加真实 hp）', () => {
+    const r = hpPatch(board5e(12, 22, 5), 'm1', 'heal', lossRollOf(6));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.applied).toBe(6);
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({ hp: { max: 22, current: 18 }, tempHp: 5 });
+  });
+
+  it('临时血吸收全部伤害且原本 0 血 → 不重复初始化昏迷/死亡豁免（真实 hp 未变）', () => {
+    const r = hpPatch(board5e(0, 10, 5), 'm1', 'damage', lossRollOf(3));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.applied).toBe(3);
+    expect(r.patch.pcs?.m1?.sheet).toMatchObject({ hp: { max: 10, current: 0 }, tempHp: 2 });
+    const dump = JSON.stringify(r.patch);
+    expect(dump).not.toContain('unconscious');
+    expect(dump).not.toContain('deathSaves');
+  });
+
+  it('临时血吃满后溢出 → 溢出部分扣真实 hp，可打到 0 并触发昏迷', () => {
+    const r = hpPatch(board5e(5, 10, 3), 'm1', 'damage', lossRollOf(10));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    // 吸收 3、真实扣 5（5→0），applied = 3 + 5
+    expect(r.applied).toBe(8);
+    const dump = JSON.stringify(r.patch);
+    expect(dump).toContain('"tempHp":0');
+    expect(dump).toContain('unconscious');
+    expect(dump).toContain('deathSaves');
+  });
+
+  it('无临时生命值时，0 血再受伤仍按旧逻辑补昏迷/死亡豁免（回归钉）', () => {
+    const r = hpPatch(board5e(0, 10), 'm1', 'damage', lossRollOf(2));
+    const dump = r.ok ? JSON.stringify(r.patch) : r.reason;
+    expect(dump).toContain('unconscious');
+    expect(dump).toContain('deathSaves');
+  });
+
+  it('临时生命值扣减路径同样带上 conditions 与 resources（整条替换语义）', () => {
+    const r = hpPatch(boardWithResources(6), 'm1', 'damage', lossRollOf(4));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const pc = r.patch.pcs?.['m1'];
+    expect(pc?.sheet).toMatchObject({ tempHp: 2 });
+    expect(pc?.conditions).toEqual([{ label: '重伤', note: '左臂' }]);
+    expect(pc?.resources).toHaveLength(2);
   });
 });

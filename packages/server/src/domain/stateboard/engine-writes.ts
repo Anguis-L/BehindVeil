@@ -63,10 +63,15 @@ export type HpPatchResult =
   | { ok: false; reason: 'pc-not-found' | 'rulebook-mismatch' };
 
 /**
- * 伤害/治疗 → state patch（FR-25）：amountRoll 为调用方对指令 expr 掷出的服务端骰，
- * `hp.current = clamp(current ∓ total, 0, hp.max)`（下限 0、上限 max；applied 为
- * clamp 后实际变动量，供回注文案区分「溢出治疗/过量伤害」）。
- * 仅 5e 卡有 hp.max/current 结构；COC 卡 → rulebook-mismatch。
+ * 伤害/治疗 → state patch（FR-25）：amountRoll 为调用方对指令 expr 掷出的服务端骰。
+ *
+ * 伤害按规则书「临时生命值」口径结算：**临时生命值先吸收伤害**（被吸收的部分不动
+ * 真实生命），吸收后临时生命值归零，剩下的才扣 `hp.current`；治疗一律只加真实生命，
+ * 不碰临时生命值（临时生命值只由特定效果给予，不能被治疗叠上去）。
+ *
+ * `hp.current = clamp(current ∓ 真实伤害, 0, hp.max)`（下限 0、上限 max）；`applied`
+ * 为实际落在角色身上的伤害/治疗量（伤害含临时生命值吸收掉的那部分，供回注文案区分
+ * 「溢出治疗/过量伤害」）。仅 5e 卡有 hp.max/current 结构；COC 卡 → rulebook-mismatch。
  */
 export function hpPatch(
   board: StateBoard,
@@ -79,15 +84,30 @@ export function hpPatch(
   if (pc.sheet.rulebook !== 'dnd5e') return { ok: false, reason: 'rulebook-mismatch' };
 
   const { max, current } = pc.sheet.hp;
-  const delta = kind === 'damage' ? -amountRoll.total : amountRoll.total;
+  // 临时生命值先吸收伤害：只有原卡本来就有 tempHp 字段时才回写，旧卡（无该字段）的
+  // patch 与改造前逐字段一致（回归钉）。
+  const tempHp = pc.sheet.tempHp ?? 0;
+  const damage = kind === 'damage' ? Math.max(0, amountRoll.total) : 0;
+  const absorbed = Math.min(tempHp, damage);
+  const delta = kind === 'damage' ? -(amountRoll.total - absorbed) : amountRoll.total;
   const next = Math.min(Math.max(current + delta, 0), max);
+  // 真实生命实际减少量：决定「0 血转昏迷」是不是一次新的转换（见下）
+  const realHpLost = current - next;
 
   // 0 血自动转昏迷 + 初始化死亡豁免（M19 续作）。
   // 放在这里而不是各调用点：伤害有四五条来源（KP 回合/陷阱/借机/AI 指令），
   // 逐处加必然漏一处——实测漏掉的后果是「角色 0 血但状态板没有昏迷标记」。
+  // 触发口径：真实生命确实被打到 0（realHpLost > 0）；或者这次伤害根本没碰临时
+  // 生命值（absorbed === 0，行为与改造前完全一致）。若临时生命值把这次伤害全部
+  // 吸收、真实生命一点没掉，就不算新的「打到 0 血」事件，不重复初始化死亡豁免
+  // （否则会把已累计的失败次数抹回 0）。
   let conditions = pc.conditions;
-  let sheet = { ...pc.sheet, hp: { ...pc.sheet.hp, current: next } };
-  if (kind === 'damage' && next === 0) {
+  let sheet = {
+    ...pc.sheet,
+    hp: { ...pc.sheet.hp, current: next },
+    ...(kind === 'damage' && pc.sheet.tempHp !== undefined ? { tempHp: tempHp - absorbed } : {}),
+  };
+  if (kind === 'damage' && next === 0 && (realHpLost > 0 || absorbed === 0)) {
     const hasUnconscious = conditions.some((c) => c.id === 'unconscious');
     if (!hasUnconscious) {
       conditions = [...conditions, { id: 'unconscious' as const, label: '昏迷' }];
@@ -104,7 +124,8 @@ export function hpPatch(
 
   return {
     ok: true,
-    applied: Math.abs(next - current),
+    // 伤害的实际落点 = 临时生命值吸收量 + 真实生命减少量；治疗为真实生命增加量。
+    applied: kind === 'damage' ? absorbed + realHpLost : Math.abs(next - current),
     patch: {
       pcs: {
         [target]: {

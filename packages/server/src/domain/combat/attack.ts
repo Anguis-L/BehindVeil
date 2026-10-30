@@ -33,6 +33,14 @@ export interface AttackInput {
     ac: number;
     /** 是否是攻击者的擒抱者（受擒状态只对擒抱者不吃劣势） */
     isGrappler?: boolean;
+    /**
+     * 目标本回合执行了「回避」动作（来自令牌的 `slots.dodging`）。
+     *
+     * 规则口径：直到目标下个回合开始，对你的攻击有劣势；但目标**失去失能或速度归零时**
+     * 不再享有这个好处。简化：规则书还要求目标能看见攻击者，本项目不建模视线，
+     * 一律视为可见（否则每次回避都要额外询问可见性，桌面节奏受不了）。
+     */
+    dodging?: boolean;
   };
   cover: CoverKind;
   /** 双方距离（尺） */
@@ -154,6 +162,12 @@ export function planAttack(input: AttackInput): AttackPlan {
   if (def.invisible) {
     disadvantage = true;
     reasons.push('目标隐形');
+  }
+  // 回避（M20 / T-M20-08）：不读这个标志的话，「回避」动作在实战里毫无作用。
+  // 失能或速度归零（受擒/束缚/麻痹等）会失去这个好处，此时既不倒劣势也不给理由。
+  if (input.defender.dodging === true && !def.incapacitated && !def.speedZero) {
+    disadvantage = true;
+    reasons.push('目标在回避');
   }
   if (rangedDisadvantage) disadvantage = true;
 

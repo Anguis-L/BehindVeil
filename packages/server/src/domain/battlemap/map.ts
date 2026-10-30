@@ -128,7 +128,11 @@ export function moveToken(
   }
 
   const ft = distanceFt(token.cell, to, map.grid.ftPerCell);
-  const remaining = Math.max(0, token.speedFt - token.movedFt);
+  // 疾走加成（M20 / T-M20-06）：行动经济把额外移动力记在令牌的 `slots.dashBonusFt` 上，
+  // 但这块逻辑从落地起就没被读过——「疾走」只消耗了动作，一步也没多走（实测）。
+  // 老存档的令牌没有 slots 字段，缺省为 0，行为与改造前一致。
+  const dashBonusFt = token.slots?.dashBonusFt ?? 0;
+  const remaining = Math.max(0, token.speedFt + dashBonusFt - token.movedFt);
   const overBudget = ft > remaining;
   if (!opts.force && overBudget) {
     return {

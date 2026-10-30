@@ -258,3 +258,47 @@ describe('applyDamageRules（抗性/易伤/免疫/临时生命值）', () => {
     ).toBe(10);
   });
 });
+
+/**
+ * 回避（M20 / T-M20-08）。
+ *
+ * `slots.dodging` 一直有写没读，所以「回避」动作在实战里毫无作用。
+ * 规则口径：直到目标下个回合开始，对它攻击有劣势；失能或速度归零时失去这个好处。
+ */
+describe('planAttack：回避（T-M20-08）', () => {
+  const dodging = (conditions: ConditionState[] = []) =>
+    base({ defender: { conditions, ac: 15, dodging: true } });
+
+  it('回避让攻击有劣势', () => {
+    const p = dodging();
+    expect(p.mode).toBe('disadvantage');
+    expect(p.expr).toBe('1d20+5>=15 dis');
+    expect(p.reasons).toContain('目标在回避');
+  });
+
+  it('失能的回避者没有好处（不给劣势，也不给理由）', () => {
+    const p = dodging([cond('stunned')]);
+    expect(p.mode).not.toBe('disadvantage');
+    expect(p.reasons).not.toContain('目标在回避');
+  });
+
+  it('速度归零的回避者没有好处（受擒）', () => {
+    const p = dodging([cond('grappled')]);
+    expect(p.mode).not.toBe('disadvantage');
+    expect(p.reasons).not.toContain('目标在回避');
+  });
+
+  it('回避（劣势）与倒地贴身（优势）抵消为普通', () => {
+    const p = dodging([cond('prone')]);
+    expect(p.mode).toBe('normal');
+    expect(p.reasons).toContain('目标在回避');
+    expect(p.reasons).toContain('目标倒地（5 尺内）');
+  });
+
+  it('不回避时行为与改造前一致（回归钉）', () => {
+    const p = base();
+    expect(p.mode).toBe('normal');
+    expect(p.expr).toBe('1d20+5>=15');
+    expect(p.reasons).toEqual([]);
+  });
+});

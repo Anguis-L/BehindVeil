@@ -3,6 +3,7 @@ import {
   type BattleMapState,
   type Cell,
   type Monster,
+  type PcWeapon,
   type StateBoard,
 } from '@behindveil/shared';
 
@@ -55,8 +56,34 @@ function nameOf(board: StateBoard, tokenId: string): string {
 }
 
 /**
+ * 取 PC 当前持用的武器（M20 / T-M20-13）。
+ *
+ * 选择口径：`sheet.equippedWeapon` 按名字匹配；匹配不到或缺省时取清单第一件。
+ * 没有武器清单（旧卡）时返回 `undefined`，调用方退回旧的保守兜底——
+ * 这样所有存量卡的行为一字不变。
+ */
+export function weaponOf(board: StateBoard, tokenId: string): PcWeapon | undefined {
+  if (!tokenId.startsWith('pc:')) return undefined;
+  const sheet = board.pcs[tokenId.slice('pc:'.length)]?.sheet;
+  if (sheet === undefined || sheet.rulebook !== 'dnd5e') return undefined;
+  const list = sheet.weapons ?? [];
+  if (list.length === 0) return undefined;
+  const equipped = sheet.equippedWeapon;
+  const byName = equipped !== undefined ? list.find((w) => w.name === equipped) : undefined;
+  return byName ?? list[0];
+}
+
+/** 属性调整值：5e 口径 floor((分数-10)/2) */
+function abilityMod(score: number): number {
+  return Math.floor((score - 10) / 2);
+}
+
+/**
  * 攻击加值：怪物取卡上的 attackBonus；PC 按 5e 武器攻击口径
  * （力量/敏捷取高 + 熟练加值）——与执行器的攻击兜底同一套算法。
+ *
+ * 有武器清单时以武器为准（M20 / T-M20-13）：远程武器默认用敏捷，否则用力量，
+ * 可用 `ability` 显式覆盖（如灵巧武器）。没有清单时退回旧口径。
  */
 export function attackBonusOf(board: StateBoard, tokenId: string): number {
   if (tokenId.startsWith('mon:')) {
@@ -67,8 +94,15 @@ export function attackBonusOf(board: StateBoard, tokenId: string): number {
   const key = tokenId.slice('pc:'.length);
   const sheet = board.pcs[key]?.sheet;
   if (sheet === undefined || sheet.rulebook !== 'dnd5e') return 0;
-  const mod = (score: number): number => Math.floor((score - 10) / 2);
-  return Math.max(mod(sheet.abilities.str), mod(sheet.abilities.dex)) + sheet.proficiencyBonus;
+  const weapon = weaponOf(board, tokenId);
+  if (weapon !== undefined) {
+    const ability = weapon.ability ?? (weapon.rangeFt !== undefined ? 'dex' : 'str');
+    return abilityMod(sheet.abilities[ability]) + sheet.proficiencyBonus;
+  }
+  return (
+    Math.max(abilityMod(sheet.abilities.str), abilityMod(sheet.abilities.dex)) +
+    sheet.proficiencyBonus
+  );
 }
 
 /** 防御方的 AC（怪物用卡上的 ac；PC 用卡上 ac） */
@@ -83,16 +117,18 @@ export function armorClassOf(board: StateBoard, tokenId: string): number {
   return sheet.rulebook === 'dnd5e' ? sheet.ac : 10;
 }
 
-/** 伤害骰式：怪物取卡上 damageExpr；PC 默认 1d8+属性修正（无武器数据时的保守值） */
+/** 伤害骰式：怪物取卡上 damageExpr；PC 有武器清单时取武器，否则 1d8 + 力量修正（保守兜底） */
 export function damageExprOf(board: StateBoard, tokenId: string): string | undefined {
   if (tokenId.startsWith('mon:')) {
     const monId = tokenId.slice('mon:'.length);
     return board.monsters?.[monId]?.damageExpr;
   }
+  const weapon = weaponOf(board, tokenId);
+  if (weapon !== undefined) return weapon.damageExpr;
   const key = tokenId.slice('pc:'.length);
   const sheet = board.pcs[key]?.sheet;
   if (sheet === undefined || sheet.rulebook !== 'dnd5e') return undefined;
-  const mod = Math.floor((sheet.abilities.str - 10) / 2);
+  const mod = abilityMod(sheet.abilities.str);
   return mod >= 0 ? `1d8+${mod}` : `1d8${mod}`;
 }
 

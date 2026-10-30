@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   CharacterCardV3Schema,
   ConditionSchema,
+  Dnd5eSheetSchema,
   InitiativeSchema,
   PCSheetSchema,
+  PcWeaponSchema,
   ResourceSchema,
   RoomSchema,
   SessionSchema,
@@ -315,5 +317,51 @@ describe('InitiativeSchema（T-M12-03，FR-37）', () => {
 
   it('scene.initiative 缺省 = 无先攻（v2.0 行为）', () => {
     expect(StateBoardSchema.parse(stateBoard).scene.initiative).toBeUndefined();
+  });
+});
+
+/**
+ * 武器清单（M20 / T-M20-13）。
+ *
+ * 加这个字段的全部理由：让「射程」与「伤害类型」有来源，
+ * 否则 PC 打带抗性的怪永远算不出减伤、远程攻击永远不触发超程劣势。
+ * 老卡没有这个字段，必须照常解析（零迁移）。
+ */
+describe('PcWeapon / Dnd5eSheet.weapons（M20 / T-M20-13）', () => {
+  const sheet5e = {
+    rulebook: 'dnd5e' as const,
+    playerName: '阿尔德里克',
+    abilities: { str: 16, dex: 12, con: 14, int: 10, wis: 11, cha: 8 },
+    proficiencyBonus: 2,
+    ac: 16,
+    hp: { max: 20, current: 20 },
+  };
+
+  it('没有 weapons 字段的老卡照常解析', () => {
+    expect(Dnd5eSheetSchema.parse(sheet5e).weapons).toBeUndefined();
+  });
+
+  it('武器清单与射程解析', () => {
+    const parsed = Dnd5eSheetSchema.parse({
+      ...sheet5e,
+      weapons: [
+        { name: '长剑', damageExpr: '1d8+3', damageType: 'slashing' },
+        {
+          name: '短弓',
+          damageExpr: '1d6+1',
+          damageType: 'piercing',
+          rangeFt: { normalFt: 20, longFt: 80 },
+        },
+      ],
+      equippedWeapon: '短弓',
+    });
+    expect(parsed.weapons).toHaveLength(2);
+    expect(parsed.equippedWeapon).toBe('短弓');
+  });
+
+  it('伤害类型必须是 13 种之一', () => {
+    expect(
+      PcWeaponSchema.safeParse({ name: '怪东西', damageExpr: '1d6', damageType: 'laser' }).success,
+    ).toBe(false);
   });
 });

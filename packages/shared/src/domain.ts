@@ -3,7 +3,7 @@ import { GenericRuleSchema, NAT20_RULES, RULEBOOK_IDS } from './dice.js';
 import { NarrativeGuidanceSchema, NarrativeProgressSchema } from './narrative.js';
 import { MonstersSchema } from './monster.js';
 import { BattleMapStateSchema } from './battlemap.js';
-import { CONDITION_IDS, DeathSaveStateSchema } from './combat-rules.js';
+import { CONDITION_IDS, DamageTypeSchema, DeathSaveStateSchema } from './combat-rules.js';
 import { ABILITY_KEYS, DND2024_CLASS_IDS } from './dnd2024.js';
 
 /**
@@ -186,6 +186,32 @@ export type Coc7Sheet = z.infer<typeof Coc7SheetSchema>;
 export const DND5E_ABILITIES = ['str', 'dex', 'con', 'int', 'wis', 'cha'] as const;
 export type Dnd5eAbility = (typeof DND5E_ABILITIES)[number];
 
+/**
+ * 玩家武器（M20 / T-M20-13）。
+ *
+ * 为什么需要：此前 PC 的攻击加值靠「力/敏取高 + 熟练」猜，伤害靠「1d8 + 力量修正」兜底，
+ * **没有射程、也没有伤害类型**。后果是：PC 打带抗性的怪永远算不出抗性，远程攻击也从来
+ * 不触发「超出常规射程」与「近身短打」两条劣势。
+ *
+ * 刻意只做最小形态：不建完整装备系统、不做金币与重量，只让「一件武器是什么」有地方写。
+ * `rangeFt` 有值即视为远程武器（判定用敏捷；可用 `ability` 覆盖）。
+ */
+export const PcWeaponSchema = z.object({
+  /** 展示名，如「短弓」 */
+  name: z.string().min(1).max(60),
+  /** 伤害骰式（如 `1d6+3`，调整值已由卡作者算好） */
+  damageExpr: z.string().min(1).max(40),
+  /** 伤害类型：决定抗性/易伤/免疫是否生效 */
+  damageType: DamageTypeSchema,
+  /** 用哪一属性做攻击检定；缺省：远程武器用敏捷、近战用力量 */
+  ability: z.enum(['str', 'dex']).optional(),
+  /** 射程（尺）；近战武器不填。填了就当远程武器处理 */
+  rangeFt: z
+    .object({ normalFt: z.number().int().min(5), longFt: z.number().int().min(5) })
+    .optional(),
+});
+export type PcWeapon = z.infer<typeof PcWeaponSchema>;
+
 /** D&D 5e 角色卡（v2 FR-24）：只存「原始数值」，一切修正值由服务端现算 */
 export const Dnd5eSheetSchema = z.object({
   rulebook: z.literal('dnd5e'),
@@ -229,6 +255,13 @@ export const Dnd5eSheetSchema = z.object({
   feats: z.array(z.string().max(60)).optional(),
   /** 属性提升记录（升级推荐据此判断是否已投过点） */
   abilityScoreIncreases: z.partialRecord(z.enum(ABILITY_KEYS), z.number().int()).optional(),
+  /**
+   * 武器清单（M20 / T-M20-13，可选）。缺省时退回旧的保守兜底：
+   * 攻击加值 = 力/敏取高 + 熟练，伤害 = `1d8` + 力量修正（旧卡零迁移）。
+   */
+  weapons: z.array(PcWeaponSchema).max(8).optional(),
+  /** 当前持用武器名（须出现在 `weapons` 里）；缺省取清单第一件 */
+  equippedWeapon: z.string().max(60).optional(),
 });
 export type Dnd5eSheet = z.infer<typeof Dnd5eSheetSchema>;
 

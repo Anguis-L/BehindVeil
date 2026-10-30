@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { BattleMapState, Grid } from '@behindveil/shared';
+import { emptyTurnSlots, type BattleMapState, type Grid, type TurnSlots } from '@behindveil/shared';
 import {
   DEFAULT_SPEED_FT,
   distancesFrom,
@@ -280,5 +280,68 @@ describe('distancesFrom', () => {
 
   it('未知令牌返回空数组', () => {
     expect(distancesFrom(base(), 'pc:ghost')).toEqual([]);
+  });
+});
+
+/**
+ * 疾走加成（M20 / T-M20-06）。
+ *
+ * 这一组是「以前不生效、现在生效」的证据：`slots.dashBonusFt` 由行动经济写入，
+ * 但 `moveToken` 曾只看 `speedFt - movedFt`，所以「疾走」只是白花一个动作。
+ */
+describe('moveToken：疾走加成（T-M20-06）', () => {
+  /** 给某个令牌挂上回合槽（模拟已经花动作疾走过）+ 指定已移动量 */
+  function withSlots(
+    map: BattleMapState,
+    tokenId: string,
+    slots: Partial<TurnSlots>,
+    movedFt = 0,
+  ): BattleMapState {
+    return {
+      ...map,
+      tokens: map.tokens.map((t) =>
+        t.id === tokenId ? { ...t, movedFt, slots: { ...emptyTurnSlots(), ...slots } } : t,
+      ),
+    };
+  }
+
+  it('疾走 30 尺后可以一次走 50 尺（未疾走时会被拒）', () => {
+    const plain = base();
+    const from = tokenOf(plain, 'pc:m1')!.cell;
+    // 10 格 = 50 尺：超过速度 30，但在 30+30 之内
+    const far = { col: Math.min(GRID.cols - 1, from.col + 10), row: from.row };
+    expect(far.col - from.col).toBe(10);
+
+    expect(moveToken(plain, 'pc:m1', far)).toMatchObject({ ok: false, reason: 'over-budget' });
+
+    const dashed = withSlots(plain, 'pc:m1', { dashBonusFt: 30 });
+    expect(moveToken(dashed, 'pc:m1', far).ok).toBe(true);
+  });
+
+  it('疾走加成也受剩余量约束：已走 30 尺后再走 40 尺仍被拒', () => {
+    const map = withSlots(base(), 'pc:m1', { dashBonusFt: 30 }, 30);
+    const from = tokenOf(map, 'pc:m1')!.cell;
+    const tooFar = { col: Math.min(GRID.cols - 1, from.col + 8), row: from.row };
+    expect(tooFar.col - from.col).toBe(8); // 40 尺 > 剩余 30 尺
+    expect(moveToken(map, 'pc:m1', tooFar)).toMatchObject({ ok: false, reason: 'over-budget' });
+  });
+
+  it('已走 30 尺 + 疾走 30 尺：剩余 30 尺刚好能走 6 格', () => {
+    const map = withSlots(base(), 'pc:m1', { dashBonusFt: 30 }, 30);
+    const from = tokenOf(map, 'pc:m1')!.cell;
+    const res = moveToken(map, 'pc:m1', { col: from.col + 6, row: from.row }); // 30 尺
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(tokenOf(res.map, 'pc:m1')?.movedFt).toBe(60);
+  });
+
+  it('老存档令牌没有 slots 字段：预算与改造前一致（回归钉）', () => {
+    const map = base();
+    const token = tokenOf(map, 'pc:m1')!;
+    expect(token.slots).toBeUndefined();
+    expect(moveToken(map, 'pc:m1', { col: token.cell.col + 6, row: token.cell.row }).ok).toBe(true);
+    expect(moveToken(map, 'pc:m1', { col: token.cell.col + 7, row: token.cell.row })).toMatchObject(
+      { ok: false, reason: 'over-budget' },
+    );
   });
 });
