@@ -305,6 +305,46 @@ export const CombatAttackSchema = z.object({
 export type CombatAttackPayload = z.infer<typeof CombatAttackSchema>;
 
 /**
+ * 施法（M24）：客户端声明「我用这个棋子施这道法术，目标是那个棋子」。
+ *
+ * 与 `combat:attack` 同一条红线：客户端**只能声明意图**——法术名、环阶、目标、是否仪式。
+ * 施法属性调整值、熟练加值、法术豁免 DC、法术攻击加值、伤害骰与类型、戏法强化、
+ * 升环增量、效应区域覆盖了谁、法术位够不够，全部由服务端从状态板与规则数据现取，
+ * 再交给 `resolveCast` 算出结果，掷骰与落血也在服务端完成。
+ *
+ * `slotLevel` 由客户端显式给：升环施法**是玩家的选择**（「我用五环位放火球术」），
+ * 不是服务端能替玩家决定的事。但服务端会校验「该法术能不能用这个环位」。
+ */
+export const CombatCastSchema = z.object({
+  /** 法术 id（`Spell.id`，如 `fireball`）或中文名（如 `火球术`）；两种都收 */
+  spell: z.string().min(1).max(80),
+  /** 施法者令牌；缺省取调用者自己的角色 */
+  casterTokenId: z.string().min(1).max(80).optional(),
+  /**
+   * 使用的法术位环阶：戏法传 0；不升环时传法术自身环阶；升环时传更高环。
+   * 缺省 = 用法术自身环阶（戏法自然为 0）。
+   */
+  slotLevel: z.number().int().min(0).max(9).optional(),
+  /** 是否用仪式版施展（+10 分钟、不耗位、不可升环）；缺省 false */
+  useRitual: z.boolean().optional(),
+  /**
+   * 目标令牌列表。单体法术给 1 个；范围法术（如火球术）**只需给源点目标**，
+   * 服务端按效应区域自己算出被波及的令牌——客户端不能声明「谁被炸到」。
+   */
+  targetTokenIds: z.array(z.string().min(1).max(80)).max(20).default([]),
+  /**
+   * 范围法术的源点格（可选）：缺省取第一个目标的格。
+   * 客户端给坐标是允许的——坐标本来就是「声明意图」，不是数值。
+   */
+  originCell: z
+    .object({ col: z.number().int().nonnegative(), row: z.number().int().nonnegative() })
+    .optional(),
+  /** 锥状/线状法术的方向（弧度，0 = 向右）；缺省 0 */
+  directionRad: z.number().min(-Math.PI).max(Math.PI).optional(),
+});
+export type CombatCastPayload = z.infer<typeof CombatCastSchema>;
+
+/**
  * 切换地图（M17 续作）：Host only。
  *
  * 两种来源二选一：切到模组预设（presetId），或切回会话里存过的地图（libraryId）。
@@ -497,6 +537,7 @@ export const CLIENT_EVENTS = [
   'combat:death-save',
   'combat:action',
   'combat:attack',
+  'combat:cast',
   'combat:stabilize',
   'combat:condition',
   'combat:start',
@@ -542,6 +583,7 @@ export const CLIENT_EVENT_SCHEMAS = {
   'combat:death-save': CombatDeathSaveSchema,
   'combat:action': CombatActionSchema,
   'combat:attack': CombatAttackSchema,
+  'combat:cast': CombatCastSchema,
   'combat:stabilize': CombatStabilizeSchema,
   'combat:condition': CombatConditionSchema,
   'combat:start': CombatStartSchema,

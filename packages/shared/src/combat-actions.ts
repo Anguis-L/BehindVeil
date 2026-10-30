@@ -139,6 +139,16 @@ export const TurnSlotsSchema = z.object({
   disengaged: z.boolean().default(false),
   /** 本回合已回避：直到下回合开始，针对它的攻击有劣势 */
   dodging: z.boolean().default(false),
+  /**
+   * 本回合已消耗的法术位环阶（M24，0/缺省 = 没耗过）。
+   *
+   * 规则书原文硬限速：「每个回合中，你通过施展法术的方式**至多只能消耗一个法术位**……
+   * 你不能在使用魔法动作消耗法术位施展一个法术后，再在同一回合内用附赠动作消耗法术位
+   * 施展另一道法术。」戏法与仪式不耗位，因此不写这个槽。
+   *
+   * 记环阶而不是布尔：界面要显示「本回合已用三环位」，且升环规则需要知道用了哪一环。
+   */
+  spellSlotUsed: z.number().int().min(0).max(9).default(0),
 });
 export type TurnSlots = z.infer<typeof TurnSlotsSchema>;
 
@@ -149,6 +159,7 @@ export const emptyTurnSlots = (): TurnSlots => ({
   dashBonusFt: 0,
   disengaged: false,
   dodging: false,
+  spellSlotUsed: 0,
 });
 
 /** 本回合还剩哪些动作可用（界面用） */

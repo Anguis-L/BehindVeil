@@ -22,9 +22,12 @@ export const DND2024_CLASS_IDS = [
   'paladin',
 ] as const;
 export type Dnd2024ClassId = (typeof DND2024_CLASS_IDS)[number];
+export const Dnd2024ClassIdSchema = z.enum(DND2024_CLASS_IDS);
 
 export const ABILITY_KEYS = ['str', 'dex', 'con', 'int', 'wis', 'cha'] as const;
 export type AbilityKey = (typeof ABILITY_KEYS)[number];
+/** 六维键的 Schema（M24：法术豁免属性、施法属性都要用它） */
+export const Dnd5eAbilitySchema = z.enum(ABILITY_KEYS);
 
 /** 单个等级的记录（来自职业特性表） */
 export const ClassLevelRowSchema = z.object({

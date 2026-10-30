@@ -466,6 +466,52 @@ channels:
     x-ack:
       $ref: '#/components/schemas/CombatAttackAck'
 
+  combatCast:
+    address: combat:cast
+    title: 施放一道法术
+    description: |
+      客户端 → 服务端，**施法者本人或 Host/副 Host**（M24）。
+
+      与 `combat:attack` 同一条红线：客户端**只能声明意图**——法术名（id 或中文名）、
+      使用几环法术位、是否仪式、目标、范围法术的源点与方向。
+
+      以下全部由服务端现算，客户端不能提供任何数值：
+
+      - 施法属性调整值（由角色卡的 `classId` → 职业数据的 `spellcasting.ability` → 六维推导）
+      - 熟练加值、法术豁免 DC（= 8 + 施法属性调整值 + 熟练加值）
+      - 法术攻击加值（= 施法属性调整值 + 熟练加值）
+      - 伤害骰式、伤害类型、戏法强化（按角色总等级 5/11/17）、升环增量
+      - 效应区域覆盖了哪些令牌（范围法术**只需给源点**，客户端不能声明「谁被炸到」）
+      - 法术位够不够、本回合是否已耗过法术位
+
+      三条容易漏的规则（已实现）：
+
+      1. **每回合至多消耗一个法术位**（规则书原文硬限速；戏法与仪式不耗位故不受限）
+      2. **开新专注会打断旧专注**——在掷骰之前就会提示
+      3. **法术伤害类型贯通到抗性/免疫/易伤**（否则带抗性的怪永远算不对）
+
+      拒绝条件（均为 `E-ROOM-01` 且带可读原因）：
+
+      - 法术数据未装载 / 找不到该法术
+      - 施法者不是 5e 角色卡、卡没填 `classId`、职业不是施法职业
+      - 处于失能状态
+      - 没有对应环阶的法术位，或本回合已消耗过法术位
+      - 用低环位施展高环法术
+      - 单体法术没有目标 / 自身法术指定了其他目标
+
+      成功后广播 `state:broadcast`，并追加 dice 消息（法术攻击骰、豁免骰、伤害骰）
+      与一条 system/notice 战报。
+
+      **ack**：`{ ok: true, result: { spell, level, slotLevelUsed, concentration, targets, damage, steps, rolls } }`
+      或 `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M24
+    messages:
+      cast:
+        $ref: '#/components/messages/CombatCast'
+    x-ack:
+      $ref: '#/components/schemas/CombatCastAck'
+
   combatAction:
     address: combat:action
     title: 执行一个标准动作（行动经济）
@@ -1017,6 +1063,16 @@ operations:
     x-milestone: M20
     messages:
       - $ref: '#/channels/combatAttack/messages/attack'
+
+  combatCast.send:
+    action: send
+    channel: { $ref: '#/channels/combatCast' }
+    title: 施放法术
+    summary: 施法者本人或 Host/副 Host；法术位/DC/伤害/范围全在服务端算，客户端只声明意图
+    x-status: implemented
+    x-milestone: M24
+    messages:
+      - $ref: '#/channels/combatCast/messages/cast'
 
   combatAction.send:
     action: send
@@ -1754,6 +1810,76 @@ components:
           payload:
             attackerTokenId: 'mon:goblin-1'
             targetTokenId: 'pc:m_alice'
+
+    CombatCast:
+      name: combatCast
+      title: 施放法术请求
+      payload:
+        type: object
+        properties:
+          spell:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 法术 id（如 `fireball`）或中文名（如 `火球术`）；两种都收
+            examples: ['fireball', '火球术']
+          casterTokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 施法者令牌；缺省取调用者自己的角色
+            examples: ['pc:m_alice']
+          slotLevel:
+            type: integer
+            minimum: 0
+            maximum: 9
+            description: |
+              使用的法术位环阶：戏法传 0；不升环时传法术自身环阶；升环时传更高环。
+              缺省 = 取「有余额的最高可用环阶」（升环优先）。
+          useRitual:
+            type: boolean
+            description: 是否用仪式版施展（+10 分钟、不耗位、不可升环）
+          targetTokenIds:
+            type: array
+            maxItems: 20
+            default: []
+            items: { type: string, minLength: 1, maxLength: 80 }
+            description: |
+              目标令牌列表。单体法术给 1 个；**范围法术只需给源点目标**，
+              服务端按效应区域自己算出被波及的令牌——客户端不能声明「谁被炸到」。
+          originCell:
+            type: object
+            description: 范围法术的源点格（可选）；缺省取第一个目标的格
+            properties:
+              col: { type: integer, minimum: 0 }
+              row: { type: integer, minimum: 0 }
+            required: [col, row]
+          directionRad:
+            type: number
+            minimum: -3.14159265
+            maximum: 3.14159265
+            description: 锥状/线状法术的方向（弧度，0 = 向右）；缺省 0
+        required: [spell]
+      examples:
+        - name: 法师用三环位放火球术（打向一个目标，范围由服务端算）
+          payload:
+            spell: 'fireball'
+            slotLevel: 3
+            targetTokenIds: ['mon:goblin-1']
+        - name: 术士放火焰箭戏法（不耗位）
+          payload:
+            spell: '火焰箭'
+            slotLevel: 0
+            targetTokenIds: ['mon:goblin-1']
+        - name: 五环位升环放火球术（伤害 10d6）
+          payload:
+            spell: 'fireball'
+            slotLevel: 5
+            targetTokenIds: ['mon:goblin-1']
+        - name: 用仪式版放警报术（不耗位）
+          payload:
+            spell: 'alarm'
+            useRitual: true
 
     CombatAction:
       name: combatAction
@@ -3029,6 +3155,54 @@ components:
         dead:
           type: boolean
       required: [successes, failures, stable, dead]
+
+    CombatCastAck:
+      type: object
+      description: '`combat:cast` 的 ack'
+      properties:
+        ok:
+          type: boolean
+        result:
+          type: object
+          description: 本次施法的结果摘要（完整骰值走 dice 消息与审计流水）
+          properties:
+            spell:
+              type: string
+              description: 法术中文名
+            level:
+              type: integer
+              minimum: 0
+              maximum: 9
+              description: 法术自身环阶（0 = 戏法）
+            slotLevelUsed:
+              type: integer
+              minimum: 0
+              maximum: 9
+              description: 实际消耗的法术位环阶；0 = 不耗位（戏法或仪式）
+            concentration:
+              type: boolean
+              description: 本次施法是否建立了专注（开新的会打断旧的）
+            targets:
+              type: array
+              description: 被结算的目标名（范围法术由服务端算出，可能多于客户端给的）
+              items: { type: string }
+            damage:
+              type: integer
+              minimum: 0
+              description: 本次对所有目标实际造成的伤害合计（已扣抗性/易伤/免疫）
+            steps:
+              type: array
+              description: 人话的判定过程（不含骰值，可进系统提示与 KP 描述依据）
+              items: { type: string }
+            rolls:
+              type: array
+              description: 本次掷骰的可读结果（攻击命中/豁免成败/伤害摘要）
+              items: { type: string }
+          required: [spell, level, slotLevelUsed, concentration, targets, damage, steps, rolls]
+        code:
+          type: string
+        message:
+          type: string
 
     CombatAttackAck:
       type: object

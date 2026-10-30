@@ -61,6 +61,12 @@ async function seedData(root: string): Promise<void> {
   } catch {
     // 没有法术表也不该让其它用例失败
   }
+  // 法术位表（M24）：放在 dnd2024/ 根下，不在 spells/ 里
+  try {
+    await copyFile(join(EX_DIR, 'spell-slots.json'), join(target, 'spell-slots.json'));
+  } catch {
+    // 没有法术位表同样不该让用例失败
+  }
 }
 
 beforeEach(async () => {
@@ -281,6 +287,55 @@ describe('战斗建议的名册兜底（中途加入的玩家）', () => {
     expect(body.assessment.focusTarget).toBe('goblin-1');
     expect(body.suggestions.length).toBeGreaterThan(0);
     expect((await readRoomRoster(layout, room.id)).pcs['m-late']).toBeDefined();
+  });
+});
+
+describe('法术机制库（M24）', () => {
+  it('返回 391 条法术的完整机制字段', async () => {
+    const res = await app.inject({ method: 'GET', url: '/dnd2024/spells' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      total: number;
+      spells: Array<{
+        id: string;
+        name: string;
+        level: number;
+        resolution: string;
+        classes: string[];
+      }>;
+    };
+    expect(body.total).toBe(391);
+    // 抽查一条：火球术的三环/塑能/save 都在
+    const fireball = body.spells.find((s) => s.id === 'fireball');
+    expect(fireball?.level).toBe(3);
+    expect(fireball?.resolution).toBe('save');
+    expect(fireball?.classes).toContain('wizard');
+  });
+
+  it('按职业过滤：法师能看到火球术，吟游诗人看不到', async () => {
+    const wizard = await app.inject({ method: 'GET', url: '/dnd2024/spells?classId=wizard' });
+    expect(wizard.statusCode).toBe(200);
+    const wizardBody = wizard.json() as { total: number; spells: Array<{ id: string }> };
+    expect(wizardBody.spells.some((s) => s.id === 'fireball')).toBe(true);
+
+    const bard = await app.inject({ method: 'GET', url: '/dnd2024/spells?classId=bard' });
+    const bardBody = bard.json() as { spells: Array<{ id: string }> };
+    expect(bardBody.spells.some((s) => s.id === 'fireball')).toBe(false);
+  });
+
+  it('按环阶过滤', async () => {
+    const res = await app.inject({ method: 'GET', url: '/dnd2024/spells?level=0' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { total: number; spells: Array<{ level: number }> };
+    expect(body.total).toBeGreaterThan(20);
+    expect(body.spells.every((s) => s.level === 0)).toBe(true);
+  });
+
+  it('非法环阶 400、未知职业 404（不静默返回空表）', async () => {
+    const badLevel = await app.inject({ method: 'GET', url: '/dnd2024/spells?level=99' });
+    expect(badLevel.statusCode).toBe(400);
+    const badClass = await app.inject({ method: 'GET', url: '/dnd2024/spells?classId=nope' });
+    expect(badClass.statusCode).toBe(404);
   });
 });
 

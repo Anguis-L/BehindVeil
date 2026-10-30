@@ -18,7 +18,7 @@ import {
   withTokenCover,
 } from '../battlemap';
 import { canDragToken, dragCellAt, dragGhostStyle, exceededDragThreshold } from '../battlemap-drag';
-import type { ActionKind, Cell, CombatSurpriseSide, CoverKind } from '@behindveil/shared';
+import type { ActionKind, Cell, CombatSurpriseSide, CoverKind, Spell } from '@behindveil/shared';
 import {
   actionButtons,
   deathSaveSummary,
@@ -29,6 +29,13 @@ import {
   SURPRISE_OPTIONS,
   turnStatusRows,
 } from '../combat-tools';
+import {
+  availableSlotLevels,
+  buildCastRequest,
+  fetchSpellLibrary,
+  formatCastResult,
+  spellOptionsFor,
+} from '../spell-tools';
 
 /**
  * 战术地图面板（M17）。
@@ -615,6 +622,163 @@ function rollMyDeathSave(): void {
   if (pc !== null) rollDeathSaveFor(pc.id);
 }
 
+// ---- 施法（M24）：选法术 → 选环阶 → 选目标 → combat:cast ----
+// 客户端**只声明意图**：施法属性、豁免 DC、伤害骰、范围覆盖了谁、法术位够不够
+// 全部由服务端现算。面板这边只做「列出哪些法术」「灰显为什么不可施」「拼请求」。
+
+/** 法术机制库（首次展开施法面板时按需拉取，失败不影响其它功能） */
+const spellLibrary = ref<Spell[]>([]);
+const spellLibraryError = ref('');
+const spellLibraryLoading = ref(false);
+
+/** 施法面板是否展开 */
+const castOpen = ref(false);
+/** 选中的法术 id */
+const castSpellId = ref('');
+/** 选中的环阶（升环用；0 表示戏法） */
+const castSlotLevel = ref(0);
+/** 选中的目标令牌 */
+const castTarget = ref('');
+/** 施法进行中（防连点） */
+const casting = ref(false);
+/** 最近一次施法结果 */
+const castLine = ref('');
+
+/** 选中棋子的角色卡（施法者本人的法术位与职业都从这里读） */
+const casterPc = computed(() => {
+  const raw = selectedRaw.value;
+  if (raw === null || !raw.id.startsWith('pc:')) return null;
+  const key = raw.id.slice('pc:'.length);
+  return store.stateBoard?.pcs[key] ?? null;
+});
+
+/** 施法者的职业（六职业 id；缺省 undefined = 不是施法者） */
+const casterClassId = computed(() => {
+  const sheet = casterPc.value?.sheet;
+  if (sheet === null || sheet === undefined || sheet.rulebook !== 'dnd5e') return undefined;
+  return sheet.classId;
+});
+
+/** 这个角色现在能施的法术列表（含置灰原因） */
+const castOptions = computed(() => {
+  if (casterPc.value === null) return [];
+  const sheet = casterPc.value.sheet;
+  if (sheet.rulebook !== 'dnd5e') return [];
+  const resources = casterPc.value.resources ?? [];
+  const slots = selectedRaw.value?.slots;
+  return spellOptionsFor({
+    spells: spellLibrary.value,
+    classId: sheet.classId,
+    level: sheet.level ?? 1,
+    resources,
+    ...(slots !== undefined && slots.spellSlotUsed > 0
+      ? { slotUsedThisTurn: slots.spellSlotUsed }
+      : {}),
+  });
+});
+
+/** 只有「可施」的才进下拉——但灰显的仍列出，供玩家看到为什么 */
+const castSelectable = computed(() => castOptions.value.filter((o) => o.enabled));
+
+/** 当前选中的法术条目 */
+const castSelected = computed(
+  () => castOptions.value.find((o) => o.spell.id === castSpellId.value) ?? null,
+);
+
+/** 当前法术可选的升环环阶 */
+const castLevels = computed(() => {
+  const option = castSelected.value;
+  if (option === null || casterPc.value === null) return [];
+  return availableSlotLevels(option.spell, casterPc.value.resources ?? []);
+});
+
+/** 当前法术是否需要目标（自身法术不需要） */
+const castNeedsTarget = computed(() => {
+  const option = castSelected.value;
+  if (option === null) return false;
+  return option.spell.targeting !== 'self';
+});
+
+/** 可选的施法目标（复用攻击候选：敌对且未倒下，按距离升序） */
+const castTargets = computed(() => {
+  if (!castNeedsTarget.value || selected.value === null) return [];
+  return attackCandidates(tokens.value, selected.value, grid.value.ftPerCell);
+});
+
+watch(castOptions, (list) => {
+  const usable = list.filter((o) => o.enabled);
+  if (usable.length === 0) {
+    castSpellId.value = '';
+    return;
+  }
+  if (usable.some((o) => o.spell.id === castSpellId.value)) return;
+  castSpellId.value = usable[0]!.spell.id;
+});
+
+watch(castSelected, () => {
+  const option = castSelected.value;
+  if (option === null) {
+    castSlotLevel.value = 0;
+    return;
+  }
+  castSlotLevel.value = option.spell.level === 0 ? 0 : option.spell.level;
+});
+
+watch(castTargets, (list) => {
+  if (list.length === 0) {
+    castTarget.value = '';
+    return;
+  }
+  if (list.some((c) => c.id === castTarget.value)) return;
+  castTarget.value = list[0]?.id ?? '';
+});
+
+/** 展开施法面板时按需拉法术库（只拉一次；失败给出可读原因） */
+async function toggleCastPanel(): Promise<void> {
+  castOpen.value = !castOpen.value;
+  if (!castOpen.value || spellLibrary.value.length > 0 || spellLibraryLoading.value) return;
+  spellLibraryLoading.value = true;
+  spellLibraryError.value = '';
+  const res = await fetchSpellLibrary({ adminToken: store.adminToken });
+  spellLibraryLoading.value = false;
+  if (!res.ok || res.data === undefined) {
+    spellLibraryError.value = res.message ?? '法术库拉取失败';
+    return;
+  }
+  spellLibrary.value = res.data.spells;
+}
+
+/** 选中的目标格（范围法术的源点用它） */
+function selectedTargetCell(): { col: number; row: number } | undefined {
+  const id = castTarget.value;
+  if (id === '') return undefined;
+  const token = tokens.value.find((t) => t.id === id);
+  return token === undefined ? undefined : { col: token.cell.col, row: token.cell.row };
+}
+
+function doCast(): void {
+  const option = castSelected.value;
+  if (option === null) return;
+  if (castNeedsTarget.value && castTarget.value === '') return;
+  error.value = '';
+  castLine.value = '';
+  casting.value = true;
+  const request = buildCastRequest({
+    spell: option.spell,
+    casterTokenId: selectedRaw.value?.id,
+    slotLevel: castSlotLevel.value,
+    ...(castTarget.value !== '' ? { targetTokenId: castTarget.value } : {}),
+    ...(option.spell.area !== undefined && selectedTargetCell() !== undefined
+      ? { originCell: selectedTargetCell() }
+      : {}),
+  });
+  store.cast(request, (resp) => {
+    casting.value = false;
+    castLine.value = formatCastResult(resp);
+    if (resp?.ok === false) error.value = resp.message ?? '施法失败';
+  });
+}
+
 /** 让 KP 为选中的怪物做一次决策并执行；optionId 用于 Host 改选 */
 function runCombatTurn(optionId?: string): void {
   if (!isHost.value) return;
@@ -859,6 +1023,70 @@ function travel(poiId: string): void {
               <p v-if="attackLine !== ''" class="bv-map__attack-line">{{ attackLine }}</p>
             </template>
             <p v-else class="bv-map__hint">附近没有可攻击的敌对目标。</p>
+
+            <!-- 施法（M24）：只声明施哪道法术、用几环位、打谁；DC/伤害/范围全由服务端算 -->
+            <template v-if="casterPc !== null">
+              <h3 class="bv-map__sub">
+                施法 · {{ selectedView.label }}
+                <button type="button" class="bv-map__inline" @click="toggleCastPanel">
+                  {{ castOpen ? '收起' : '展开' }}
+                </button>
+              </h3>
+              <template v-if="castOpen">
+                <p v-if="spellLibraryLoading" class="bv-map__hint">法术库加载中…</p>
+                <p v-else-if="spellLibraryError !== ''" class="bv-map__hint">
+                  {{ spellLibraryError }}
+                </p>
+                <p v-else-if="castSelectable.length === 0" class="bv-map__hint">
+                  这个角色现在没有可施的法术（检查职业、等级与法术位余额）。
+                </p>
+                <template v-else>
+                  <div class="bv-map__mark">
+                    <select v-model="castSpellId" title="要施的法术（按环阶升序）">
+                      <option
+                        v-for="o in castSelectable"
+                        :key="'sp-' + o.spell.id"
+                        :value="o.spell.id"
+                      >
+                        {{ o.label }}
+                      </option>
+                    </select>
+                    <select
+                      v-if="castLevels.length > 1"
+                      v-model.number="castSlotLevel"
+                      title="用几环法术位施展（升环会增强效果）"
+                    >
+                      <option v-for="lv in castLevels" :key="'lv-' + lv.level" :value="lv.level">
+                        {{ lv.label }}
+                      </option>
+                    </select>
+                    <select
+                      v-if="castNeedsTarget && castTargets.length > 0"
+                      v-model="castTarget"
+                      title="施法目标（按距离由近到远）"
+                    >
+                      <option v-for="c in castTargets" :key="'ct-' + c.id" :value="c.id">
+                        {{ c.label }}（{{ c.ft }} 尺）
+                      </option>
+                    </select>
+                    <button
+                      type="button"
+                      :disabled="casting || (castNeedsTarget && castTarget === '')"
+                      @click="doCast"
+                    >
+                      {{ casting ? '结算中…' : '施法' }}
+                    </button>
+                  </div>
+                  <p v-if="castSelected?.spell.duration.concentration" class="bv-map__hint">
+                    需要专注：开新的专注会打断你原本维持的那一个。
+                  </p>
+                  <p v-if="castSelected?.spell.area" class="bv-map__hint">
+                    范围法术：服务端按效应区域自动算出被波及的目标，你只需选源点目标。
+                  </p>
+                  <p v-if="castLine !== ''" class="bv-map__attack-line">{{ castLine }}</p>
+                </template>
+              </template>
+            </template>
           </template>
 
           <!-- 死亡豁免 / 协助急救（0 血角色） -->

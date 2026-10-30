@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { COVER_KINDS, ConditionStateSchema } from './combat-rules.js';
 import { TurnSlotsSchema } from './combat-actions.js';
+import { ConcentrationStateSchema } from './spells.js';
 
 /**
  * 战术地图契约（M17）。
@@ -54,6 +55,15 @@ export const TokenStateSchema = z.object({
    * 刻意**不加 default**：老存档没有这个字段，读回 undefined 即可，行为与改造前一致。
    */
   cover: z.enum(COVER_KINDS).optional(),
+  /**
+   * 正在维持的专注（M24）。
+   *
+   * 规则书：同时只能维持一个；受伤需体质豁免 DC = max(10, floor(伤害/2))（上限 30）；
+   * 失能或死亡立即终止。挂在令牌而非角色卡——专注是战斗态，会随伤害/失能/换图失效。
+   *
+   * 刻意**不加 default**：老令牌没有该字段即「未专注」，行为与改造前一致。
+   */
+  concentration: ConcentrationStateSchema.optional(),
 });
 export type TokenState = z.infer<typeof TokenStateSchema>;
 

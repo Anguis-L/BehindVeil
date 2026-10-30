@@ -42,8 +42,11 @@ describe('maxSpellLevelFor（环阶解锁）', () => {
     expect(maxSpellLevelFor('wizard', 20)).toBe(9);
   });
 
-  it('半施法者（圣武士）2 级才有一环，且封顶 5 环', () => {
-    expect(maxSpellLevelFor('paladin', 1)).toBe(0);
+  it('半施法者（圣武士）1 级就有两个一环位，且封顶 5 环', () => {
+    // 2024 口径：圣武士 1 级就获得「施法」特性并有 2 个一环位（源表
+    // `角色职业/圣武士/圣武士.htm` 第 1 级行「一环」列写的就是 2）。
+    // 2014 口径才是 2 级才施法——这里曾按 2014 记忆写成 0，被源表纠正。
+    expect(maxSpellLevelFor('paladin', 1)).toBe(1);
     expect(maxSpellLevelFor('paladin', 2)).toBe(1);
     expect(maxSpellLevelFor('paladin', 5)).toBe(2);
     expect(maxSpellLevelFor('paladin', 9)).toBe(3);
@@ -109,9 +112,11 @@ describe('suggestSpells', () => {
     expect(out[0]?.why).toContain('专注');
   });
 
-  it('圣武士 1 级没有法术，返回空', () => {
+  it('圣武士 1 级就能拿到一环推荐（2024 口径：1 级即施法）', () => {
     const paladin = { ...list([spell(1, '祝福术', '防护')]), classId: 'paladin' };
-    expect(suggestSpells(paladin, 1)).toEqual([]);
+    // 2024 版圣武士 1 级就有 2 个一环位（源表如此），因此 1 级就该有推荐。
+    // 2014 口径才是「2 级才施法」——这里曾按 2014 记忆写成返回空，被源表纠正。
+    expect(suggestSpells(paladin, 1).length).toBeGreaterThan(0);
     expect(suggestSpells(paladin, 2).length).toBeGreaterThan(0);
   });
 

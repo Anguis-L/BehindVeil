@@ -21,6 +21,7 @@ export * from './combat.js';
 export * from './combat-rules.js';
 export * from './combat-actions.js';
 export * from './combat-hazards.js';
+export * from './spells.js';
 export * from './encounter.js';
 export * from './mob.js';
 export * from './battlemap-preset.js';

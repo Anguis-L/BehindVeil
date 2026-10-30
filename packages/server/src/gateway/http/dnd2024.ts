@@ -19,7 +19,11 @@ import {
   xpForLevel,
 } from '../../domain/dnd2024/progression.js';
 import { adviseCombat } from '../../domain/dnd2024/combat-advisor.js';
-import { loadClassSpells, maxSpellLevelFor } from '../../domain/dnd2024/spells.js';
+import {
+  loadClassSpells,
+  loadSpellLibrary,
+  maxSpellLevelFor,
+} from '../../domain/dnd2024/spells.js';
 import { loadSubclasses, subclassLevelOf } from '../../domain/dnd2024/subclasses.js';
 import { readRoomFile } from '../../domain/session/rooms.js';
 import { readStateBoard } from '../../domain/stateboard/board.js';
@@ -173,6 +177,44 @@ export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDe
         count: list.spells.filter((s) => s.level === lv).length,
       })),
       spells: list.spells,
+    };
+  });
+
+  /**
+   * 法术机制库（M24）：391 条法术的完整机制字段，供施法界面选法术。
+   *
+   * 与 `/dnd2024/classes/:classId/spells`（职业法术列表，M16）不同：这个接口给的是
+   * 「这道法术怎么算」（施法时间/距离/成分/持续时间/豁免/攻击/伤害/效应区域/升环），
+   * 界面据此渲染施法下拉与置灰原因。
+   *
+   * 可选按职业过滤：`?classId=wizard` 只回法师能用的法术（含六职业外的法术时
+   * `classes` 为空数组，仍会返回——玩家可能通过其他特性拿到）。
+   */
+  app.get('/dnd2024/spells', { preHandler: requireAdmin }, async (req, reply) => {
+    const query = req.query as { classId?: string; level?: string };
+    const library = await loadSpellLibrary(layout);
+    if (library === null) {
+      return reply.code(404).send({ code: 'E-RULE-01', message: '法术机制库未装载' });
+    }
+    let spells = library.spells;
+    if (query.classId !== undefined) {
+      if (!DND2024_CLASS_IDS.includes(query.classId as Dnd2024ClassId)) {
+        return reply.code(404).send({ code: 'E-RULE-01', message: `未知职业：${query.classId}` });
+      }
+      spells = spells.filter((s) => s.classes.includes(query.classId as Dnd2024ClassId));
+    }
+    if (query.level !== undefined) {
+      const level = Number(query.level);
+      if (!Number.isInteger(level) || level < 0 || level > 9) {
+        return reply.code(400).send({ code: 'E-RULE-01', message: `非法环阶：${query.level}` });
+      }
+      spells = spells.filter((s) => s.level === level);
+    }
+    return {
+      source: library.source,
+      generatedAt: library.generatedAt,
+      total: spells.length,
+      spells,
     };
   });
 

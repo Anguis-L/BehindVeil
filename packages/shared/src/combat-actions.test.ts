@@ -55,6 +55,8 @@ describe('回合资源槽（TurnSlots）', () => {
       dashBonusFt: 0,
       disengaged: false,
       dodging: false,
+      // M24：本回合已消耗的法术位环阶，0 = 没耗过（戏法与仪式不写这个槽）
+      spellSlotUsed: 0,
     });
   });
 

@@ -49,7 +49,11 @@ const REQUIRED_NAMES = [
  * 消费方消失说明接线被拆了，同样会让测试变红。
  */
 const REQUIRED_CONSUMERS: Record<string, readonly string[]> = {
-  resolveAttack: ['packages/server/src/gateway/socket.ts'],
+  // M24：法术攻击也走 resolveAttack（掩体/优劣势/力竭/自动重击复用同一套引擎）
+  resolveAttack: [
+    'packages/server/src/domain/combat/cast.ts',
+    'packages/server/src/gateway/socket.ts',
+  ],
   applyResolvedDamage: ['packages/server/src/gateway/socket.ts'],
   // T-M22-01 坠落路由也走 planDamage（掉血口径与战斗内一致）
   planDamage: [
@@ -72,7 +76,11 @@ const REQUIRED_CONSUMERS: Record<string, readonly string[]> = {
   ],
   spendTokenAction: ['packages/server/src/gateway/socket.ts'],
   spendTokenReaction: ['packages/server/src/gateway/socket.ts'],
-  resolveSave: ['packages/server/src/gateway/socket.ts'],
+  // M24：法术豁免也走 resolveSave（掩体敏捷加值/力竭/自动失败复用同一套引擎）
+  resolveSave: [
+    'packages/server/src/domain/combat/cast.ts',
+    'packages/server/src/gateway/socket.ts',
+  ],
   weaponOf: ['packages/server/src/gateway/socket.ts'],
   attackBonusOf: [
     'packages/server/src/domain/combat/assessment.ts',

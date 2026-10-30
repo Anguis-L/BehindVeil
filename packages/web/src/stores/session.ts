@@ -198,6 +198,38 @@ interface ClientToServerEvents {
     }) => void,
   ) => void;
   /**
+   * 施法（M24）：声明「我用这个棋子施这道法术，目标是那个棋子」。
+   *
+   * 客户端**只声明意图**——施法属性、法术豁免 DC、法术攻击加值、伤害骰与类型、
+   * 戏法强化、升环增量、范围覆盖了谁、法术位够不够，全部由服务端现算。
+   * 范围法术只需给源点目标，服务端自己算出被波及的令牌。
+   */
+  'combat:cast': (
+    payload: {
+      spell: string;
+      casterTokenId?: string;
+      slotLevel?: number;
+      useRitual?: boolean;
+      targetTokenIds?: string[];
+      originCell?: { col: number; row: number };
+      directionRad?: number;
+    },
+    ack?: (resp: {
+      ok?: boolean;
+      message?: string;
+      result?: {
+        spell: string;
+        level: number;
+        slotLevelUsed: number;
+        concentration: boolean;
+        targets: string[];
+        damage: number;
+        steps: string[];
+        rolls: string[];
+      };
+    }) => void,
+  ) => void;
+  /**
    * 宣布遭遇开始（M23 / T-M23-03）：Host/副 Host only。
    *
    * 只做两件事：重置移动账、往事实里记一条「遭遇开始（突袭：X）」。**不掷骰**。
@@ -692,6 +724,41 @@ export const useSessionStore = defineStore('session', {
         attackerTokenId === undefined ? { targetTokenId } : { targetTokenId, attackerTokenId },
         cb,
       );
+    },
+
+    /**
+     * 施法（M24）：声明施哪道法术、打谁、用几环位。
+     *
+     * 服务端从状态板与规则数据现算施法属性、豁免 DC、伤害、范围覆盖与法术位；
+     * 范围法术只需给源点目标，客户端不能声明「谁被炸到」。
+     */
+    cast(
+      payload: {
+        spell: string;
+        casterTokenId?: string;
+        slotLevel?: number;
+        useRitual?: boolean;
+        targetTokenIds?: string[];
+        originCell?: { col: number; row: number };
+        directionRad?: number;
+      },
+      cb?: (resp: {
+        ok?: boolean;
+        message?: string;
+        result?: {
+          spell: string;
+          level: number;
+          slotLevelUsed: number;
+          concentration: boolean;
+          targets: string[];
+          damage: number;
+          steps: string[];
+          rolls: string[];
+        };
+      }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:cast', payload, cb);
     },
 
     /**

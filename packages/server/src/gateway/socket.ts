@@ -26,6 +26,10 @@ import {
   type SynopsisConfirmPayload,
   type SynopsisDismissPayload,
   type SystemMsgSubtype,
+  SPELL_LEVEL_LABELS,
+  SPELL_SLOT_RESOURCE_NAMES,
+  spellSlotLevelFor,
+  type CombatCastPayload,
 } from '@behindveil/shared';
 import type { FastifyInstance } from 'fastify';
 import { JsonlStore } from '../adapters/storage/jsonl-store.js';
@@ -89,7 +93,17 @@ import {
   STABILIZE_DC,
 } from '../domain/combat/death.js';
 import { chooseOption, generateOptions, attacksPerTurnOf } from '../domain/combat/tactics.js';
-import { spendTokenAction, spendTokenReaction } from '../domain/combat/action-economy.js';
+import { spendTokenAction, spendTokenReaction, slotsOf } from '../domain/combat/action-economy.js';
+import {
+  beginConcentration,
+  breaksPrevious,
+  canConcentrate,
+} from '../domain/combat/concentration.js';
+import { resolveCast, type CastTargetInput } from '../domain/combat/cast.js';
+import { tokensInArea } from '../domain/combat/area.js';
+import { bestSlotLevelFor, slotBalanceOf, spellcasterOf } from '../domain/dnd2024/spellcasting.js';
+import { findSpell, loadSpellLibrary } from '../domain/dnd2024/spells.js';
+import { loadDnd2024Data } from '../domain/dnd2024/library.js';
 import {
   armorClassOf,
   attackBonusOf,
@@ -144,6 +158,7 @@ import type {
   StatePatch,
   StateUpdatePayload,
   TacticKind,
+  TokenState,
 } from '@behindveil/shared';
 
 /**
@@ -624,6 +639,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       case 'combat:attack':
         await handleCombatAttack(socket, payload as CombatAttackPayload, ack);
+        return;
+      case 'combat:cast':
+        await handleCombatCast(socket, payload as CombatCastPayload, ack);
         return;
       case 'combat:stabilize':
         await handleCombatStabilize(socket, payload as CombatStabilizePayload, ack);
@@ -2082,6 +2100,498 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         type: 'system',
         subtype: 'notice',
         content: `${attackerName}：${notes.join('；')}`,
+      });
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true, result: resultOut });
+  }
+
+  /**
+   * 法术落血（M24）：算出 patch 并真正提交状态板，返回实际伤害。
+   *
+   * 与 `handleCombatAttack` 的落血口径完全一致：`planDamage` → `commitBoard`，
+   * 由 `hpPatch` 统一处理临时生命值吸收、0 血转昏迷、死亡豁免初始化。
+   * **法术不另写一条落血路径**——否则抗性/临时血/昏迷这三条规则会在两条路径上分叉。
+   */
+  async function landSpellDamage(
+    roomId: string,
+    sessionId: string,
+    board: StateBoard,
+    targetTokenId: string,
+    damage: number,
+    notes: string[],
+  ): Promise<{ board: StateBoard; applied: number }> {
+    if (damage <= 0) {
+      notes.push('目标没有受到伤害');
+      return { board, applied: 0 };
+    }
+    const planned = planDamage(board, targetTokenId, 'damage', {
+      ...({} as ParsedRoll),
+      total: damage,
+    });
+    if (!planned.ok) {
+      notes.push('目标已不在状态板上，伤害未结算');
+      return { board, applied: 0 };
+    }
+    const next = await commitBoard(roomId, sessionId, board, planned.patch);
+    if (next === null) {
+      notes.push('状态板冲突，伤害未结算');
+      return { board, applied: 0 };
+    }
+    notes.push(`造成 ${planned.applied} 点伤害（${planned.before}→${planned.after}）`);
+    return { board: next, applied: planned.applied };
+  }
+
+  /**
+   * 把状态板 + 地图里的一个令牌摘成施法目标（M24）。
+   *
+   * 与 `handleCombatAttack` 收集攻击目标的同一口径：AC、状态、掩体、回避、抗性全部
+   * 从**权威源**现取，客户端不能声明任何数值。
+   */
+  function castTargetOf(board: StateBoard, map: BattleMapState, tokenId: string): CastTargetInput {
+    const token = map.tokens.find((t) => t.id === tokenId);
+    const monster = tokenId.startsWith('mon:')
+      ? board.monsters?.[tokenId.slice('mon:'.length)]
+      : undefined;
+    const pcKey = tokenId.startsWith('pc:') ? tokenId.slice('pc:'.length) : undefined;
+    const name =
+      pcKey !== undefined
+        ? (board.pcs[pcKey]?.sheet.playerName ?? tokenId)
+        : (monster?.name ?? tokenId);
+    return {
+      tokenId,
+      name,
+      ac: armorClassOf(board, tokenId),
+      conditions: conditionsOf(board, map, tokenId),
+      ...(token?.cover !== undefined ? { cover: token.cover } : {}),
+      ...(token?.slots?.dodging === true ? { dodging: true } : {}),
+      ...(monster?.resistances !== undefined ? { resistances: monster.resistances } : {}),
+      ...(monster?.immunities !== undefined ? { immunities: monster.immunities } : {}),
+      ...(monster?.vulnerabilities !== undefined
+        ? { vulnerabilities: monster.vulnerabilities }
+        : {}),
+    };
+  }
+
+  /**
+   * 施法（M24）。
+   *
+   * 与 `handleCombatAttack` 同一条骨架与同一条红线：
+   * 客户端只声明「用哪个棋子、施哪道法术、打哪个目标、用几环位」；
+   * 施法属性调整值、熟练加值、豁免 DC、攻击加值、伤害骰与类型、戏法强化、升环增量、
+   * 范围效应覆盖了谁、法术位够不够——全部由服务端从状态板与规则数据现算。
+   *
+   * 落板顺序刻意与攻击一致：**先扣动作槽与法术位、再掷骰**，避免「骰掷完了才发现
+   * 动作已用/位不够」这种玩家会觉得被耍的情况。
+   *
+   * 三条容易漏的规则（都已实现）：
+   * 1. 每回合至多消耗一个法术位（规则书原文硬限速，戏法/仪式不受限）
+   * 2. 开新专注会打断旧专注 —— 在**掷骰之前**就要告诉玩家
+   * 3. 法术伤害类型必须贯通到抗性/免疫/易伤（否则带抗性的怪永远算不对）
+   */
+  async function handleCombatCast(
+    socket: Socket,
+    data: CombatCastPayload,
+    ack: Ack,
+  ): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    const isHost = me.role === 'host' || me.memberId === room.coHostMemberId;
+    const casterId = data.casterTokenId ?? tokenIdOfPc(me.memberId);
+    if (!isHost && casterId !== tokenIdOfPc(me.memberId)) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '只能用自己的棋子施法' });
+      return;
+    }
+
+    const session = await readSession(layout, me.roomId, sessionId);
+    const rulebook = sessionRuleBook(session);
+    let failure: { message: string } | null = null;
+    let resultOut: unknown = null;
+
+    await enqueue(me.roomId, async () => {
+      let board = await boardFor(me.roomId, sessionId);
+      const map = board.map;
+      if (map === undefined) {
+        failure = { message: '当前没有地图，无法施法' };
+        return;
+      }
+
+      // ① 法术数据（缺失时给出可读原因，而不是「施法功能坏了」）
+      const library = await loadSpellLibrary(layout);
+      if (library === null) {
+        failure = { message: '法术数据未装载（data/dnd2024/spells/mechanics.json 缺失）' };
+        return;
+      }
+      const spell = findSpell(library, data.spell);
+      if (spell === undefined) {
+        failure = { message: `找不到法术：${data.spell}` };
+        return;
+      }
+
+      const casterToken = map.tokens.find((t) => t.id === casterId);
+      if (casterToken === undefined) {
+        failure = { message: `地图上没有这个棋子：${casterId}` };
+        return;
+      }
+      if (!casterId.startsWith('pc:')) {
+        failure = { message: '目前只有玩家角色能施法（怪物施法待后续工单）' };
+        return;
+      }
+
+      // ② 施法者画像：卡上的 classId → 职业数据 → 施法属性 → 调整值
+      const casterKey = casterId.slice('pc:'.length);
+      const casterPc = board.pcs[casterKey];
+      if (casterPc === undefined || casterPc.sheet.rulebook !== 'dnd5e') {
+        failure = { message: '施法者不是 5e 角色卡' };
+        return;
+      }
+      const dnd = await loadDnd2024Data(layout);
+      const profile = spellcasterOf(casterPc.sheet, dnd.classes.get(casterPc.sheet.classId!));
+      if (!profile.ok) {
+        failure = { message: profile.reason };
+        return;
+      }
+
+      const casterConditions = conditionsOf(board, map, casterId);
+      // 失能不能施法（规则书：任何让你无法执行动作的效应同样让你无法执行附赠动作）
+      if (!canConcentrate(casterConditions).ok) {
+        failure = { message: '处于失能状态，无法施法' };
+        return;
+      }
+
+      // ③ 环阶与法术位
+      const slotLevel =
+        data.slotLevel ??
+        (data.useRitual === true ? spell.level : bestSlotLevelFor(spell, casterPc.resources));
+      const slotToSpend = spellSlotLevelFor(spell, data.useRitual === true);
+      if (slotToSpend > 0) {
+        const balance = slotBalanceOf(casterPc.resources, slotToSpend);
+        if (balance.current <= 0) {
+          failure = {
+            message: `没有可用的${SPELL_LEVEL_LABELS[slotToSpend] ?? ''}法术位（当前 ${balance.current}/${balance.max}）`,
+          };
+          return;
+        }
+      }
+      // 每回合至多一个法术位（规则书原文；戏法/仪式不耗位故不受限）
+      const slotsNow = casterToken.slots;
+      if (slotToSpend > 0 && slotsNow !== undefined && slotsNow.spellSlotUsed > 0) {
+        failure = {
+          message: `本回合已消耗过法术位（${SPELL_LEVEL_LABELS[slotsNow.spellSlotUsed] ?? ''}），规则每回合至多消耗一个法术位`,
+        };
+        return;
+      }
+
+      // ④ 目标解析：范围法术由服务端自己算覆盖谁，客户端不能声明「谁被炸到」
+      const targets: CastTargetInput[] = [];
+      let areaTargetCount: number | undefined;
+      let distanceFt = 0;
+      const originToken = map.tokens.find((t) => t.id === data.targetTokenIds[0]);
+
+      if (spell.area !== undefined) {
+        const origin = data.originCell ?? originToken?.cell ?? casterToken.cell;
+        const covered = tokensInArea(
+          map.tokens.filter((t) => t.id !== casterId),
+          {
+            area: spell.area,
+            origin,
+            ...(data.directionRad !== undefined ? { directionRad: data.directionRad } : {}),
+          },
+          map.grid,
+        );
+        areaTargetCount = covered.length;
+        for (const hit of covered) {
+          targets.push(castTargetOf(board, map, hit.token.id));
+        }
+      } else {
+        for (const tokenId of data.targetTokenIds) {
+          const token = map.tokens.find((t) => t.id === tokenId);
+          if (token === undefined) {
+            failure = { message: `地图上没有这个棋子：${tokenId}` };
+            return;
+          }
+          if (tokenId.startsWith('pc:') === casterId.startsWith('pc:')) {
+            // 友方是合法的（治疗/增益法术），但伤害类法术打友方大概率是误点——
+            // 不在这里拦，交给 resolveCast 按法术类型处理（它本来就不判阵营）。
+          }
+          targets.push(castTargetOf(board, map, tokenId));
+        }
+        if (originToken !== undefined) {
+          distanceFt =
+            Math.max(
+              Math.abs(originToken.cell.col - casterToken.cell.col),
+              Math.abs(originToken.cell.row - casterToken.cell.row),
+            ) * map.grid.ftPerCell;
+        }
+      }
+
+      // ⑤ 解析施法（纯函数，不掷骰）
+      const resolution = resolveCast({
+        spell,
+        caster: {
+          spellcastingMod: profile.profile.spellcastingMod,
+          proficiencyBonus: profile.profile.proficiencyBonus,
+          conditions: casterConditions,
+          characterLevel: profile.profile.characterLevel,
+          ...(slotsNow !== undefined && slotsNow.spellSlotUsed > 0
+            ? { slotUsedThisTurn: slotsNow.spellSlotUsed }
+            : {}),
+        },
+        casterTokenId: casterId,
+        slotLevel,
+        ...(data.useRitual === true ? { useRitual: true } : {}),
+        targets,
+        ...(spell.area !== undefined ? { area: spell.area } : {}),
+        ...(areaTargetCount !== undefined ? { areaTargetCount } : {}),
+        distanceFt,
+      });
+      if (resolution.blocked !== undefined) {
+        failure = { message: resolution.blocked };
+        return;
+      }
+
+      // ⑥ 先记账落板：动作槽 + 法术位 + 专注（都在掷骰之前）
+      const notes: string[] = [...resolution.steps];
+      let tokensNext = map.tokens;
+      const spellActionKind = spell.castingTime.kind === 'bonus' ? 'magic' : 'magic';
+      const spent = spendTokenAction(casterToken, spellActionKind, casterConditions);
+      if (!spent.ok) {
+        failure = { message: spent.message };
+        return;
+      }
+      let casterTokenNext: TokenState = spent.token;
+
+      // 专注：开新的会断旧的，必须先告诉玩家
+      const broken = breaksPrevious(casterTokenNext);
+      if (resolution.concentration) {
+        casterTokenNext = beginConcentration(
+          casterTokenNext,
+          spell,
+          slotLevel,
+          resolution.concentrationRounds,
+        );
+        if (broken !== undefined) {
+          notes.push(`打断了原本的专注：${broken.spellName}`);
+        }
+      }
+
+      // 法术位槽位记账（每回合至多一个的限速依据）
+      if (slotToSpend > 0) {
+        casterTokenNext = {
+          ...casterTokenNext,
+          slots: {
+            ...slotsOf(casterTokenNext),
+            spellSlotUsed: slotToSpend,
+          },
+        };
+      }
+      tokensNext = tokensNext.map((t) => (t.id === casterId ? casterTokenNext : t));
+
+      // 法术位余额扣减（走既有 resourcePatch，不新写一条扣位路径）
+      let boardAfterSlots = board;
+      if (slotToSpend > 0) {
+        const slotName = SPELL_SLOT_RESOURCE_NAMES[slotToSpend];
+        if (slotName !== undefined) {
+          const patched = resourcePatch(board, casterKey, slotName, -1);
+          if (patched.ok) {
+            notes.push(
+              `消耗${SPELL_LEVEL_LABELS[slotToSpend] ?? ''}法术位（${patched.before}→${patched.after}）`,
+            );
+            const lock = applyStatePatch(board, patched.patch, board.version);
+            if (!lock.ok) {
+              failure = { message: '状态板已被他人更新，请重试' };
+              return;
+            }
+            boardAfterSlots = lock.next;
+            stateBoards.set(sessionId, lock.next);
+            await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+          }
+        }
+      }
+
+      const afterSlots = await commitBoard(me.roomId, sessionId, boardAfterSlots, {
+        map: { ...map, tokens: tokensNext },
+      });
+      if (afterSlots === null) {
+        failure = { message: '状态板已被他人更新，请重试' };
+        return;
+      }
+      board = afterSlots;
+
+      // ⑦ 掷骰与落血
+      const casterName = casterPc.sheet.playerName;
+      const rolled: string[] = [];
+      let totalDamage = 0;
+
+      for (const targetResolution of resolution.targets) {
+        const targetName = targetResolution.name;
+
+        // 法术攻击
+        if (targetResolution.attack !== undefined) {
+          const atk = targetResolution.attack;
+          const attackRoll = rollDice(atk.expr, { random, rulebook, kind: 'attack' });
+          const attackDice = await recordDice(me.roomId, sessionId, attackRoll, { hidden: false });
+          await persistAndDeliver(me.roomId, sessionId, {
+            type: 'dice',
+            roll: attackDice,
+            hidden: false,
+          });
+          const outcome = attackRoll.check?.outcome;
+          const hit = outcome === 'success' || outcome === 'critical';
+          // 房规 R2：法术攻击可重击（按「攻击检定」统一语义推得，非规则书原文直述）
+          const isCrit = outcome === 'critical' || atk.autoCritical;
+          rolled.push(
+            `${casterName} 对 ${targetName} 法术攻击${isCrit ? '重击' : hit ? '命中' : '未命中'}` +
+              `（${attackRoll.total} vs AC ${atk.effectiveAc}）`,
+          );
+          if (hit && atk.damageExpr !== undefined) {
+            const dmgExpr = isCrit ? (atk.critExpr ?? atk.damageExpr) : atk.damageExpr;
+            const dmgRoll = rollDice(dmgExpr, { random, rulebook });
+            const dmgDice = await recordDice(me.roomId, sessionId, dmgRoll, { hidden: false });
+            await persistAndDeliver(me.roomId, sessionId, {
+              type: 'dice',
+              roll: dmgDice,
+              hidden: false,
+            });
+            const applied = applyDamageRules({
+              ...(atk.damageRules ?? {}),
+              total: dmgRoll.total,
+            });
+            const landed = await landSpellDamage(
+              me.roomId,
+              sessionId,
+              board,
+              targetResolution.tokenId,
+              applied.hpDamage,
+              rolled,
+            );
+            board = landed.board;
+            totalDamage += landed.applied;
+          }
+        }
+
+        // 豁免
+        if (targetResolution.save !== undefined) {
+          const sv = targetResolution.save;
+          if (sv.expr === '') {
+            // 自动失败或全掩体：不许掷骰
+            const reason = sv.autoFail ?? sv.blocked ?? '无法豁免';
+            rolled.push(`${targetName} ${reason}`);
+            if (sv.autoFail !== undefined && sv.damageExpr !== undefined) {
+              // 自动失败 = 全额伤害（相当于豁免没过）
+              const dmgRoll = rollDice(sv.damageExpr, { random, rulebook });
+              const dmgDice = await recordDice(me.roomId, sessionId, dmgRoll, { hidden: false });
+              await persistAndDeliver(me.roomId, sessionId, {
+                type: 'dice',
+                roll: dmgDice,
+                hidden: false,
+              });
+              const applied = applyDamageRules({ ...(sv.damageRules ?? {}), total: dmgRoll.total });
+              const landed = await landSpellDamage(
+                me.roomId,
+                sessionId,
+                board,
+                targetResolution.tokenId,
+                applied.hpDamage,
+                rolled,
+              );
+              board = landed.board;
+              totalDamage += landed.applied;
+            }
+          } else {
+            const saveRoll = rollDice(sv.expr, { random, rulebook, kind: 'save' });
+            const saveDice = await recordDice(me.roomId, sessionId, saveRoll, { hidden: false });
+            await persistAndDeliver(me.roomId, sessionId, {
+              type: 'dice',
+              roll: saveDice,
+              hidden: false,
+            });
+            const succeeded =
+              saveRoll.check?.outcome === 'success' || saveRoll.check?.outcome === 'critical';
+            rolled.push(
+              `${targetName} 豁免${succeeded ? '成功' : '失败'}（${saveRoll.total} vs DC ${sv.dc}）`,
+            );
+            if (sv.damageExpr !== undefined) {
+              const dmgRoll = rollDice(sv.damageExpr, { random, rulebook });
+              const dmgDice = await recordDice(me.roomId, sessionId, dmgRoll, { hidden: false });
+              await persistAndDeliver(me.roomId, sessionId, {
+                type: 'dice',
+                roll: dmgDice,
+                hidden: false,
+              });
+              // 规则书：豁免成功半伤（向下取整）
+              const rawTotal =
+                succeeded && sv.halfOnSuccess ? Math.floor(dmgRoll.total / 2) : dmgRoll.total;
+              const applied = applyDamageRules({ ...(sv.damageRules ?? {}), total: rawTotal });
+              const landed = await landSpellDamage(
+                me.roomId,
+                sessionId,
+                board,
+                targetResolution.tokenId,
+                applied.hpDamage,
+                rolled,
+              );
+              board = landed.board;
+              totalDamage += landed.applied;
+            }
+          }
+        }
+
+        // 自动伤害（魔法飞弹）
+        if (targetResolution.auto !== undefined && targetResolution.auto.damageExpr !== undefined) {
+          const auto = targetResolution.auto;
+          const dmgRoll = rollDice(auto.damageExpr!, { random, rulebook });
+          const dmgDice = await recordDice(me.roomId, sessionId, dmgRoll, { hidden: false });
+          await persistAndDeliver(me.roomId, sessionId, {
+            type: 'dice',
+            roll: dmgDice,
+            hidden: false,
+          });
+          const applied = applyDamageRules({ ...(auto.damageRules ?? {}), total: dmgRoll.total });
+          rolled.push(`${targetName} 受到 ${auto.damageExpr}（${applied.hpDamage} 点）`);
+          const landed = await landSpellDamage(
+            me.roomId,
+            sessionId,
+            board,
+            targetResolution.tokenId,
+            applied.hpDamage,
+            rolled,
+          );
+          board = landed.board;
+          totalDamage += landed.applied;
+        }
+      }
+
+      resultOut = {
+        spell: spell.name,
+        level: spell.level,
+        slotLevelUsed: resolution.slotLevelUsed,
+        concentration: resolution.concentration,
+        targets: resolution.targets.map((t) => t.name),
+        damage: totalDamage,
+        steps: notes,
+        rolls: rolled,
+      };
+
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: `${casterName} 施放${spell.name}：${rolled.length > 0 ? rolled.join('；') : notes.join('；')}`,
       });
     });
 

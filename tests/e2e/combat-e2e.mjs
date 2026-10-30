@@ -309,6 +309,105 @@ async function main() {
       `ok=${attack2.ok} effectiveAc=${attack2.result?.effectiveAc} msg=${String(attack2.message ?? '')}`,
     );
 
+    // ---- 6.5 施法（M24）：整条法术链路在真实服务端上跑通 ----
+    // 先把 PC 改成法师（有法术位与职业，才谈得上施法），并给足三环法术位。
+    // 法术位挂在状态板 PC 层的 resources 上（约定名「三环法术位」）。
+    st = (await api(`/rooms/${room.id}/state`)).stateBoard;
+    sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [meId]: {
+            sheet: {
+              ...st.pcs[meId].sheet,
+              classId: 'wizard',
+              level: 5,
+              occupation: '法师',
+              abilities: { str: 10, dex: 12, con: 12, int: 16, wis: 13, cha: 8 },
+            },
+            conditions: st.pcs[meId].conditions,
+            resources: [
+              { name: '一环法术位', current: 4, max: 4, resetOn: 'long_rest' },
+              { name: '二环法术位', current: 3, max: 3, resetOn: 'long_rest' },
+              { name: '三环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+            ],
+          },
+        },
+      },
+      expectedVersion: st.version,
+    });
+    await sleep(500);
+    // 重置回合槽（新遭遇）——施法要消耗动作，上一段攻击已经用掉了
+    await ackOf(sock, 'combat:start', { surprise: 'none' });
+    await sleep(400);
+
+    const cast = await ackOf(sock, 'combat:cast', {
+      spell: 'fireball',
+      slotLevel: 3,
+      targetTokenIds: [monToken.id],
+    });
+    await sleep(700);
+    check(
+      '法术施放走引擎（火球术，三环位）',
+      cast.ok === true && cast.result?.spell === '火球术' && cast.result?.slotLevelUsed === 3,
+      `result=${JSON.stringify(cast.result ?? {}).slice(0, 160)}`,
+    );
+    check(
+      '法术掷出了豁免骰（火球术是敏捷豁免，DC = 8 + 智力调整值 + 熟练）',
+      // 该 PC 智力 16（+3）、5 级（熟练 +3）→ DC = 8+3+3 = 14。
+      // 不断言具体 DC 数字（那会把「PC 数值改动」变成测试失败），只断言「确实掷了带 DC 的 d20」。
+      dice.some((d) => /^1d20/.test(d.expr) && d.expr.includes('>=')),
+      `dice=${dice
+        .map((d) => d.expr)
+        .join(' | ')
+        .slice(0, 160)}`,
+    );
+
+    st = (await api(`/rooms/${room.id}/state`)).stateBoard;
+    const pcAfterCast = st.pcs[meId];
+    check(
+      '法术位真的扣了（三环 2→1）',
+      (pcAfterCast.resources ?? []).find((r) => r.name === '三环法术位')?.current === 1,
+      JSON.stringify(pcAfterCast.resources ?? []),
+    );
+    check(
+      '施法消耗了动作槽',
+      st.map.tokens.find((t) => t.id === `pc:${meId}`)?.slots?.actionUsed === true,
+    );
+    check(
+      '本回合已消耗的法术位环阶被记下（每回合至多一个）',
+      st.map.tokens.find((t) => t.id === `pc:${meId}`)?.slots?.spellSlotUsed === 3,
+      `spellSlotUsed=${st.map.tokens.find((t) => t.id === `pc:${meId}`)?.slots?.spellSlotUsed}`,
+    );
+
+    // 同一回合再施一次耗位法术 → 必须被拒（规则书原文硬限速）
+    const castAgain = await ackOf(sock, 'combat:cast', {
+      spell: 'fireball',
+      slotLevel: 3,
+      targetTokenIds: [monToken.id],
+    });
+    check(
+      '同回合第二次耗位施法被拒（每回合至多一个法术位）',
+      castAgain.ok === false && String(castAgain.message ?? '').includes('每回合至多'),
+      `ok=${castAgain.ok} msg=${String(castAgain.message ?? '')}`,
+    );
+
+    // 用低环位施高环法术 → 必须被拒
+    // 用低环位施高环法术 → 必须被拒。
+    // 注意：必须**先重置回合槽**，否则会先撞上「每回合一个法术位」那条校验，
+    // 测到的就不是环阶校验了（第一次写这条断言时就踩过这个坑）。
+    await ackOf(sock, 'combat:start', { surprise: 'none' });
+    await sleep(400);
+    const lowSlot = await ackOf(sock, 'combat:cast', {
+      spell: 'fireball',
+      slotLevel: 1,
+      targetTokenIds: [monToken.id],
+    });
+    check(
+      '低环位施高环法术被拒（环阶校验，不是法术位限速）',
+      lowSlot.ok === false && String(lowSlot.message ?? '').includes('三环法术'),
+      `ok=${lowSlot.ok} msg=${String(lowSlot.message ?? '')}`,
+    );
+
     // ---- 6. 困难地形（接口存在且不 reject）----
     st = (await api(`/rooms/${room.id}/state`)).stateBoard;
     const diffCell = { col: 1, row: 1 };

@@ -445,6 +445,7 @@ describe('withTokenCover', () => {
             dashBonusFt: 0,
             disengaged: false,
             dodging: false,
+            spellSlotUsed: 0,
           },
         },
       ],
