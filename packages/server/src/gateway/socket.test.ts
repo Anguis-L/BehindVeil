@@ -5,11 +5,12 @@ import type { AddressInfo } from 'node:net';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { io, type Socket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { PROTOCOL_VERSION, type Message } from '@behindveil/shared';
+import { PROTOCOL_VERSION, RoomSyncSchema, type Message } from '@behindveil/shared';
 import { createDataLayout, type DataLayout } from '../adapters/storage/layout.js';
 import { JsonlStore } from '../adapters/storage/jsonl-store.js';
 import { createRoom, readRoomFile } from '../domain/session/rooms.js';
 import { readSession } from '../domain/session/sessions.js';
+import { readStateBoard } from '../domain/stateboard/board.js';
 import { registerHostRoutes } from './http/host.js';
 import { attachGateway, type GatewayHandle } from './socket.js';
 
@@ -36,6 +37,8 @@ interface JoinAck {
   role?: string;
   activeSessionId?: string | null;
   lastSeq?: number;
+  /** 副 Host 身份（M25 / P2-3）：前端 `canHost` 的唯一来源 */
+  coHostMemberId?: string | null;
   members?: Array<{ id: string; name: string; role: string }>;
   code?: string;
   message?: string;
@@ -80,6 +83,23 @@ afterAll(async () => {
 });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * **等条件成立**（M25 / P2-17）：不要用固定 `sleep(毫秒)` 当同步手段。
+ *
+ * 病史：本文件的「断线补发」等用例原本 `sleep(300)` / `sleep(400)` 之后立刻断言，
+ * **单跑必绿、满载必红**（两轮独立全量里各红过一次）。它们断言的其实是**对外承诺**
+ * （补发把缺的那两条按序送到），不是「400ms 内送到」——用时长当同步，等于把
+ * 「测试机的负载」写进了规格。条件一成立就继续（快机器上比 sleep 更快），超时才失败。
+ */
+async function waitFor(cond: () => boolean, ms = 8000, label = '条件'): Promise<void> {
+  const started = Date.now();
+  while (!cond()) {
+    const waited = Date.now() - started;
+    if (waited >= ms) throw new Error(`等不到「${label}」（已等 ${waited}ms）`);
+    await sleep(20);
+  }
+}
 
 function connect(auth: Record<string, unknown> = { protocol: PROTOCOL_VERSION }): Promise<Socket> {
   return new Promise((resolve, reject) => {
@@ -169,6 +189,32 @@ function waitError(client: Socket, ms = 3000): Promise<AppError> {
       clearTimeout(timer);
       resolve(payload);
     });
+  });
+}
+
+/**
+ * 等一次**符合条件的** `room:sync`（M25 / P2-3）。
+ *
+ * 为什么需要谓词：`room:join` 本身就会触发一次 `room:sync`，若只 `once` 就可能
+ * 抓到「进房那一次」而不是「身份变更那一次」——测试会变成看时序的假绿。
+ */
+function waitRoomSync(
+  client: Socket,
+  predicate: (payload: { coHostMemberId?: string | null }) => boolean,
+  ms = 3000,
+): Promise<{ coHostMemberId?: string | null }> {
+  return new Promise((resolve, reject) => {
+    const onSync = (payload: { coHostMemberId?: string | null }): void => {
+      if (!predicate(payload)) return;
+      clearTimeout(timer);
+      client.off('room:sync', onSync);
+      resolve(payload);
+    };
+    const timer = setTimeout(() => {
+      client.off('room:sync', onSync);
+      reject(new Error('等待符合条件的 room:sync 超时'));
+    }, ms);
+    client.on('room:sync', onSync);
   });
 }
 
@@ -566,16 +612,29 @@ describe('断线清理与补发（T-M1-08）', () => {
 
   it('进房带 lastSeq：服务端补发缺口（升序）', async () => {
     const { room, host } = await setupLiveRoom('补发房');
+    // 先自己收一遍广播：等**两条 IC 都落了盘**（原注释「等两条 IC 落盘」的 sleep(300)
+    // 就是这个意图——但满载下 300ms 不够，于是新人在消息落盘前就进了房，补发自然缺一条）。
+    const persisted: Message[] = [];
+    host.on('msg:broadcast', (p: { msg: Message }) => persisted.push(p.msg));
     host.emit('msg:send', { type: 'ic', content: '第一条' });
     host.emit('msg:send', { type: 'ic', content: '第二条' });
-    await sleep(300); // 等两条 IC 落盘
+    await waitFor(
+      () => persisted.filter((m) => m.type === 'ic').length >= 2,
+      8000,
+      '两条 IC 落盘并广播回来',
+    );
 
     const newcomer = await connect();
     const collected: Message[] = [];
     newcomer.on('msg:broadcast', (p: { msg: Message }) => collected.push(p.msg));
     const ack = await join(newcomer, { inviteCode: room.inviteCode, name: '新人', lastSeq: 0 });
     expect(ack.ok).toBe(true);
-    await sleep(400); // 等补发 + join 广播
+    // 等**补发真的到位**（原来这里是 sleep(400) 赌它到位）
+    await waitFor(
+      () => collected.filter((m) => m.type === 'ic').length >= 2,
+      8000,
+      '补发的两条 IC（lastSeq=0 → seq 2、3）',
+    );
 
     const icSeqs = collected
       .filter((m) => m.type === 'ic')
@@ -978,5 +1037,468 @@ describe('副 Host（T-M8-06，FR-26）', () => {
     observer.close();
     alice.close();
     host.close();
+  });
+
+  /**
+   * M25 / P2-3：副 Host 身份必须**到达客户端**。
+   *
+   * 修复前的真实缺陷：`setCoHost` 改完只发一条 system notice，**不调 `emitRoomSync`**，
+   * 而 `room:sync` 也从不带 `coHostMemberId` → 被设为副 Host 的人界面上看不到任何
+   * Host 面板（服务端却已经放行他能写），撤销后也不会收回。这两条把「到得到」钉死。
+   */
+  it('设/撤副 Host 都会广播 room:sync 且带 coHostMemberId', async () => {
+    /**
+     * 出站 schema 自检不会拦这个字段（`emitChecked` 用的是 `SERVER_EVENT_SCHEMAS`）：
+     * 不合法的事件会被**整条丢弃**，下面的 `waitRoomSync` 就会超时——所以「收得到」
+     * 本身就是出站校验放行的证据；这里再直接钉一次 schema 形状，读代码的人不用推。
+     */
+    expect(
+      RoomSyncSchema.safeParse({ members: [], activeSessionId: null, coHostMemberId: 'm_x' })
+        .success,
+    ).toBe(true);
+
+    const room = await createRoom(layout, { name: 'T17-副Host广播' });
+    const host = await connect();
+    await join(host, { inviteCode: room.inviteCode, hostToken: room.hostToken, name: 'KP' });
+    const alice = await connect();
+    const aliceAck = await join(alice, { inviteCode: room.inviteCode, name: '爱丽丝' });
+    const aliceId = aliceAck.memberId ?? '';
+    expect(aliceId).not.toBe('');
+    await startSession(host, 'mod-t17a');
+
+    const base = `http://127.0.0.1:${port}/rooms/${room.id}`;
+    const put = (memberId: string | null): Promise<Response> =>
+      fetch(`${base}/co-host`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostToken: room.hostToken, memberId }),
+      });
+
+    // 设为副 Host：广播里必须出现她的 memberId（此前只发 notice，客户端收不到身份）
+    const setSync = waitRoomSync(alice, (p) => p.coHostMemberId === aliceId);
+    expect((await put(aliceId)).status).toBe(200);
+    expect((await setSync).coHostMemberId).toBe(aliceId);
+
+    // 撤销：同样广播，值为 null（前端据此收回面板）
+    const clearSync = waitRoomSync(alice, (p) => p.coHostMemberId === null);
+    expect((await put(null)).status).toBe(200);
+    expect((await clearSync).coHostMemberId).toBeNull();
+
+    alice.close();
+    host.close();
+  });
+
+  it('room:join ack 带回 coHostMemberId（副 Host 重连后身份不丢）', async () => {
+    const room = await createRoom(layout, { name: 'T17-副Host重连' });
+    const host = await connect();
+    await join(host, { inviteCode: room.inviteCode, hostToken: room.hostToken, name: 'KP' });
+    const alice = await connect();
+    const aliceAck = await join(alice, { inviteCode: room.inviteCode, name: '爱丽丝' });
+    await startSession(host, 'mod-t17b');
+    expect(
+      (await join(host, { inviteCode: room.inviteCode, hostToken: room.hostToken, name: 'KP' }))
+        .coHostMemberId,
+    ).toBeNull();
+
+    const res = await fetch(`http://127.0.0.1:${port}/rooms/${room.id}/co-host`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostToken: room.hostToken, memberId: aliceAck.memberId }),
+    });
+    expect(res.status).toBe(200);
+
+    // 关键点：她的 `role` 仍是 player（不是 Host），身份全靠 `coHostMemberId`
+    alice.close();
+    await sleep(200);
+    const rejoin = await connect();
+    const again = await join(rejoin, {
+      inviteCode: room.inviteCode,
+      memberId: aliceAck.memberId,
+      name: '爱丽丝',
+    });
+    expect(again.ok).toBe(true);
+    expect(again.memberId).toBe(aliceAck.memberId);
+    expect(again.role).toBe('player');
+    expect(again.coHostMemberId).toBe(aliceAck.memberId);
+
+    rejoin.close();
+    host.close();
+  });
+});
+
+/**
+ * 使用消耗品 `item:use`（M25 / P2-6）：治疗药水（2d4+2）。
+ *
+ * 这组用例盯的全是「不能只靠界面相信」的东西：
+ * ① **骰子由服务端掷并落审计**（payload 里根本没有治疗量）；
+ * ② HP 真的涨、数量真的减、用光后按设计**消失**（且播报里留下「最后一瓶已用尽」）；
+ * ③ `hpPatch` 的 clamp 生效（满血喝不出超上限）；
+ * ④ 四种拒绝给人话：没这件 / 不是消耗品 / 用光了 / 角色已死；
+ * ⑤ 权限：**本人或 Host/副 Host**，普通玩家不能替队友喝；
+ * ⑥ 0 血昏迷：普通玩家本人不能喝，Host 可以灌（灌完自动脱离昏迷、清死亡豁免）。
+ */
+describe('item:use 使用消耗品（M25 / P2-6）', () => {
+  interface UseAck {
+    ok?: boolean;
+    message?: string;
+    rollTotal?: number;
+    healed?: number;
+    countAfter?: number;
+    vanished?: boolean;
+  }
+
+  interface DiceMsg {
+    expr: string;
+    total: number;
+    audit?: { seq: string; rollId: string };
+  }
+
+  function useItem(client: Socket, payload: Record<string, unknown>): Promise<UseAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 5000);
+      client.emit('item:use', payload, (resp: UseAck) => {
+        clearTimeout(timer);
+        resolve(resp ?? {});
+      });
+    });
+  }
+
+  /** 一瓶药水（LMoP 的发放形态：`items[]` 里带 itemId + count） */
+  const potion = (count: number): Record<string, unknown> => ({
+    name: '治疗药水',
+    equipped: false,
+    itemId: 'potion-of-healing',
+    count,
+  });
+
+  function pcEntry(
+    items: unknown[],
+    hp: { max: number; current: number },
+    extra: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      sheet: {
+        rulebook: 'dnd5e',
+        playerName: '薇拉',
+        occupation: '冒险者',
+        abilities: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
+        proficiencyBonus: 2,
+        ac: 14,
+        hp,
+        proficientSkills: [],
+        proficientSaves: [],
+        items,
+        ...extra,
+      },
+      conditions: [],
+      resources: [],
+    };
+  }
+
+  /**
+   * 读状态板。**直接读盘**（与网关 `boardFor` 同一条路径）——测试 app 只注册了
+   * host 路由，`GET /rooms/:id/state` 在这里是 404，走 HTTP 会读到空板而误判。
+   */
+  async function readBoard(
+    roomId: string,
+  ): Promise<{ version: number; pcs: Record<string, { sheet: Record<string, unknown> }> }> {
+    const room = await readRoomFile(layout, roomId);
+    const sessionId = room?.activeSessionId;
+    if (!sessionId) return { version: 0, pcs: {} };
+    return readStateBoard(layout, roomId, sessionId);
+  }
+
+  /** Host 把角色卡放上状态板（整条覆盖语义，与界面同一通道） */
+  async function stage(
+    host: Socket,
+    roomId: string,
+    key: string,
+    entry: Record<string, unknown>,
+  ): Promise<void> {
+    const version = (await readBoard(roomId)).version;
+    // 失败要**响亮**：`state:update` 没有 ack，所以同时等「广播」与「error:app」，
+    // 谁先到算谁——否则 patch 被 schema 拒时只会表现为「读不到角色」这种二手症状。
+    // 顺序要紧：**先挂监听，再 emit，最后 await**。
+    const settled = Promise.race([
+      sleep(2000).then(() => 'timeout'),
+      new Promise<string>((resolve) => host.once('state:broadcast', () => resolve('ok'))),
+      new Promise<string>((resolve) =>
+        host.once('error:app', (e: AppError) => resolve(`error: ${e.message}`)),
+      ),
+    ]);
+    host.emit('state:update', { patch: { pcs: { [key]: entry } }, expectedVersion: version });
+    const result = await settled;
+    if (result !== 'ok') {
+      const now = (await readBoard(roomId)).version;
+      throw new Error(
+        `stage 未落板（我发 expectedVersion=${version}，现在板上 version=${now}）：${result}`,
+      );
+    }
+  }
+
+  function collect(client: Socket): { notices: string[]; rolls: DiceMsg[] } {
+    const notices: string[] = [];
+    const rolls: DiceMsg[] = [];
+    client.on(
+      'msg:broadcast',
+      (p: { msg?: { type?: string; content?: string; subtype?: string; roll?: DiceMsg } }) => {
+        if (p.msg?.type === 'system' && typeof p.msg.content === 'string') {
+          notices.push(p.msg.content);
+        }
+        if (p.msg?.type === 'dice' && p.msg.roll !== undefined) rolls.push(p.msg.roll);
+      },
+    );
+    return { notices, rolls };
+  }
+
+  /** 一个开好团的房间 + 一个 Host 连接 + 一个玩家连接（玩家进房在前，方便看成员 id） */
+  async function roomWithHostAndPlayer(
+    name: string,
+    moduleId: string,
+  ): Promise<{
+    room: { id: string; inviteCode: string; hostToken: string };
+    host: Socket;
+    player: Socket;
+    playerId: string;
+    playerName: string;
+  }> {
+    const room = await createRoom(layout, { name });
+    const host = await connect();
+    await join(host, { inviteCode: room.inviteCode, hostToken: room.hostToken, name: 'KP' });
+    const player = await connect();
+    const playerAck = await join(player, { inviteCode: room.inviteCode, name: '爱丽丝' });
+    const started = await startSession(host, moduleId, 'dnd5e');
+    expect(started.ok).toBe(true);
+    return {
+      room,
+      host,
+      player,
+      playerId: playerAck.memberId ?? '',
+      playerName: '爱丽丝',
+    };
+  }
+
+  it('自己喝：骰子由服务端掷并落审计流水，HP 涨、数量减', async () => {
+    const ctx = await roomWithHostAndPlayer('T20-喝药', 'mod-t20a');
+    expect(ctx.playerId).not.toBe('');
+    await stage(ctx.host, ctx.room.id, ctx.playerId, pcEntry([potion(2)], { max: 12, current: 3 }));
+    const seen = collect(ctx.player);
+
+    const resp = await useItem(ctx.player, {
+      tokenId: `pc:${ctx.playerId}`,
+      itemIndex: 0,
+    });
+    await sleep(300);
+
+    // 骰值：2d4+2 → 4..10（服务端掷的，客户端没传任何数值）
+    expect(resp.ok).toBe(true);
+    expect(resp.rollTotal).toBeGreaterThanOrEqual(4);
+    expect(resp.rollTotal).toBeLessThanOrEqual(10);
+    /**
+     * ⚠️ 这里**不能**写 `healed === rollTotal`（M25 / P2-17 修正）。
+     *
+     * 病史：原断言是 `expect(resp.healed).toBe(resp.rollTotal)`，**满载时约 1/16 概率红**
+     * （实测 `expected 9 to be 10`），单跑几乎必绿——是这一族里最隐蔽的一条。
+     * **它不是竞态，是规格写错了**：`hp` 只有 3/12，**上限只剩 9 点可恢复**，
+     * 而 `2d4+2` 掷到 10 时只能恢复 9（clamp 到 `hp.max`，由 `hpPatch(..., 'heal', roll)` 完成）。
+     * 也就是说「恢复量 = 骰值」这个前提**只在骰值 ≤ 剩余空间时成立**；
+     * 骰值 10 的概率是 1/16（2d4 出 8）——**正好对上「十来次红一次」**。
+     * 同文件「喝到上限」那条已经把 clamp 当作**既定契约**在断言（`healed === 0` + 播报含「被截断」），
+     * 所以这里正确的契约是 **`healed = min(骰值, hp.max − 掷前 HP)`**。
+     * （这与「光明使者」那次同类：**先怀疑规格，再怀疑竞态**——这次又落在规格上。）
+     */
+    expect(resp.healed).toBe(Math.min(resp.rollTotal ?? 0, 12 - 3));
+
+    const board = await readBoard(ctx.room.id);
+    const sheet = board.pcs[ctx.playerId]?.sheet as {
+      hp: { current: number };
+      items: Array<Record<string, unknown>>;
+    };
+    // 同上：HP 只能涨到上限（骰值 10 时 3+10=13 会被 clamp 到 12）
+    expect(sheet.hp.current).toBe(Math.min(3 + (resp.rollTotal ?? 0), 12));
+    expect(sheet.items).toHaveLength(1);
+    expect(sheet.items[0]).toMatchObject({
+      name: '治疗药水',
+      itemId: 'potion-of-healing',
+      count: 1,
+    });
+
+    // 审计流水：骰子消息带 6 位全局流水号（没有审计号的骰子进不了消息流）
+    const roll = seen.rolls.find((r) => r.expr === '2d4+2');
+    expect(roll?.audit?.seq).toMatch(/^\d{6}$/);
+    expect(seen.notices.at(-1)).toContain('喝下治疗药水');
+    expect(seen.notices.at(-1)).toContain('还剩 1 瓶');
+
+    ctx.player.close();
+    ctx.host.close();
+  });
+
+  it('最后一瓶：条目从清单消失，播报留下「最后一瓶已用尽」', async () => {
+    const ctx = await roomWithHostAndPlayer('T20-最后一瓶', 'mod-t20b');
+    await stage(ctx.host, ctx.room.id, ctx.playerId, pcEntry([potion(1)], { max: 12, current: 1 }));
+    const seen = collect(ctx.player);
+
+    const resp = await useItem(ctx.player, { tokenId: `pc:${ctx.playerId}`, itemIndex: 0 });
+    await sleep(300);
+
+    expect(resp.ok).toBe(true);
+    expect(resp.countAfter).toBe(0);
+    expect(resp.vanished).toBe(true);
+    const board = await readBoard(ctx.room.id);
+    const sheet = board.pcs[ctx.playerId]?.sheet as { items: unknown[] };
+    expect(sheet.items).toHaveLength(0);
+    expect(seen.notices.at(-1)).toContain('最后一瓶已用尽');
+
+    ctx.player.close();
+    ctx.host.close();
+  });
+
+  it('喝到上限：clamp 到 hp.max，并点明溢出被截断', async () => {
+    const ctx = await roomWithHostAndPlayer('T20-满血', 'mod-t20c');
+    await stage(
+      ctx.host,
+      ctx.room.id,
+      ctx.playerId,
+      pcEntry([potion(3)], { max: 12, current: 12 }),
+    );
+    const seen = collect(ctx.player);
+
+    const resp = await useItem(ctx.player, { tokenId: `pc:${ctx.playerId}`, itemIndex: 0 });
+    await sleep(300);
+
+    expect(resp.ok).toBe(true);
+    expect(resp.healed).toBe(0);
+    expect(resp.rollTotal).toBeGreaterThanOrEqual(4);
+    const board = await readBoard(ctx.room.id);
+    const sheet = board.pcs[ctx.playerId]?.sheet as { hp: { current: number }; items: unknown[] };
+    expect(sheet.hp.current).toBe(12);
+    // 药水照样消耗（喝掉了就是喝掉了），但治疗量为 0 且**说清**被截断
+    expect(sheet.items).toHaveLength(1);
+    expect(seen.notices.at(-1)).toContain('被截断');
+
+    ctx.player.close();
+    ctx.host.close();
+  });
+
+  it('四种拒绝都给人话：没有这件 / 不是消耗品 / 用光了 / 已死', async () => {
+    const ctx = await roomWithHostAndPlayer('T20-拒绝', 'mod-t20d');
+
+    await stage(ctx.host, ctx.room.id, ctx.playerId, pcEntry([], { max: 12, current: 5 }));
+    const missing = await useItem(ctx.player, { tokenId: `pc:${ctx.playerId}`, itemIndex: 0 });
+    expect(missing.ok).toBe(false);
+    expect(missing.message).toContain('没有第 1 项');
+
+    await stage(
+      ctx.host,
+      ctx.room.id,
+      ctx.playerId,
+      pcEntry([{ name: '龙卫', equipped: true, acBonus: 1, itemId: 'dragonguard' }], {
+        max: 12,
+        current: 5,
+      }),
+    );
+    const notConsumable = await useItem(ctx.player, {
+      tokenId: `pc:${ctx.playerId}`,
+      itemIndex: 0,
+    });
+    expect(notConsumable.ok).toBe(false);
+    expect(notConsumable.message).toContain('不是可使用的消耗品');
+
+    await stage(ctx.host, ctx.room.id, ctx.playerId, pcEntry([potion(0)], { max: 12, current: 5 }));
+    const empty = await useItem(ctx.player, { tokenId: `pc:${ctx.playerId}`, itemIndex: 0 });
+    expect(empty.ok).toBe(false);
+    expect(empty.message).toContain('×0');
+    expect(empty.message).toContain('Host');
+
+    await stage(
+      ctx.host,
+      ctx.room.id,
+      ctx.playerId,
+      pcEntry(
+        [potion(2)],
+        { max: 12, current: 0 },
+        {
+          deathSaves: { successes: 0, failures: 3, stable: false, dead: true },
+        },
+      ),
+    );
+    const dead = await useItem(ctx.player, { tokenId: `pc:${ctx.playerId}`, itemIndex: 0 });
+    expect(dead.ok).toBe(false);
+    expect(dead.message).toContain('死亡');
+
+    ctx.player.close();
+    ctx.host.close();
+  });
+
+  it('权限：普通玩家不能替队友喝；Host/副 Host 可以', async () => {
+    const ctx = await roomWithHostAndPlayer('T20-权限', 'mod-t20e');
+    const carol = await connect();
+    const carolAck = await join(carol, { inviteCode: ctx.room.inviteCode, name: '卡萝' });
+    await stage(ctx.host, ctx.room.id, ctx.playerId, pcEntry([potion(2)], { max: 12, current: 5 }));
+
+    const denied = await useItem(carol, { tokenId: `pc:${ctx.playerId}`, itemIndex: 0 });
+    expect(denied.ok).toBe(false);
+    expect(denied.message).toContain('只能给自己的角色用物品');
+
+    // Host 代行：灌给自己以外的人也行
+    const asHost = await useItem(ctx.host, { tokenId: `pc:${ctx.playerId}`, itemIndex: 0 });
+    await sleep(300);
+    expect(asHost.ok).toBe(true);
+    expect(asHost.healed).toBeGreaterThan(0);
+    expect(carolAck.memberId).not.toBe(ctx.playerId);
+
+    carol.close();
+    ctx.player.close();
+    ctx.host.close();
+  });
+
+  it('0 血昏迷：普通玩家本人不能喝，Host 灌下去会自动脱离昏迷并清死亡豁免', async () => {
+    const ctx = await roomWithHostAndPlayer('T20-昏迷', 'mod-t20f');
+    await stage(
+      ctx.host,
+      ctx.room.id,
+      ctx.playerId,
+      pcEntry(
+        [potion(2)],
+        { max: 12, current: 0 },
+        {
+          deathSaves: { successes: 1, failures: 1, stable: false, dead: false },
+        },
+      ),
+    );
+
+    const self = await useItem(ctx.player, { tokenId: `pc:${ctx.playerId}`, itemIndex: 0 });
+    expect(self.ok).toBe(false);
+    expect(self.message).toContain('昏迷');
+    expect(self.message).toContain('Host');
+
+    const rescued = await useItem(ctx.host, { tokenId: `pc:${ctx.playerId}`, itemIndex: 0 });
+    await sleep(300);
+    expect(rescued.ok).toBe(true);
+    const board = await readBoard(ctx.room.id);
+    const pc = board.pcs[ctx.playerId] as {
+      sheet: { hp: { current: number }; deathSaves?: { successes: number; failures: number } };
+      conditions: Array<{ id: string }>;
+    };
+    expect(pc.sheet.hp.current).toBeGreaterThan(0);
+    expect(pc.conditions.some((c) => c.id === 'unconscious')).toBe(false);
+    expect(pc.sheet.deathSaves).toMatchObject({ successes: 0, failures: 0 });
+
+    ctx.player.close();
+    ctx.host.close();
+  });
+
+  it('旧卡（没有 items 字段）不会炸：如实说「清单里没有这一项」', async () => {
+    const ctx = await roomWithHostAndPlayer('T20-旧卡', 'mod-t20g');
+    const entry = pcEntry([], { max: 12, current: 5 });
+    delete (entry['sheet'] as Record<string, unknown>)['items'];
+    await stage(ctx.host, ctx.room.id, ctx.playerId, entry);
+
+    const resp = await useItem(ctx.player, { tokenId: `pc:${ctx.playerId}`, itemIndex: 0 });
+    expect(resp.ok).toBe(false);
+    expect(resp.message).toContain('没有第 1 项');
+
+    ctx.player.close();
+    ctx.host.close();
   });
 });

@@ -6,7 +6,26 @@
   "hpExpr": "2d6",
   "attackBonus": 4,
   "damageExpr": "1d6+2",
-  "notes": "小型类人生物；打不过就跑，喜欢埋伏与放冷箭",
+  "damageType": "slashing",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 2,
+  "ranged": {
+    "normalFt": 80,
+    "longFt": 320
+  },
+  "notes": "小型类人生物；打不过就跑，喜欢埋伏与放冷箭。弯刀 +4 1d6+2 斩击；短弓 +4 1d6+2 穿刺（80/320 尺）。**注意**：卡上只有一个 damageType（记弯刀=斩击），远程射击时引擎仍按斩击判抗性，短弓实际应是穿刺。灵巧脱逃（附赠动作撤离或躲藏）；隐匿 +6；黑暗视觉 60。",
   "source": "SRD 5.1 / 5e 图鉴数值",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "humanoid",
+  "saveBonus": {
+    "str": -1,
+    "dex": 2,
+    "con": 0,
+    "int": 0,
+    "wis": -1,
+    "cha": -1
+  }
 }

@@ -113,8 +113,47 @@ export function conditionsToSubmit(rows: readonly ConditionRow[]): Condition[] {
   return out;
 }
 
-/** 根据 id 取中文名（下拉自动填 label 用；未知 id 原样返回空串） */
+/**
+ * 根据 id 取中文名（下拉自动填 label 用；**未知 id 返回空串**）。
+ *
+ * ⚠️ 2026-11-01 修：这里原先是 `return CONDITION_LABELS[id]`，对**未知 id** 会返回
+ * `undefined` —— **而本函数的注释一直写着「未知 id 原样返回空串」** ✗。
+ * 调用方（`labelAfterIdChange`）按注释判定 `=== ''`，于是真遇到未知 id 时会把
+ * `undefined` 当成标签写回去 ✗。**注释与代码不一致会直接把下游写坏** —— 修这里，
+ * 不在调用处再糊一层判断（那只会变成第二个真源）。
+ */
 export function conditionLabelOf(id: ConditionId | ''): string {
   if (id === '') return '';
-  return CONDITION_LABELS[id];
+  return CONDITION_LABELS[id] ?? '';
+}
+
+/**
+ * 改一行的「状态 id」之后，**标签应当变成什么**（M25 / P2-24）——**唯一判据**，界面不许自己编。
+ *
+ * ## 它修的是什么
+ *
+ * 界面原来只在**标签为空**时才自动填（`cond.label.trim() === '' && …`）✗ ⇒
+ * 房主把某一行的 id 从 `paralyzed` 改成 `blinded`，**标签还写着「麻痹」** ✗ ——
+ * 于是一行状态**向全桌展示的名字与引擎实际生效的状态不是同一个** ✗。
+ * 这正是本项目反复在杀的那个病：**同一个事实在界面上有两个来源，而它们能不一致。**
+ * （引擎读 `id`（`conditionsOf`）；全桌看 `label`。）
+ *
+ * ## 规则表（**有意的口径，别把它改回去**）
+ *
+ * | 动作 | 标签 | 为什么 |
+ * |---|---|---|
+ * | **选一个 id** | **重置为该 id 的规范中文名**（**覆盖**手改） | id 是引擎生效的那个、label 是全桌看到的那个；两者分叉**就是这条缺陷本身**。任由分叉 = 把界面变成第二个真源 |
+ * | **选「自由文本」(`''`)** | **保留**当前文本 | 切到自由文本正是为了自己写字；此时清空等于把手改内容抹掉 |
+ * | **改标签** | 不动 id（界面另一条分支，不经此函数） | 标签是展示层，不该反过来影响引擎判据 |
+ *
+ * **覆盖手改为什么不算丢信息**：补充说明有**独立字段 `note`**（本文件 `conditionToSubmit` 已处理）——
+ * 手改标签的正当用途（写点备注）应当落在 `note` 上，而不是让 label 与 id 各说各话。
+ *
+ * ⚠️ 未知 id 不可能从下拉里出现（选项只有 shared 的 15 种）⇒ 真出现（数据被手改过）时
+ * `conditionLabelOf` 返回空串，这里**保留原标签**（宁可不覆盖，也不把标签抹成空 —— 空标签的行会在保存时被丢掉 ✗）。
+ */
+export function labelAfterIdChange(nextId: ConditionId | '', currentLabel: string): string {
+  const canonical = conditionLabelOf(nextId);
+  if (canonical === '') return currentLabel; // 自由文本 / 未知 id → 保留手改值
+  return canonical; // 选中结构化状态 → 覆盖（含覆盖手改）
 }

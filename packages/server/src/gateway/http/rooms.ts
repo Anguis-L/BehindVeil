@@ -5,11 +5,13 @@ import {
   type Room,
   type Session,
 } from '@behindveil/shared';
+import { makeRequireAdmin } from './admin-gate.js';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import type { DataLayout } from '../../adapters/storage/layout.js';
 import {
   createRoom,
+  deleteRoom,
   listRoomFiles,
   readRoomFile,
   resetInviteCode,
@@ -94,18 +96,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RestDeps): void {
   const { layout, adminToken } = deps;
 
   // 决议 ②：AIDLE_ADMIN_TOKEN 设置时，除 /healthz 外的全部管理接口要求 X-Admin-Token
-  const requireAdmin = async (
-    req: { headers: Record<string, unknown> },
-    reply: {
-      code(statusCode: number): { send(payload: unknown): unknown };
-    },
-  ): Promise<unknown> => {
-    if (adminToken === undefined) return undefined;
-    if (req.headers['x-admin-token'] !== adminToken) {
-      return reply.code(401).send({ code: 'E-ROOM-01', message: '管理面需要 X-Admin-Token 令牌' });
-    }
-    return undefined;
-  };
+  const requireAdmin = makeRequireAdmin(adminToken);
 
   app.post('/rooms', { preHandler: requireAdmin }, async (req, reply) => {
     const parsed = CreateRoomSchema.safeParse(req.body);
@@ -138,6 +129,25 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RestDeps): void {
     if (!room) return reply.code(404).send({ code: 'E-ROOM-01', message: '房间不存在' });
     const inviteCode = await resetInviteCode(layout, roomId);
     return { inviteCode };
+  });
+
+  /**
+   * **删除房间**（P2-31）：`DELETE /rooms/:roomId` → 204。
+   *
+   * 权限与其它 DELETE 同口径（`requireAdmin` ✓）：`GET /rooms` 本身就是管理面，
+   * 删房是同一信任级的管理动作；**不引入「Host 也能删」**（`hostToken` 不进管理面鉴权）。
+   *
+   * `roomId` 的合法性与路径穿越防护在 `deleteRoom` 内部（白名单正则），这里只做 404。
+   * 房内其他成员**拿不到主动推送**（HTTP 层没有 socket.io）⇒ 他们下次请求会得到
+   * 404「房间不存在」，前端据此提示「房间已被删除」（见 stores/session.ts）。
+   */
+  app.delete('/rooms/:roomId', { preHandler: requireAdmin }, async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    const deleted = await deleteRoom(layout, roomId);
+    if (!deleted) return reply.code(404).send({ code: 'E-ROOM-01', message: '房间不存在' });
+    // 删就直接删（不备份）—— 但**日志记一笔**，事后可追「谁在什么时候删了哪个团」
+    req.log.info({ roomId, roomName: deleted.name }, '已删除房间（含全部会话与消息）');
+    return reply.code(204).send();
   });
 
   app.patch('/rooms/:roomId/settings', { preHandler: requireAdmin }, async (req, reply) => {

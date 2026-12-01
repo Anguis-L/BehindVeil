@@ -34,7 +34,9 @@ function joinInitiative(): void {
   if (!board) return;
   const label = props.senderName;
   const roll = props.msg.type === 'dice' ? props.msg.roll.total : 0;
-  if (store.role !== 'host') {
+  // 能写看板的（Host / 副 Host）直接加入先攻；其余人只能密语**真正的 Host** 提请
+  // （注意：这里找的是 `m.role === 'host'` 那个**展示/联络对象**，不是权限门禁）
+  if (!store.canHost) {
     const host = store.members?.find((m) => m.role === 'host');
     if (host) {
       store.whisper(host.id, `【先攻提请】${label} 掷出 ${roll}，请 Host 加入先攻看板`);
@@ -113,7 +115,7 @@ function joinInitiative(): void {
     </div>
     <div v-if="canJoinInitiative" class="bv-dice-card__actions">
       <button class="bv-board__btn bv-board__btn--ghost" @click="joinInitiative">
-        {{ store.role === 'host' ? '加入先攻' : '提请加入先攻' }}
+        {{ store.canHost ? '加入先攻' : '提请加入先攻' }}
       </button>
       <span v-if="initiativeAsked" class="bv-dice-card__hint">已密语 Host，等其录入</span>
     </div>

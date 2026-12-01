@@ -215,6 +215,78 @@ export function attackCandidates(
     .sort((a, b) => a.ft - b.ft || a.label.localeCompare(b.label, 'zh-Hans-CN'));
 }
 
+/**
+ * 施法候选目标（M25 / P1-6）。
+ *
+ * 与 `attackCandidates` **同形**（同一个 `AttackCandidate`，距离与档位口径一致），
+ * 但**不**复用它的过滤：那一条是「攻击」的语义（敌对且未倒下）。直接拿来当施法目标
+ * 会有两个后果——祝福术这类增益只能对盟友施放、倒下的队友被排除（界面再也救不起来）。
+ *
+ * 这里只做「给定阵营与是否允许倒下，筛出可选令牌」这一层；**阵营、以及倒下该不该允许，
+ * 由 `castTargetSideOf` / `castAllowsDowned`（shared，一处真源）决定**。
+ *
+ * 规则：
+ * - `side='enemy'` → 敌对棋子（`isPc` 与施法者不同）；
+ * - `side='ally'` → 同阵营棋子 **＋ 施法者自己**（祝福术对自己合法）；
+ * - 自己**倒下时**不列入（倒地下无法施法）；其余棋子由 `allowDowned` 决定是否含倒下；
+ * - 距离升序、同距离按名字（与 `attackCandidates` 完全一致，两条下拉的顺序不会打架）。
+ */
+export function castCandidates(
+  tokens: readonly TokenView[],
+  myTokenId: string,
+  opts: { side: 'ally' | 'enemy'; allowDowned: boolean; ftPerCell?: number },
+): AttackCandidate[] {
+  const me = tokens.find((t) => t.id === myTokenId);
+  if (me === undefined) return [];
+  const cellFt = (opts.ftPerCell ?? 5) > 0 ? (opts.ftPerCell ?? 5) : 5;
+  return tokens
+    .filter((t) => {
+      const sameSide = t.isPc === me.isPc;
+      const isMe = t.id === me.id;
+      if (opts.side === 'enemy') {
+        // 自己与同阵营都不是敌人
+        if (isMe || sameSide) return false;
+        return opts.allowDowned || !t.down;
+      }
+      // ally：施法者自己（未倒下时）＋ 同阵营
+      if (isMe) return !t.down;
+      if (!sameSide) return false;
+      return opts.allowDowned || !t.down;
+    })
+    .map((t) => {
+      const ft = distanceFt(me.cell, t.cell, cellFt);
+      return { id: t.id, label: t.label, ft, band: distanceBandOf(ft, cellFt) };
+    })
+    .sort((a, b) => a.ft - b.ft || a.label.localeCompare(b.label, 'zh-Hans-CN'));
+}
+
+/**
+ * 施法侧的棋子盘点（给「没有可选目标」那句提示用）。
+ *
+ * 只说数量，不做判定：`allyTotal` = 同阵营**其他人**（不含施法者自己，因为自己是否
+ * 可选由 `castCandidates` 按「有没有倒下」决定），`enemyAlive` = 敌对且未倒下。
+ */
+export function castCounts(
+  tokens: readonly TokenView[],
+  myTokenId: string,
+): { allyTotal: number; enemyTotal: number; enemyAlive: number } {
+  const me = tokens.find((t) => t.id === myTokenId);
+  if (me === undefined) return { allyTotal: 0, enemyTotal: 0, enemyAlive: 0 };
+  let allyTotal = 0;
+  let enemyTotal = 0;
+  let enemyAlive = 0;
+  for (const t of tokens) {
+    if (t.id === me.id) continue;
+    if (t.isPc === me.isPc) {
+      allyTotal += 1;
+    } else {
+      enemyTotal += 1;
+      if (!t.down) enemyAlive += 1;
+    }
+  }
+  return { allyTotal, enemyTotal, enemyAlive };
+}
+
 /** 距离档位（与 distanceList / movePreview 同一口径，避免界面出现两套说法） */
 function distanceBandOf(ft: number, ftPerCell: number): string {
   if (ft <= ftPerCell) return '近身';
@@ -251,6 +323,22 @@ export function formatAttackResult(resp: AttackAckLike | null | undefined): stri
   if (!result.hit) return `未命中 · 伤害 0 · AC ${result.effectiveAc}`;
   if (result.critical) return `重击 · 伤害 ${result.damage} · AC ${result.effectiveAc}`;
   return `命中 · 伤害 ${result.damage} · AC ${result.effectiveAc}`;
+}
+
+/**
+ * 攻击被拒时的可读文案（P3-④）：把「动作已用」翻译成「该改什么」。
+ *
+ * 病史（2026-11-01 Lead 实测）：动作栏里曾有一个同名「攻击」按钮，点下去只扣动作、
+ * 不掷骰；再去点右侧攻击面板的真按钮就被拒「本回合的动作已经用过了」——而提示
+ * **没有告诉玩家攻击该走哪个入口**。动作栏那个假按钮已删除；这里补上文案：
+ * 被拒「动作已用」**且场上有可攻击目标**时，指向正确入口，并说明这是标准动作、要等下回合。
+ *
+ * 不做任何规则计算：只按服务端回来的原文加一句人话；原文不含「动作已经用过了」就原样返回。
+ */
+export function attackRejectMessage(raw: string, options: { hasAttackTargets: boolean }): string {
+  if (!raw.includes('动作已经用过了')) return raw;
+  if (!options.hasAttackTargets) return raw;
+  return `${raw}——攻击是标准动作，本回合不能再攻击；攻击请用右侧「攻击」面板（点「攻击」掷骰）。`;
 }
 
 // ---- 掩体与困难地形（T-M23-06b）：界面编辑用的不可变更新 ----

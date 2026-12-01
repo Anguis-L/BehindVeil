@@ -20,6 +20,8 @@ import {
   type StatePatch,
 } from '@behindveil/shared';
 import { readAdminToken, writeAdminToken } from '../admin-token.js';
+import { ADMIN_TOKEN_HINT } from '../admin-hint.js';
+import { adminRequestOrThrow } from '../http.js';
 import { clearSeat, readSeat, writeSeat } from '../seat.js';
 import type { SessionSettingsPatch } from '../kp-console.js';
 
@@ -35,6 +37,8 @@ interface JoinAck {
   role?: MemberRole;
   activeSessionId?: string | null;
   lastSeq?: number;
+  /** 副 Host 的 memberId（M25 / P2-3）：`canHost` 的来源之一 */
+  coHostMemberId?: string | null;
   /** 提案增量：进房即带回名册 */
   members?: Member[];
   code?: string;
@@ -51,7 +55,18 @@ interface ServerToClientEvents {
   /** 状态板广播（T-M5-06/10，FR-09）：变更后全员一致 */
   'state:broadcast': (payload: { stateBoard: StateBoard }) => void;
   /** 房间状态快照（2026-10-07）：成员进离/开团后全员对齐成员栏与活跃会话 */
-  'room:sync': (payload: { members: Member[]; activeSessionId: string | null }) => void;
+  'room:sync': (payload: {
+    /** **持久化名册**：离开不会把人删掉（与下面的在线集合是两层，别混） */
+    members: Member[];
+    /**
+     * **在线成员**（M25 / P2-20）：最后一条连接断开就移除。
+     * `undefined` = 旧服务端没带这个字段 → **未知**（不许假装知道，也不许因此写「在线」字样）。
+     */
+    onlineMemberIds?: string[];
+    activeSessionId: string | null;
+    /** 副 Host 身份（M25 / P2-3）：设/撤副 Host 与 Host 转让都会推它 */
+    coHostMemberId?: string | null;
+  }) => void;
 }
 
 /** kp:promptPreview 承载的管线 trace（T-M2-05/09，FR-13）：类型直接取 shared 契约 */
@@ -172,10 +187,41 @@ interface ClientToServerEvents {
     payload: { tokenId: string },
     ack?: (resp: { ok?: boolean; message?: string }) => void,
   ) => void;
+  /**
+   * 短休（M25 / P0-1）：Host/副 Host only。
+   * 客户端只说「花几颗生命骰」——骰面、CON 调整值、回血量、资源重置全由服务端算。
+   */
+  'combat:short-rest': (
+    payload: { tokenId?: string; hitDice?: number },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
+  /** 长休（M25 / P0-1）：Host/副 Host only；回满 HP/法术位、力竭 -1、24h 一次由服务端把关 */
+  'combat:long-rest': (
+    payload: { tokenId?: string },
+    ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
   /** 施加/解除结构化状态（M21 / T-M21-07）：Host/副 Host only；写 PC 状态板或怪物令牌由服务端分流 */
   'combat:condition': (
     payload: CombatConditionPayload,
     ack?: (resp: { ok?: boolean; message?: string }) => void,
+  ) => void;
+  /**
+   * 使用消耗品（M25 / P2-6）：治疗药水（2d4+2）。
+   *
+   * 客户端只说「用谁身上的第几件」——**治疗量与骰值都不传**，服务端
+   * `rollDice(createCsprngRandom())` 掷出并落审计；权限（本人或 Host/副 Host）
+   * 也由服务端判。
+   */
+  'item:use': (
+    payload: { tokenId?: string; itemIndex: number },
+    ack?: (resp: {
+      ok?: boolean;
+      message?: string;
+      rollTotal?: number;
+      healed?: number;
+      countAfter?: number;
+      vanished?: boolean;
+    }) => void,
   ) => void;
   /**
    * 攻击（M20 / T-M20-04）：声明「我用这个棋子打那个棋子」。
@@ -314,10 +360,21 @@ interface ClientToServerEvents {
   'state:update': (payload: { patch: StatePatch; expectedVersion: number }) => void;
   /** 快照生成（T-M5-07/10）：仅 Host，SnapshotMsg 入流 */
   'state:snapshot': (payload: Record<string, never>) => void;
+  /**
+   * 回滚最近一次叙事推进（J6 / task-61）：Host/副 Host。
+   *
+   * ⚠ 服务端这个事件**没有 ack**（`handleNarrativeRevert` 只 emitError / 广播），
+   * 所以这里也不收回调：成功靠 `state:broadcast`（version+1）反映，失败靠 `error:app`。
+   */
+  'narrative:revert': (payload: Record<string, never>) => void;
 }
 
-/** 管理面 REST 401 提示（前端默认不带 X-Admin-Token，必须让 KP 看得见原因） */
-const ADMIN_TOKEN_HINT = '需要管理令牌，请在 KP 控制台填写';
+/**
+ * 管理面 REST 401 提示（前端默认不带 X-Admin-Token，必须让 KP 看得见原因）。
+ *
+ * 文案**只有一处定义**（`admin-hint.ts`，M25 / P2-15）：以前 `monster-tools.ts` 还抄了一份，
+ * 并有测试断言两份「逐字相同」——那是把两处真源制度化。
+ */
 
 let socket: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
 
@@ -329,8 +386,20 @@ export const useSessionStore = defineStore('session', {
     roomId: '',
     memberId: '',
     role: 'player' as MemberRole,
+    /**
+     * 副 Host 的 memberId（M25 / P2-3）。**房间级**值：它说的是「本房谁是副 Host」，
+     * 与 `memberId`（我是谁）配合才能判断「我能不能当 Host 用」——见 `canHost`。
+     * 来源：join ack、`room:sync`（设/撤副 Host 与 Host 转让都会推）。
+     */
+    coHostMemberId: null as string | null,
     activeSessionId: null as string | null,
     members: [] as Member[],
+    /**
+     * **在线成员 id**（M25 / P2-20）——`null` = **未知**（还没收到过带该字段的 `room:sync`，
+     * 例如旧服务端）。与 `members`（持久化名册、离开不删人）是**两层**：
+     * 界面凡是要说「在线」的地方，一律以本字段为准；**`null` 时不许说「在线」**。
+     */
+    onlineMemberIds: null as string[] | null,
     messages: [] as Message[],
     maxSeq: 0,
     /** 本轮进房是否已拉过 REST 历史（join 内部防重入；跨房间重进在 join 开头复位） */
@@ -347,8 +416,18 @@ export const useSessionStore = defineStore('session', {
     /** KP 控制台：本房会话列表（管理面 REST，需令牌） */
     sessions: [] as Session[],
     sessionsLoading: false,
-    /** 管理令牌：仅内存 + sessionStorage，不落 localStorage（见 admin-token.ts） */
-    adminToken: readAdminToken(),
+    /**
+     * 管理令牌**是否已填**——注意这里只有布尔值，**不缓存令牌本身**（M25 / P2-18）。
+     *
+     * 病史：此前这里是 `adminToken: readAdminToken()`，即**令牌的第二份来源**
+     * （另一份是 sessionStorage）。于是有的调用点读这份缓存副本、有的现读 sessionStorage，
+     * **只在非正常路径下不一致——而那种不一致最难查**（实测被咬过一次：
+     * 直接写 sessionStorage 时缓存副本仍是空 → 世界书/卡库 401）。
+     * 现在**唯一的读取口是 `admin-token.ts` 的 `readAdminToken()`**；
+     * 这里只留一个**给界面用的布尔**（「填入 / 更新」按钮与提示文案）。
+     * 守卫（`tests/web-http-guard.test.ts`）会断言全仓不再出现 `store.adminToken`。
+     */
+    hasAdminToken: readAdminToken() !== '',
     /**
      * 正在流式的 KP 叙事占位（T-M3-08，FR-05）。seq 为触发消息 seq（服务端
      * narration:delta 的 payload，仅作占位标识）；落盘广播 + narration:done 到达
@@ -370,6 +449,17 @@ export const useSessionStore = defineStore('session', {
     /** 剧本/模组列表（管理面 REST GET /modules） */
     modules: [] as ModuleInfo[],
     modulesLoading: false,
+    /**
+     * 房间列表（P2-31）：`GET /rooms`（管理面）。入口页列出并允许删除陈旧/测试房间。
+     * 此前前端**零处**调用 `GET /rooms` ⇒ 界面根本没有「房间列表」（只有建房/加房）✗。
+     */
+    rooms: [] as Array<{
+      id: string;
+      name: string;
+      memberLimit: number;
+      activeSessionId: string | null;
+    }>,
+    roomsLoading: false,
     /** 本机是否带内置示例剧本（GET /modules/samples） */
     samplesAvailable: false,
     /**
@@ -382,6 +472,13 @@ export const useSessionStore = defineStore('session', {
       source: string;
       cardId?: string;
       sheet: PCSheet;
+      /**
+       * **服务端算好的派生只读值**（P2-26）。目前只有被动察觉。
+       * ⚠️ **前端不重算它**：唯一实现在服务端 `passivePerceptionOf`（`rulebook/dnd5e.ts`）。
+       * 前端复算 = 同一规则两份实现，两份会漂（我们杀了一年的病）。
+       * 非 dnd5e 卡（COC7/generic）没有这个口径 ⇒ 服务端不返回该字段。
+       */
+      derived?: { passivePerception?: number };
     }>,
     rosterLoading: false,
     /** LLM 运行时配置快照（GET /llm；**不含明文密钥**，只有 hasApiKey/apiKeyHint） */
@@ -394,6 +491,25 @@ export const useSessionStore = defineStore('session', {
     memberNameMap(state): Map<string, string> {
       return new Map(state.members.map((m) => [m.id, m.name]));
     },
+
+    /**
+     * **能不能当 Host 用**——所有 Host 面板的唯一判据（M25 / P2-3）。
+     *
+     * 与**服务端**口径逐字对应（`packages/server/src/gateway/socket.ts` 的
+     * `isHost = me.role === 'host' || me.memberId === room.coHostMemberId`）。
+     * 服务端早就允许副 Host 写状态板/放怪/开团准备，但前端此前只有 `role === 'host'`
+     * 一个判据 → 被指定的副 KP「服务端能做、界面什么都看不到」。
+     *
+     * ⚠ **服务端若改了权限口径，这里必须同步改**——这是前端侧唯一的那句话。
+     * 另外：`role` 是「我是谁」（还有一个 `observer` 态），`canHost` 才是权限；
+     * 展示「谁是 Host」请继续用 `member.role === 'host'`，不要拿 `canHost` 顶替
+     * （否则副 Host 会被显示成 Host）。
+     */
+    canHost(state): boolean {
+      return (
+        state.role === 'host' || (state.memberId !== '' && state.memberId === state.coHostMemberId)
+      );
+    },
   },
 
   actions: {
@@ -402,6 +518,11 @@ export const useSessionStore = defineStore('session', {
       this.inviteCode = inviteCode;
       this.name = name;
       this.historyLoaded = false; // 每次显式进房都重新拉一轮历史
+      /**
+       * 在线态（M25 / P2-20）置回**未知**：进房到收到第一条带该字段的 `room:sync` 之间，
+       * 界面不许沿用上一个房间的在线名单（那会显示一个**碰巧对得上**的假名单）。
+       */
+      this.onlineMemberIds = null;
 
       const payload: RoomJoinPayload = {
         inviteCode,
@@ -429,6 +550,7 @@ export const useSessionStore = defineStore('session', {
       this.roomId = ack.roomId ?? '';
       this.memberId = ack.memberId ?? '';
       this.role = ack.role ?? 'player';
+      this.coHostMemberId = ack.coHostMemberId ?? null;
       this.activeSessionId = ack.activeSessionId ?? null;
       this.members = ack.members ?? [];
       this.view = 'room';
@@ -494,13 +616,14 @@ export const useSessionStore = defineStore('session', {
      * 过期回 E-ST-01——服务端冲突时会广播最新版，本地板自动对齐后可重试。
      */
     updateState(patch: StatePatch): void {
-      if (this.role !== 'host' || !this.stateBoard) return;
+      // `canHost`（≠ `role === 'host'`）：副 Host 服务端本就放行，前端不能再挡（M25 / P2-3）
+      if (!this.canHost || !this.stateBoard) return;
       getSocket().emit('state:update', { patch, expectedVersion: this.stateBoard.version });
     },
 
     /** Host 生成快照（T-M5-07/10）：SnapshotMsg 入流 */
     requestSnapshot(): void {
-      if (this.role !== 'host' || !this.activeSessionId) return;
+      if (!this.canHost || !this.activeSessionId) return;
       getSocket().emit('state:snapshot', {});
     },
 
@@ -557,7 +680,18 @@ export const useSessionStore = defineStore('session', {
             model: '',
             temperature: 0.7,
             maxHistoryMessages: 40,
-            worldBookBudgetTokens: 2000,
+            /**
+             * 世界书预算 3000（2026-10-31 从 2000 上调）。
+             *
+             * 为什么：`scan.ts` 里 kpOnly 条目是**恒命中**（不看关键词），所以它们是
+             * 固定成本——一个正经模组（如 LMoP 80 条世界书）的 kpOnly + constant
+             * 合计就有 1237 token，2000 预算只剩 763 给真正按关键词/幕命中的条目，
+             * 实测只能装入 3 条召回条目；调到 3000 后能装 7 条。
+             *
+             * 安全性：S7 硬顶是 contextWindowTokens - outputReserveTokens = 30720，
+             * 3000 预算下整份 prompt 实测约 5100 token，离硬顶很远，不会挤掉历史。
+             */
+            worldBookBudgetTokens: 3000,
             scanDepth: 4,
             contextWindowTokens: 32_768,
             outputReserveTokens: 2_048,
@@ -671,6 +805,63 @@ export const useSessionStore = defineStore('session', {
     stabilize(tokenId: string, cb?: (resp: { ok?: boolean; message?: string }) => void): void {
       if (!this.activeSessionId) return;
       getSocket().emit('combat:stabilize', { tokenId }, cb);
+    },
+
+    /**
+     * 回滚最近一次叙事推进（J6 / task-61）。
+     *
+     * 服务端把 `narrativeSnapshots` 里最近一次快照 pop 出来，**状态板与进度一起**回退
+     * 到那次 KP 写入之前（只留最近 20 次，内存态：重启即失）。
+     *
+     * 走既有 socket 封装（`getSocket().emit`），**不新造通道**——否则就是第二处真源。
+     * 服务端无 ack ⇒ 不收回调：成功由 `state:broadcast` 触发面板重拉，失败由 `error:app`
+     * 落到 `store.error`（面板里会念出来）。
+     */
+    revertNarrative(): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('narrative:revert', {});
+    },
+
+    /**
+     * 短休（M25 / P0-1）：Host/副 Host 专用。
+     *
+     * 只传「花几颗生命骰」（缺省 0 = 只刷 short_rest 资源）；回血量由服务端
+     * 用 CSPRNG 掷 `Nd{职业生命骰}`、加 CON 调整值算出，客户端拿不到也不能传。
+     */
+    shortRest(
+      tokenId: string,
+      hitDice = 0,
+      cb?: (resp: { ok?: boolean; message?: string }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:short-rest', { tokenId, hitDice }, cb);
+    },
+
+    /**
+     * 使用消耗品（M25 / P2-6）：治疗药水（2d4+2）。
+     *
+     * 只传「用谁身上的第几件」——**治疗量、骰值、新 sheet 都不传**：服务端
+     * `rollDice(createCsprngRandom())` 掷出并落审计流水，客户端拿不到也不能传
+     * （CODING_STANDARDS §2.2）。权限由服务端判（角色本人或 Host/副 Host）。
+     */
+    useItem(
+      tokenId: string,
+      itemIndex: number,
+      cb?: (resp: { ok?: boolean; message?: string }) => void,
+    ): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('item:use', { tokenId, itemIndex }, cb);
+    },
+
+    /**
+     * 长休（M25 / P0-1）：Host/副 Host 专用。
+     *
+     * 服务端回满 HP、恢复一半生命骰、重置 long_rest 资源（法术位）、力竭 -1，
+     * 并记下时间戳——24 小时内第二次会被拒绝（没有定时器，只是比较时间戳）。
+     */
+    longRest(tokenId: string, cb?: (resp: { ok?: boolean; message?: string }) => void): void {
+      if (!this.activeSessionId) return;
+      getSocket().emit('combat:long-rest', { tokenId }, cb);
     },
 
     /**
@@ -843,22 +1034,23 @@ export const useSessionStore = defineStore('session', {
     },
 
     requestPreview(): void {
-      // host only（服务端同校验）；回包走 kp:promptPreview 监听
-      if (this.role !== 'host' || !this.activeSessionId) return;
+      // host only（服务端同校验）；回包走 kp:promptPreview 监听。副 Host 同权（canHost）
+      if (!this.canHost || !this.activeSessionId) return;
       this.previewLoading = true;
       getSocket().emit('kp:previewPrompt', {});
     },
 
     /** 房内实时指标（T-M6-05，FR-13 / R-02）：仅 Host，回包走 kp:metricsResult */
     requestMetrics(sessionId?: string): void {
-      if (this.role !== 'host' || !this.activeSessionId) return;
+      if (!this.canHost || !this.activeSessionId) return;
       this.metricsLoading = true;
       getSocket().emit('kp:metrics', sessionId ? { sessionId } : {});
     },
 
     setAdminToken(token: string): void {
-      this.adminToken = token.trim();
-      writeAdminToken(this.adminToken);
+      // 令牌只进 sessionStorage（唯一真源）；store 里只留「填没填」这个给界面看的布尔
+      writeAdminToken(token.trim());
+      this.hasAdminToken = readAdminToken() !== '';
     },
 
     // ---- 建房 / 剧本 / AI 模型（2026-10-08 可用性改造）----
@@ -889,6 +1081,39 @@ export const useSessionStore = defineStore('session', {
           inviteCode: room.inviteCode,
           hostToken: room.hostToken,
         };
+        return true;
+      } catch (error) {
+        this.error = messageOf(error);
+        return false;
+      }
+    },
+
+    /**
+     * 房间列表（P2-31）：`GET /rooms`（管理面）。
+     * 入口页据此列出房间并支持删除 —— 此前前端**零处**调用它 ⇒ 界面上没有房间列表 ✗。
+     */
+    async loadRooms(): Promise<void> {
+      this.roomsLoading = true;
+      this.error = '';
+      try {
+        this.rooms = await adminRequest<typeof this.rooms>('/rooms', 'GET');
+      } catch (error) {
+        this.error = messageOf(error);
+      } finally {
+        this.roomsLoading = false;
+      }
+    },
+
+    /**
+     * 删除房间（P2-31）：`DELETE /rooms/:id` → 204。
+     * 服务端删的是整个 `data/rooms/<id>/`（房间文件 + 全部会话/消息/状态板）——**不可恢复**。
+     * 成功后从本地列表移除；失败给一句人话（不静默）。
+     */
+    async deleteRoomById(roomId: string): Promise<boolean> {
+      this.error = '';
+      try {
+        await adminRequest<void>(`/rooms/${encodeURIComponent(roomId)}`, 'DELETE');
+        this.rooms = this.rooms.filter((r) => r.id !== roomId);
         return true;
       } catch (error) {
         this.error = messageOf(error);
@@ -1160,6 +1385,16 @@ export const useSessionStore = defineStore('session', {
       try {
         // 玩家侧端点：免管理令牌，且不下发邀请码（2026-09-25 路由分离）
         const res = await fetch(`/rooms/${this.roomId}/public`);
+        if (res.status === 404) {
+          /**
+           * P2-31：房间被管理员删掉了。此前的 `if (!res.ok) return;` 是**静默吞掉** ✗ ——
+           * 房内成员会一直停在旧界面上、没有任何解释。现在：**清座席回首页 + 一句可读提示** ✓。
+           * ⚠️ 顺序要紧：`leaveRoom()` 会 `$reset()` 把 error 清空 ⇒ 提示必须在它之后设。
+           */
+          this.leaveRoom();
+          this.error = '房间已被删除，已返回首页';
+          return;
+        }
         if (!res.ok) return;
         const room = (await res.json()) as { activeSessionId?: string | null };
         this.activeSessionId = room.activeSessionId ?? null;
@@ -1183,10 +1418,11 @@ export const useSessionStore = defineStore('session', {
 });
 
 /**
- * 管理面 REST 统一出口（T-M6-04/05）：带上 KP 填的 X-Admin-Token。
+ * 管理面 REST 出口（T-M6-04/05）：带上 KP 填的 X-Admin-Token。
  *
- * 前端默认不带令牌（网页端拿不到），所以 401 必须翻译成一句人话，
- * 而不是静默失败让 KP 以为功能坏了；其余错误优先用服务端的 message。
+ * ⚠️ 自 M25 / P2-18 起这里是 `http.ts` 的**薄包装**——头拼装、无 body 不带 `Content-Type`、
+ * 错误翻译（401 → 唯一文案；否则服务端 `message` 优先）**都只有 `adminRequestJson` 一处实现**。
+ * **别在这里再写第二份**（`tests/web-http-guard.test.ts` 会红）。
  */
 async function adminRequest<T>(
   path: string,
@@ -1195,31 +1431,46 @@ async function adminRequest<T>(
   /** 401 的人话提示：不同场景的补救动作不同（KP 控制台填 vs 建房面板填） */
   tokenHint: string = ADMIN_TOKEN_HINT,
 ): Promise<T> {
-  const token = readAdminToken();
-  const res = await fetch(path, {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { 'X-Admin-Token': token } : {}),
+  return adminRequestOrThrow<T>(
+    path,
+    {
+      method,
+      ...(body === undefined ? {} : { body }),
+      ...(tokenHint === ADMIN_TOKEN_HINT ? {} : { tokenHint }),
     },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  if (res.status === 401) throw new Error(tokenHint);
-  const payload: unknown = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(errorMessage(payload, res.status));
-  return payload as T;
-}
-
-function errorMessage(payload: unknown, status: number): string {
-  if (typeof payload === 'object' && payload !== null) {
-    const message = (payload as { message?: unknown }).message;
-    if (typeof message === 'string') return message;
-  }
-  return `管理面请求失败（${status}）`;
+    { adminToken: readAdminToken() },
+  );
 }
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : '管理面请求失败';
+}
+
+/**
+ * 开团后能对**名册**做什么（P1-8）——**判据与措辞都不在这里**。
+ *
+ * ⚠️ 自 P2-21 起，**唯一真源搬进了 `packages/shared/src/roster-edit.ts`**：
+ * 这条规则是**三处同说一句话**（界面禁用原因 / 服务端拒绝文案 / `sync-to-board` 的 409），
+ * 而**这条缺陷整个就是从「同一件事在不同地方有不同说法」来的**
+ * （UI 禁用了它自己 tooltip 推荐的路径、服务端 404 又在教同一条走不通的路）。
+ * 所以「同源」现在是**由构造保证**的：三处都 import 同一个函数与同一句 `ROSTER_EDIT_BLOCKED_MESSAGE`，
+ * 不再靠各自记得抄对。
+ *
+ * 这里保留同名 re-export 只是**兼容既有 import**（`CardImportPanel.vue` 与用例都从这里取）——
+ * **别在本文件重新实现一遍**；要改判据或措辞，改 shared 那一处。
+ */
+export { rosterEditBlockReason } from '@behindveil/shared';
+
+/**
+ * 未开团返回空串；开团后**允许改**时给一句说明。
+ *
+ * 与 `rosterEditBlockReason` **刻意分开**：一个是「为什么不能点」，一个是「点了会怎样」，
+ * 混成一条 tooltip 会让允许的那一态看不出名册改动不进会话这件事。
+ */
+export function rosterEditInfoText(sessionActive: boolean): string {
+  return sessionActive
+    ? '已开团：声明只进名册、不进当前会话；中途加入的角色，声明后点该行的「同步进当前会话」把它装进来。'
+    : '';
 }
 
 function getSocket(): Socket<ServerToClientEvents, ClientToServerEvents> {
@@ -1254,6 +1505,10 @@ function getSocket(): Socket<ServerToClientEvents, ClientToServerEvents> {
             store.activeSessionId = resp.activeSessionId ?? null;
             store.members = resp.members ?? [];
             if (resp.role) store.role = resp.role; // 服务端权威角色回写（防降级漂移）
+            // 副 Host 身份同权威回写：重连后不能把副 KP 的面板丢掉（M25 / P2-3）
+            if (resp.coHostMemberId !== undefined) {
+              store.coHostMemberId = resp.coHostMemberId ?? null;
+            }
           }
         },
       );
@@ -1301,7 +1556,22 @@ function getSocket(): Socket<ServerToClientEvents, ClientToServerEvents> {
   // 只在自己 join ack 时拿过一次名册与活跃会话，之后永远滞后
   socket.on('room:sync', (payload) => {
     store.members = payload.members;
+    /**
+     * 在线态（M25 / P2-20）：**服务端是权威，前端只渲染不推断**。
+     * 旧服务端不带这个字段 → 置回 `null`（未知）：界面据此退回「不说在线」的措辞，
+     * **不能**因为「不知道」就默认所有人都算在线（那正是被修的层次混用）。
+     * 同样的道理：离开房间时也要清掉，避免下次进房前残留上一个房间的在线态。
+     */
+    store.onlineMemberIds = payload.onlineMemberIds ?? null;
     store.activeSessionId = payload.activeSessionId;
+    /**
+     * 副 Host 身份（M25 / P2-3）：设/撤副 Host、Host 转让都会推这一项。
+     * `undefined` = 旧服务端没带这个字段 → **保留本地值**，不要清成 null
+     * （否则滚动升级窗口里副 KP 的面板会凭空消失）；`null` 才是「明确没有副 Host」。
+     */
+    if (payload.coHostMemberId !== undefined) {
+      store.coHostMemberId = payload.coHostMemberId ?? null;
+    }
   });
 
   return socket;

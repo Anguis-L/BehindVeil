@@ -6,7 +6,22 @@
   "hpExpr": "1d4",
   "attackBonus": 5,
   "damageExpr": "1d4+3",
-  "notes": "贴上来吸血，吸饱就飞走",
+  "damageType": "piercing",
+  "speedFt": 40,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 3,
+  "notes": "贴上来吸血，吸饱就飞走。吸血 +5 1d4+3 穿刺并附着；附着后不再攻击，每回合开始目标失 1d4+3 HP，吸满 10 点或目标死亡才脱离（用 5 尺移动可自行脱落）。步行 10 / 飞行 40（speedFt 取飞行，否则地图上几乎挪不动）；黑暗视觉 60。",
   "source": "SRD 5.1 / 5e 图鉴数值",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "beast",
+  "saveBonus": {
+    "str": -3,
+    "dex": 3,
+    "con": 0,
+    "int": -4,
+    "wis": -1,
+    "cha": -2
+  }
 }

@@ -6,7 +6,22 @@
   "hpExpr": "4d10+4",
   "attackBonus": 5,
   "damageExpr": "1d8+3",
-  "notes": "结网伏击，咬中带毒",
+  "damageType": "piercing",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 2,
+  "initiativeBonus": 3,
+  "notes": "结网伏击，咬中带毒。啃咬 +5 1d8+3 穿刺 + DC 11 体质否则 2d8 毒素（失败减半；降到 0 则稳定但中毒 1 小时且麻痹）；蛛网（充能 5）+5 30/60 尺束缚（DC 12 力量挣脱，不造成伤害故未登记 ranged）。蛛行、蛛网感知、蛛网行走；隐匿 +7；盲视 10、黑暗视觉 60。大型（2 格）。",
   "source": "SRD 5.1 / 5e 图鉴数值",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "beast",
+  "saveBonus": {
+    "str": 2,
+    "dex": 3,
+    "con": 1,
+    "int": -4,
+    "wis": 0,
+    "cha": -3
+  }
 }

@@ -82,7 +82,10 @@ git tag v0.1.0 && git push --tags    # 触发 .github/workflows/release.yml
 仓库自带原创短篇模组 **「雾桥驿站」**（`examples/modules/fogbridge-5e/`，D&D 5e：断桥清障、查案、御兽一夜完团）：
 
 ```bash
-node scripts/seed-example-module.mjs   # 把示例模组复制进 data/modules/（幂等，已有则跳过）
+pnpm seed        # = node scripts/seed-example-module.mjs
+                 # 一次装好两样：示例模组 → data/modules/（含模组自带的怪物卡）
+                 #             角色卡库  → data/cards/（界面「选择玩家卡」读它）
+                 # 幂等：已有则跳过；用户自建的卡不会被覆盖/删除
 ```
 
 然后：建房（网页上点就行，见上一节）→ 玩家用邀请码进房 → KP 控制台「开团」选剧本 `fogbridge-5e` →
@@ -91,7 +94,8 @@ node scripts/seed-example-module.mjs   # 把示例模组复制进 data/modules/�
 
 模组覆盖 5e 全部机制触发点：属性检定（挪横梁·力量）、豁免（烈酒·体质）、攻击（夜嚎兽·AC 13）、
 伤害/治疗（服务端掷骰自动写状态板 HP）、优势/劣势（高台 `adv` / 浓雾 `dis`，玩家手骰骰式末尾直接加）。
-发布包已内置 `examples/`，部署后执行同一条种子命令即可。
+发布包已内置 `examples/`，部署后执行同一条种子命令（`pnpm seed`）即可 ——
+它同时装好**示例模组**与**角色卡库**（后者 P2-23 之前要另跑 `export-pc-cards-to-library.mjs`，且那件事只写在脚本注释里）。
 
 ### 5 分钟跑一场 generic 团（自定义判定表）
 

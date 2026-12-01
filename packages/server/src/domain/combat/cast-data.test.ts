@@ -307,7 +307,16 @@ describe('真实数据：抽查常用法术的结算', () => {
     expect(r.targets[0]!.auto?.damageType).toBe('force');
   });
 
-  it('疗伤术：功能类（只记账），带治疗骰式', () => {
+  /**
+   * 疗伤术：**必须产出治疗量**（2026-10-31 修复）。
+   *
+   * 旧断言写的是「功能类（只记账），治疗由 KP 叙事 + 治疗链路处理」——**这句话本身
+   * 就是缺陷的成因**：它把「引擎不管治疗」当成了规格。后果是 7 个治疗法术在真实
+   * 路径上一次都没回过血（网关也从不读 `healing`）。
+   *
+   * 规则书写的是「恢复 X 点生命值」，这是确定数值、不是叙事裁决的事。
+   */
+  it('疗伤术：产出治疗骰式（不是只记账）', () => {
     const cure = find('Cure Wounds');
     const r = resolveCast({
       spell: cure,
@@ -318,8 +327,43 @@ describe('真实数据：抽查常用法术的结算', () => {
     });
     expect(r.blocked).toBeUndefined();
     expect(r.slotLevelUsed).toBe(1);
-    // 房规 R3：utility 类不产数值，治疗由 KP 叙事 + 治疗链路处理
-    expect(r.steps.join()).toContain('具体效果由 KP 叙事裁决');
+    // 真实数据里疗伤术是 2d8
+    expect(r.targets[0]!.healing?.expr).toBe('2d8');
+    // 不能再落进「效果由 KP 叙事裁决」那条（那是功能类法术的语义）
+    expect(r.steps.join()).not.toContain('具体效果由 KP 叙事裁决');
+    expect(r.steps.join()).toContain('治疗');
+  });
+
+  /**
+   * 升环治疗（M25 补齐）。
+   *
+   * 机制侧（`upcastHealingExpr`）与数据侧（`healing.upcastPerLevel`）都已就位：
+   * 此前 `mechanics.json` 的 7 个治疗法术只有 `expr`、没有 `upcastPerLevel`
+   * （生成器只对 `damage` 抽升环），于是「升环施疗伤术」不增加治疗量——
+   * `Cure Wounds` 自己的 `notes` 都写着「升环仅提升治疗量」，字段却没抽出来。
+   *
+   * 下面两条一起钉住：机制在有增量时会叠加，真实数据也确实带上了增量。
+   */
+  it('升环治疗机制：给了 upcastPerLevel 就按超环数叠加', () => {
+    const cure = find('Cure Wounds');
+    const withUpcast: typeof cure = {
+      ...cure,
+      healing: { expr: '2d8', upcastPerLevel: '2d8' },
+    };
+    const r = resolveCast({
+      spell: withUpcast,
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 2,
+      targets: [target()],
+    });
+    expect(r.targets[0]!.healing?.expr).toBe('4d8');
+  });
+
+  it('真实数据：治疗法术已抽取升环增量（缺口已补，M25）', () => {
+    const cure = find('Cure Wounds');
+    // 生成器已把 healing 的升环抽取与 damage 同口径补齐（原文：每比一环高一环 +2d8）
+    expect(cure.healing?.upcastPerLevel).toBe('2d8');
   });
 
   it('雷鸣波：范围法术，range=self 但 targeting 是 point（不是自身）', () => {

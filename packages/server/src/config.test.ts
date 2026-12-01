@@ -112,4 +112,38 @@ describe('loadConfig 密钥只来自环境变量（NFR-03）', () => {
       expect(() => loadConfig({ dataDir, env: {} }), `${field} 应被视为敏感字段`).toThrow();
     }
   });
+
+  /**
+   * 2026-11-02 实测回归：敏感字段正则的 `token` 曾是**子串**匹配 ⇒
+   * 把自身合法配置项 `llm.maxTokens` 判成敏感字段 ⇒ 用户写一个完全正确的
+   * `maxTokens: 4096` 就起不来（拦的不是坏人，是正确配置）。
+   */
+  it('llm.maxTokens 是合法配置项，不许被敏感字段规则误伤', async () => {
+    const dataDir = await makeDataDir();
+    await writeFile(
+      path.join(dataDir, 'config.yaml'),
+      ['llm:', '  model: m', '  maxTokens: 4096', ''].join('\n'),
+      'utf8',
+    );
+    const cfg = loadConfig({ dataDir, env: {} });
+    expect(cfg.llm.maxTokens).toBe(4096);
+  });
+
+  it('但 access_token / auth-token 这类仍必须被拒绝（修复不能放过真密钥字段）', async () => {
+    const dataDir = await makeDataDir();
+    for (const field of ['access_token', 'auth-token', 'tokens']) {
+      await writeFile(path.join(dataDir, 'config.yaml'), `${yaml}\n  ${field}: leak-me\n`, 'utf8');
+      expect(() => loadConfig({ dataDir, env: {} }), `${field} 仍应被视为敏感字段`).toThrow();
+    }
+  });
+
+  it('tokenizerModel 也放行（含 token 字样的正常配置）', async () => {
+    const dataDir = await makeDataDir();
+    await writeFile(
+      path.join(dataDir, 'config.yaml'),
+      ['llm:', '  model: m', '  tokenizerModel: cl100k', ''].join('\n'),
+      'utf8',
+    );
+    expect(() => loadConfig({ dataDir, env: {} })).not.toThrow();
+  });
 });

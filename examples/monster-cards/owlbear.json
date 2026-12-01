@@ -6,7 +6,22 @@
   "hpExpr": "7d10+21",
   "attackBonus": 7,
   "damageExpr": "2d8+5",
-  "notes": "先攻 +1",
+  "damageType": "slashing",
+  "speedFt": 40,
+  "attacksPerTurn": 2,
+  "reachFt": 5,
+  "size": 2,
+  "initiativeBonus": 1,
+  "notes": "多重攻击 2 次：喙 +7 1d10+5 穿刺 + 爪 +7 2d8+5 斩击（卡上伤害式取爪击，2 次都按它掷，略高于原书的喙+爪合计；喙击的穿刺另算）。敏锐视觉嗅觉（察觉优势）；察觉 +3；黑暗视觉 60。大型（2 格）。",
   "source": "5e 2024 怪物图鉴（数值）",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "monstrosity",
+  "saveBonus": {
+    "str": 5,
+    "dex": 1,
+    "con": 3,
+    "int": -4,
+    "wis": 1,
+    "cha": -2
+  }
 }

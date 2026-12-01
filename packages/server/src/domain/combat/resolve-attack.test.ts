@@ -344,3 +344,60 @@ describe('⑨ 环境修正（M22 / T-M22-03：水下 / 骑乘）', () => {
     expect(res.steps.some((s) => s.includes('水下') && s.includes('火焰抗性'))).toBe(true);
   });
 });
+
+/**
+ * ⑩ 魔法武器 × 非魔法攻击抗性（M25 / P1-2）。
+ *
+ * 怨灵/格里克的钝/穿/斩抗性只对非魔法攻击生效。攻击侧由 `attacker.magical`
+ * 表达（PC 端从 `PcWeapon.magicBonus` 推出），防御侧由 `defender.nonmagicalResistances`
+ * 表达（怪物卡字段，补数据那一步随后）。
+ */
+describe('⑩ 魔法武器 × 非魔法攻击抗性（P1-2）', () => {
+  const vsWraith = (magical?: boolean, total = 9) => {
+    const res = resolveAttack(
+      base({
+        attacker: {
+          conditions: [],
+          attackBonus: 6,
+          damageExpr: '1d8+3+1',
+          damageType: 'slashing',
+          ...(magical !== undefined ? { magical } : {}),
+        },
+        defender: {
+          conditions: [],
+          ac: 13,
+          nonmagicalResistances: ['bludgeoning', 'piercing', 'slashing'],
+        },
+      }),
+    );
+    return { res, applied: applyResolvedDamage(res, total)?.hpDamage };
+  };
+
+  it('普通长剑打怨灵：伤害减半，steps 说清「非魔法」', () => {
+    const { res, applied } = vsWraith(undefined);
+    expect(res.damage?.rules.nonmagicalResistances).toEqual([
+      'bludgeoning',
+      'piercing',
+      'slashing',
+    ]);
+    expect(applied).toBe(4);
+    expect(res.steps.some((s) => s.includes('非魔法'))).toBe(true);
+  });
+
+  it('塔隆（+1 长剑）打怨灵：全额，且 steps 说明忽略了非魔法抗性', () => {
+    const { res, applied } = vsWraith(true);
+    expect(applied).toBe(9);
+    expect(res.steps.some((s) => s.includes('魔法武器') && s.includes('忽略'))).toBe(true);
+  });
+
+  it('显式 magical:false 与缺省一致（保守按非魔法）', () => {
+    expect(vsWraith(false).applied).toBe(4);
+  });
+
+  it('目标没有该字段时输出形状不变（回归钉）', () => {
+    const res = resolveAttack(base());
+    expect(res.damage?.rules).toEqual({ damageType: 'slashing' });
+    expect(res.damage?.rules.nonmagicalResistances).toBeUndefined();
+    expect(res.damage?.rules.magical).toBeUndefined();
+  });
+});

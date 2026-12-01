@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SCHEMA_VERSION, type WorldBookEntry } from '@behindveil/shared';
 import { createDataLayout } from '../../adapters/storage/layout.js';
-import { readRoomWorldBook, writeRoomWorldBook } from './store.js';
+import { readEffectiveWorldBook, readRoomWorldBook, writeRoomWorldBook } from './store.js';
 
 /**
  * 世界书编辑器读写（v3 T-M11-06，FR-35）。
@@ -143,5 +143,119 @@ describe('写入校验（D-08：结构拒绝，语义告警）', () => {
       JSON.stringify({ schemaVersion: SCHEMA_VERSION, entries: [{ uid: 1 }] }),
     );
     await expect(readRoomWorldBook(layout, 'r_1')).rejects.toThrow(/世界书校验未通过/);
+  });
+});
+
+/**
+ * 房间层 ∪ 模组层的合并视图（2026-10-31 修复）。
+ *
+ * 修的是什么：M11 把模组层定为「只读、要改就复制到房间层」，但管线 S3 只读
+ * `data/rooms/<id>/worldbook.json`——**没有任何代码把模组自带的世界书送进 prompt**。
+ * 实测 LMoP：S3 trace `entryCount: 0`，33 条世界书（含 27 条 kpOnly 模组真相）
+ * 一条也进不了上下文；而「复制到房间层」是手工操作，没人点过就等于没有。
+ */
+describe('readEffectiveWorldBook（房间层 ∪ 模组层）', () => {
+  /** 落一个最小可装载模组，带若干世界书条目 */
+  async function seedModule(
+    dir: string,
+    moduleId: string,
+    moduleEntries: WorldBookEntry[],
+  ): Promise<void> {
+    const modDir = join(dir, 'modules', moduleId);
+    await mkdir(modDir, { recursive: true });
+    await writeFile(
+      join(modDir, 'manifest.json'),
+      JSON.stringify({
+        id: moduleId,
+        name: '合并测试模组',
+        version: '1.0.0',
+        rulebook: 'dnd5e',
+        apiVersion: '1',
+        entry: {
+          kpCard: 'kp-card.json',
+          worldBook: 'worldbook.json',
+          initState: 'init-state.json',
+        },
+      }),
+      'utf8',
+    );
+    await writeFile(
+      join(modDir, 'kp-card.json'),
+      JSON.stringify({
+        spec: 'chara_card_v3',
+        data: {
+          name: 'KP',
+          description: '测试用守秘人',
+          scenario: '',
+          first_mes: '',
+          mes_example: '',
+          extensions: { aidle: { rulebook: 'dnd5e' } },
+        },
+      }),
+      'utf8',
+    );
+    await writeFile(
+      join(modDir, 'worldbook.json'),
+      JSON.stringify({ entries: moduleEntries }),
+      'utf8',
+    );
+    await writeFile(
+      join(modDir, 'init-state.json'),
+      JSON.stringify({ scene: { name: '', time: '', publicDesc: '' }, facts: [], opening: '' }),
+      'utf8',
+    );
+  }
+
+  it('房间层没有世界书时，模组层条目照样进管线（修前是空世界书）', async () => {
+    const dir = await tempDir();
+    const layout = createDataLayout(dir);
+    await seedModule(dir, 'mod-x', [entry]);
+
+    const result = await readEffectiveWorldBook(layout, 'r_1', 'mod-x');
+    expect(result.book.entries.map((e) => e.uid)).toEqual([1]);
+    expect(result.book.entries[0]?.content).toBe('泊位边的长明灯。');
+  });
+
+  it('同 uid 时房间层整条覆盖模组层（玩家改过的版本才是真相）', async () => {
+    const dir = await tempDir();
+    const layout = createDataLayout(dir);
+    await seedModule(dir, 'mod-x', [entry]);
+    await writeRoomWorldBook(layout, 'r_1', {
+      entries: [{ ...entry, content: '房间层改过的版本。' }],
+    });
+
+    const result = await readEffectiveWorldBook(layout, 'r_1', 'mod-x');
+    expect(result.book.entries).toHaveLength(1);
+    expect(result.book.entries[0]?.content).toBe('房间层改过的版本。');
+  });
+
+  it('两层互不相同的条目全部保留，按 uid 升序', async () => {
+    const dir = await tempDir();
+    const layout = createDataLayout(dir);
+    await seedModule(dir, 'mod-x', [entry, { ...entry, uid: 3, content: '模组条目 3' }]);
+    await writeRoomWorldBook(layout, 'r_1', {
+      entries: [{ ...entry, uid: 2, content: '房间条目 2' }],
+    });
+
+    const result = await readEffectiveWorldBook(layout, 'r_1', 'mod-x');
+    expect(result.book.entries.map((e) => e.uid)).toEqual([1, 2, 3]);
+  });
+
+  it('模组不存在 / 装载失败 → 退回房间层，不抛错（世界书缺席不该让整轮失败）', async () => {
+    const dir = await tempDir();
+    const layout = createDataLayout(dir);
+    await writeRoomWorldBook(layout, 'r_1', { entries: [entry] });
+
+    const result = await readEffectiveWorldBook(layout, 'r_1', 'mod-does-not-exist');
+    expect(result.book.entries).toHaveLength(1);
+  });
+
+  it('moduleId 缺省（无活跃会话）→ 只读房间层', async () => {
+    const dir = await tempDir();
+    const layout = createDataLayout(dir);
+    await writeRoomWorldBook(layout, 'r_1', { entries: [entry] });
+
+    const result = await readEffectiveWorldBook(layout, 'r_1', undefined);
+    expect(result.book.entries).toHaveLength(1);
   });
 });

@@ -17,6 +17,7 @@ import type {
   TurnSlots,
 } from '@behindveil/shared';
 import type { ApiResult, FetchDeps } from './dnd2024.js';
+import { adminRequestJson } from './http.js';
 
 /**
  * 战斗工具的数据层（M19 续作前端）。
@@ -51,14 +52,22 @@ export interface ActionButtonView {
  * 此时不拦人——全部给可用，避免界面比服务端更严把人挡住。
  */
 /**
- * 这些动作**不由 `combat:action` 结算**，因此不该出现在动作按钮里。
+ * 这些动作**不渲染成动作栏按钮**，因为它们不由 `combat:action` 结算、或者本身有专属入口。
  *
  * `cast-bonus`（附赠动作施法）：真正施法走 `combat:cast`（它要选法术、环阶、目标）。
  * 若把这一项也渲染成按钮，玩家点它会「扣掉附赠动作却什么也没发生」——
  * 这类假按钮比没有按钮更糟，它会让玩家以为功能坏了。
  * 附赠动作施法的入口在施法面板里（法术按自己的施法时间扣对应的槽）。
+ *
+ * `attack`（攻击）：真正的攻击走 `combat:attack`（要选目标、由服务端掷骰结算）。
+ * 2026-11-01 Lead 实测踩坑：动作栏里那个同名「攻击」点下去**只扣本回合动作、不掷骰**，
+ * 怪 HP 一点不掉、也没有任何结果行；等再去点右侧攻击面板的真按钮，就被拒
+ * 「本回合的动作已经用过了」——**一个会白烧动作的同名按钮比没有按钮更糟**。
+ * 已查清 `combat:action('attack')` 除扣动作外没有任何别的用途（server handleCombatAction
+ * 只是 spendTokenAction + 记一条 note），故**直接删掉**这个入口，而不是改名保留。
+ * 攻击的唯一入口 = 右侧「攻击」面板（选目标 → `combat:attack`）。
  */
-const NOT_ACTION_BUTTONS: ReadonlySet<ActionKind> = new Set<ActionKind>(['cast-bonus']);
+const NOT_ACTION_BUTTONS: ReadonlySet<ActionKind> = new Set<ActionKind>(['cast-bonus', 'attack']);
 
 export function actionButtons(
   slots?: TurnSlots,
@@ -339,37 +348,12 @@ export function formatMobResult(r: MobResolveResult): string[] {
 }
 
 // ---- HTTP 调用（面板用；错误统一转成人话） ----
-// 与 dnd2024.ts 的 callJson 同形：管理令牌只进 X-Admin-Token 头，401 翻译成人话。
-
-function headersOf(adminToken: string): Record<string, string> {
-  return adminToken === ''
-    ? { 'Content-Type': 'application/json' }
-    : { 'Content-Type': 'application/json', 'X-Admin-Token': adminToken };
-}
+// ⚠️ 自 M25 / P2-18 起，**头拼装与错误翻译只有一处实现**：`http.ts` 的 `adminRequestJson`。
+//    （本文件原先那份 `headersOf` + 401 分支就是「与 dnd2024.ts 同形」的第二份拷贝，
+//    已删；`tests/web-http-guard.test.ts` 会守住这条。）
 
 async function callJson<T>(url: string, body: unknown, deps: FetchDeps): Promise<ApiResult<T>> {
-  const doFetch = deps.fetchImpl ?? fetch;
-  try {
-    const res = await doFetch(url, {
-      method: 'POST',
-      headers: headersOf(deps.adminToken),
-      body: JSON.stringify(body),
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      let message = `请求失败（${res.status}）`;
-      try {
-        const parsed = JSON.parse(text) as { message?: string };
-        if (typeof parsed.message === 'string') message = parsed.message;
-      } catch {
-        // 非 JSON 错误体：保留状态码文案
-      }
-      return { ok: false, message };
-    }
-    return { ok: true, data: (text === '' ? null : JSON.parse(text)) as T };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : '网络错误' };
-  }
+  return adminRequestJson<T>(url, { method: 'POST', body }, deps);
 }
 
 /** 遭遇评估（服务端算预算与难度，前端只展示） */

@@ -206,6 +206,35 @@ const GOBLIN = {
 
 const dnd5eBook = createRuleBook('dnd5e');
 
+/**
+ * 最小状态板（P0-13）：攻击检定的目标值必须取**目标 AC**，所以执行器需要状态板。
+ * 一个 PC `alice`（AC 可调）+ 上面那只 GOBLIN（AC 15）。
+ */
+const boardWithAlice = (aliceAc = 15): StateBoard => ({
+  version: 1,
+  pcs: {
+    alice: {
+      sheet: {
+        rulebook: 'dnd5e',
+        playerName: '爱丽丝',
+        occupation: '',
+        abilities: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
+        proficiencyBonus: 2,
+        ac: aliceAc,
+        hp: { max: 10, current: 10 },
+        proficientSkills: [],
+        proficientSaves: [],
+      },
+      conditions: [],
+      resources: [],
+    },
+  },
+  scene: { name: '', time: '', publicDesc: '' },
+  facts: [],
+  monsters: { 'goblin-1': GOBLIN },
+  updatedAt: '2026-01-01T00:00:00.000Z',
+});
+
 describe('5e 攻击检定加熟练加值（M14 战斗修正）', () => {
   const dnd5eDeps = (proficiencyBonus: number | undefined) =>
     deps({
@@ -214,10 +243,14 @@ describe('5e 攻击检定加熟练加值（M14 战斗修正）', () => {
       },
       rulebook: dnd5eBook,
       random: fixed(10),
+      board: boardWithAlice(15),
     });
 
-  it('attack 加 PB：属性修正 3 + 熟练 2 → 1d20+5', () => {
-    const r = executeCheck(directive({ dc: 15, kind: 'attack', skill: '力量' }), dnd5eDeps(2));
+  it('attack 加 PB：属性修正 3 + 熟练 2 → 1d20+5（目标值 = 地精 AC 15）', () => {
+    const r = executeCheck(
+      directive({ dc: 15, kind: 'attack', skill: '力量', defender: 'mon:goblin-1' }),
+      dnd5eDeps(2),
+    );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.roll.expr).toBe('1d20+5>=15');
@@ -233,7 +266,10 @@ describe('5e 攻击检定加熟练加值（M14 战斗修正）', () => {
   });
 
   it('名册没给 PB 时攻击不加（向后兼容旧名册实现）', () => {
-    const r = executeCheck(directive({ dc: 15, kind: 'attack' }), dnd5eDeps(undefined));
+    const r = executeCheck(
+      directive({ dc: 15, kind: 'attack', defender: 'mon:goblin-1' }),
+      dnd5eDeps(undefined),
+    );
     expect(r.ok && r.roll.expr).toBe('1d20+3>=15');
   });
 
@@ -366,12 +402,23 @@ describe('executeResource（T-M12-02，FR-38）', () => {
 describe('怪物目标（M15 战斗闭环）', () => {
   it('怪物发起攻击：用它的攻击加值掷，而不是被打 PC 的属性', () => {
     const r = executeCheck(
-      directive({ target: 'mon:goblin-1', skill: '弯刀', kind: 'attack', dc: 16 }),
-      deps({ monsters: { 'goblin-1': GOBLIN }, rulebook: dnd5eBook, random: fixed(10) }),
+      directive({
+        target: 'mon:goblin-1',
+        skill: '弯刀',
+        kind: 'attack',
+        dc: 16,
+        defender: 'pc:alice',
+      }),
+      deps({
+        monsters: { 'goblin-1': GOBLIN },
+        rulebook: dnd5eBook,
+        random: fixed(10),
+        board: boardWithAlice(16),
+      }),
     );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    // attackBonus 4 + d20 面值 10 → 骰式应为 1d20+4>=16
+    // attackBonus 4 + d20 面值 10 → 骰式应为 1d20+4>=16（目标值 = 被打 PC 的 AC 16）
     expect(r.roll.expr).toBe('1d20+4>=16');
     expect(r.pcName).toBe('地精');
   });
@@ -379,8 +426,19 @@ describe('怪物目标（M15 战斗闭环）', () => {
   it('怪物攻击加值为 0 时骰式不带符号（骰式文法不接受 +0 之外的多余符号）', () => {
     const zero = { ...GOBLIN, attackBonus: 0 };
     const r = executeCheck(
-      directive({ target: 'mon:goblin-1', skill: '抓咬', kind: 'attack', dc: 12 }),
-      deps({ monsters: { 'goblin-1': zero }, rulebook: dnd5eBook, random: fixed(10) }),
+      directive({
+        target: 'mon:goblin-1',
+        skill: '抓咬',
+        kind: 'attack',
+        dc: 12,
+        defender: 'pc:alice',
+      }),
+      deps({
+        monsters: { 'goblin-1': zero },
+        rulebook: dnd5eBook,
+        random: fixed(10),
+        board: boardWithAlice(12),
+      }),
     );
     expect(r.ok && r.roll.expr).toBe('1d20>=12');
   });
@@ -442,8 +500,19 @@ describe('攻击技能名兜底（M15）', () => {
 
   it('技能名「攻击」查不到时，攻击回退到力量/敏捷 + 熟练（而不是直接失败）', () => {
     const r = executeCheck(
-      directive({ target: 'pc:alice', skill: '攻击', kind: 'attack', dc: 15 }),
-      deps({ roster: withAttackValue(3, 2), rulebook: dnd5eBook, random: fixed(10) }),
+      directive({
+        target: 'pc:alice',
+        skill: '攻击',
+        kind: 'attack',
+        dc: 15,
+        defender: 'mon:goblin-1',
+      }),
+      deps({
+        roster: withAttackValue(3, 2),
+        rulebook: dnd5eBook,
+        random: fixed(10),
+        board: boardWithAlice(15),
+      }),
     );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
@@ -461,8 +530,14 @@ describe('攻击技能名兜底（M15）', () => {
 
   it('名册没有 attackValue 实现时保持旧行为（向后兼容）', () => {
     const r = executeCheck(
-      directive({ target: 'pc:alice', skill: '攻击', kind: 'attack', dc: 15 }),
-      deps({ roster: rosterOf(60), rulebook: dnd5eBook }),
+      directive({
+        target: 'pc:alice',
+        skill: '攻击',
+        kind: 'attack',
+        dc: 15,
+        defender: 'mon:goblin-1',
+      }),
+      deps({ roster: rosterOf(60), rulebook: dnd5eBook, board: boardWithAlice(15) }),
     );
     // rosterOf 恒返回 found:true，所以这里会正常掷——只验证不抛错
     expect(r.ok).toBe(true);
@@ -531,14 +606,27 @@ describe('攻击上下文（M19 续作：AI 攻击走引擎）', () => {
     if (!r.ok) expect(r.reason).toContain('全掩体');
   });
 
-  it('不带上下文的怪物攻击与旧行为完全一致（回归：仍用指令 dc 的裸骰式）', () => {
+  it('不带上下文的怪物攻击：目标值同样取**目标 AC**（第二条路径也要修，别只修 PC 那条）', () => {
     const r = executeCheck(
-      monsterAttack(),
-      deps({ monsters: { 'goblin-1': GOBLIN }, rulebook: dnd5eBook, random: fixed(10) }),
+      directive({
+        target: 'mon:goblin-1',
+        skill: '弯刀',
+        kind: 'attack',
+        dc: 10,
+        defender: 'pc:alice',
+      }),
+      deps({
+        monsters: { 'goblin-1': GOBLIN },
+        rulebook: dnd5eBook,
+        random: fixed(10),
+        board: boardWithAlice(16),
+      }),
     );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.roll.raw).toBe('1d20+4>=16');
+    // dc=10 被忽略，取目标 AC 16
+    expect(r.roll.expr).toBe('1d20+4>=16');
+    expect(r.notes?.join('')).toContain('未采用');
   });
 
   it('PC 攻击带上下文：用引擎替代裸 d20（掩体抬 AC、优劣势进骰式）', () => {
@@ -559,11 +647,70 @@ describe('攻击上下文（M19 续作：AI 攻击走引擎）', () => {
     expect(prone.roll.raw).toBe('1d20+5>=15 adv');
   });
 
-  it('PC 攻击不带上下文：与旧行为一致（裸 d20 + 属性修正 + 熟练 >= 指令 dc）', () => {
-    const r = executeCheck(directive({ dc: 15, kind: 'attack', skill: '力量' }), pcDeps(undefined));
+  it('【P0-13 核心】攻击不带上下文时：目标值取**目标 AC**，不是 KP 给的 dc', () => {
+    // dc=10（远低于 AC）、目标 AC=15 ⇒ 骰式必须是 >=15，不能是 >=10
+    const r = executeCheck(
+      directive({ dc: 10, kind: 'attack', skill: '力量', defender: 'mon:goblin-1' }),
+      deps({
+        roster: {
+          skillValue: () => ({ found: true, value: 3, name: '阿尔德里克', proficiencyBonus: 2 }),
+        },
+        rulebook: dnd5eBook,
+        random: fixed(10),
+        board: boardWithAlice(15),
+      }),
+    );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.roll.raw).toBe('1d20+5>=15');
+    expect(r.roll.expr, '打不打得中不能由 LLM 的 dc 决定').toBe('1d20+5>=15');
+    // 不静默：把「dc 未采用」说出来
+    expect(r.notes?.join('')).toContain('未采用');
+  });
+
+  it('【P0-13 该通的通】完整攻击指令（含 defender）⇒ 走通，目标值 = 目标 AC', () => {
+    const r = executeCheck(
+      directive({ kind: 'attack', skill: '力量', defender: 'pc:alice', target: 'mon:goblin-1' }),
+      deps({ monsters: { 'goblin-1': GOBLIN }, board: boardWithAlice(16), rulebook: dnd5eBook }),
+    );
+    expect(r.ok, '不给 dc 也必须能跑（这才是「钥匙还在」）').toBe(true);
+    if (!r.ok) return;
+    expect(r.roll.expr).toBe('1d20+4>=16');
+  });
+
+  it('【P0-13】攻击缺 defender ⇒ E-AI-01，且 reason 必须能让 LLM 自己改正', () => {
+    const r = executeCheck(
+      directive({ kind: 'attack', skill: '力量', target: 'pc:alice' }),
+      deps({ rulebook: dnd5eBook, board: boardWithAlice(15) }),
+    );
+    expect(r).toMatchObject({ ok: false, code: 'E-AI-01' });
+    if (r.ok) return;
+    expect(r.reason).toContain('defender');
+    expect(r.reason).toContain('是出手者');
+  });
+
+  it('【P0-13】攻击但无状态板 ⇒ E-AI-01（不回落 dc）', () => {
+    const r = executeCheck(
+      directive({ kind: 'attack', skill: '力量', defender: 'mon:goblin-1', dc: 10 }),
+      deps({ rulebook: dnd5eBook, board: undefined }),
+    );
+    expect(r).toMatchObject({ ok: false, code: 'E-AI-01' });
+    if (r.ok) return;
+    expect(r.reason).toContain('状态板');
+  });
+
+  it('【P0-13 防回归】非攻击检定仍用 KP 的 dc（叙事权不变）', () => {
+    const r = executeCheck(
+      directive({ dc: 12, kind: 'ability', skill: '力量' }),
+      deps({
+        roster: {
+          skillValue: () => ({ found: true, value: 3, name: '阿尔德里克', proficiencyBonus: 2 }),
+        },
+        rulebook: dnd5eBook,
+        random: fixed(10),
+        board: boardWithAlice(15),
+      }),
+    );
+    expect(r.ok && r.roll.expr).toBe('1d20+3>=12');
   });
 
   it('PC 攻击带上下文但被挡（全掩体）→ E-AI-01 且不掷骰', () => {

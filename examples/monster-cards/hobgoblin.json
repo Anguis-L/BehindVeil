@@ -6,7 +6,26 @@
   "hpExpr": "2d8+2",
   "attackBonus": 3,
   "damageExpr": "1d8+1",
-  "notes": "纪律性强，结阵作战，会用盾",
+  "damageType": "slashing",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 1,
+  "ranged": {
+    "normalFt": 150,
+    "longFt": 600
+  },
+  "notes": "纪律性强，结阵作战，会用盾。长剑 +3 1d8+1 斩击（双手 1d10+1）；长弓 +3 1d8+1 穿刺（150/600 尺）。**注意**：卡上只有一个 damageType（记长剑=斩击），远程射击时引擎仍按斩击判抗性，长弓实际应是穿刺。战术优势（每回合一次，目标 5 尺内有未失能的盟友则 +2d6）；黑暗视觉 60。",
   "source": "SRD 5.1 / 5e 图鉴数值",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "humanoid",
+  "saveBonus": {
+    "str": 1,
+    "dex": 1,
+    "con": 1,
+    "int": 0,
+    "wis": 0,
+    "cha": -1
+  }
 }

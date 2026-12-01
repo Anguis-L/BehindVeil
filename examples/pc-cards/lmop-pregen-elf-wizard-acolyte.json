@@ -1,0 +1,35 @@
+{
+  "id": "lmop-pregen-elf-wizard-acolyte",
+  "name": "LMoP 起始角色 ④：精灵·法师（侍僧）· 非官方快速卡",
+  "sheet": {
+    "rulebook": "dnd5e",
+    "playerName": "精灵·法师（侍僧）",
+    "occupation": "非官方快速起始卡｜身份照模组 assets.json：精灵 · 法师（侍僧）｜目标：为寻求神谕而离开神殿的高等精灵学者｜数值由本平台按 5e 2024 规则生成：标准数组 15/14/13/12/10/8 → 智15 体14 敏13 感12 魅10 力8（未套种族加值）；等级 1、XP 0、熟练 +2；HP 8 = 法师 d6 满骰 6 + 体质 +2；AC 11 = 无法甲 10 + 敏捷 +1（法师无护甲熟练）；豁免 智力·感知；技能 奥秘·调查（职业 2）+ 洞察·宗教（侍僧背景）；施法属性 智力（一环法术位 2，开团时由服务端按职业铺好）｜这不是 Starter Set 随附卡的原数值，角色名请玩家自取",
+    "abilities": {
+      "str": 8,
+      "dex": 13,
+      "con": 14,
+      "int": 15,
+      "wis": 12,
+      "cha": 10
+    },
+    "proficiencyBonus": 2,
+    "ac": 11,
+    "hp": { "max": 8, "current": 8 },
+    "proficientSkills": ["奥秘", "调查", "洞察", "宗教"],
+    "proficientSaves": ["int", "wis"],
+    "classId": "wizard",
+    "level": 1,
+    "xp": 0,
+    "weapons": [
+      {
+        "name": "法杖",
+        "damageExpr": "1d6-1",
+        "damageType": "bludgeoning"
+      }
+    ],
+    "equippedWeapon": "法杖"
+  },
+  "createdAt": "2026-11-01T00:00:00.000Z",
+  "updatedAt": "2026-11-01T00:00:00.000Z"
+}

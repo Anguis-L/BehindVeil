@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BattleMapState, Monster, PcWeapon, StateBoard } from '@behindveil/shared';
+import { critDamageExpr } from '../combat/attack.js';
 import {
   DEFAULT_REACH_FT,
   armorClassOf,
@@ -371,5 +372,79 @@ describe('weaponOf / 武器驱动的攻击数据（T-M20-13）', () => {
     const b = boardWith({ pcs: { m1: { sheet: dexier, conditions: [], resources: [] } } });
     // 敏捷 18 → +4，熟练 +2 → +6
     expect(attackBonusOf(b, 'pc:m1')).toBe(6);
+  });
+});
+
+/**
+ * 魔法物品的加值（M25 / P1-2）。
+ *
+ * 这组是「找到塔隆（+1 长剑）」这个正反馈的机器判定：装上 +1、卸下复原。
+ * 数值口径回核 `lmop-raw/items.json`（Talon 无独立条目 → 按 +1 longsword）。
+ */
+describe('魔法物品加值：+N 武器与 +N 护甲（P1-2）', () => {
+  const plainSword: PcWeapon = { name: '长剑', damageExpr: '1d8+3', damageType: 'slashing' };
+  const talon: PcWeapon = { ...plainSword, name: '塔隆', magicBonus: 1 };
+
+  function pcSheet(over: Record<string, unknown>): StateBoard {
+    return boardWith({
+      pcs: {
+        m1: { sheet: { ...FIGHTER, ...over }, conditions: [], resources: [] },
+      },
+    });
+  }
+
+  it('普通长剑：攻击 +5、伤害 1d8+3（旧卡零迁移）', () => {
+    const b = pcSheet({ weapons: [plainSword] });
+    expect(attackBonusOf(b, 'pc:m1')).toBe(5); // 力量 +3 + 熟练 2
+    expect(damageExprOf(b, 'pc:m1')).toBe('1d8+3');
+  });
+
+  it('装上塔隆（+1 长剑）：攻击 +6、伤害 1d8+3+1', () => {
+    const b = pcSheet({ weapons: [talon] });
+    expect(attackBonusOf(b, 'pc:m1')).toBe(6);
+    expect(damageExprOf(b, 'pc:m1')).toBe('1d8+3+1');
+  });
+
+  it('卸下复原：magicBonus 缺省即回到 +5 / 1d8+3', () => {
+    const b = pcSheet({ weapons: [plainSword] });
+    expect(attackBonusOf(b, 'pc:m1')).toBe(5);
+    expect(damageExprOf(b, 'pc:m1')).toBe('1d8+3');
+  });
+
+  it('+1 武器在重击下也带着那段加值（4d8+3+1，调整值只加一次）', () => {
+    const b = pcSheet({ weapons: [talon] });
+    const expr = damageExprOf(b, 'pc:m1') ?? '';
+    expect(critDamageExpr(expr)).toBe('2d8+3+1');
+  });
+
+  it('装备中的 +1 胸甲（龙卫）：AC 18 → 19', () => {
+    const b = pcSheet({ items: [{ name: '龙卫', equipped: true, acBonus: 1 }] });
+    expect(armorClassOf(b, 'pc:m1')).toBe(19);
+  });
+
+  it('捡到但没穿（equipped:false）→ AC 不变', () => {
+    const b = pcSheet({ items: [{ name: '龙卫', equipped: false, acBonus: 1 }] });
+    expect(armorClassOf(b, 'pc:m1')).toBe(18);
+  });
+
+  it('多件已装备物品叠加（龙卫 + 防护戒指）→ AC 20', () => {
+    const b = pcSheet({
+      items: [
+        { name: '龙卫', equipped: true, acBonus: 1 },
+        { name: '防护戒指', equipped: true, acBonus: 1 },
+      ],
+    });
+    expect(armorClassOf(b, 'pc:m1')).toBe(20);
+  });
+
+  it('没有 items 字段的旧卡：AC 原样 18', () => {
+    expect(armorClassOf(boardWith(), 'pc:m1')).toBe(18);
+  });
+
+  it('怪物侧不受影响（它是打人的那方，卡上没有魔法物品）', () => {
+    const b = boardWith();
+    expect(attackBonusOf(b, 'mon:g1')).toBe(4);
+    expect(damageExprOf(b, 'mon:g1')).toBe('1d6+2');
+    expect(armorClassOf(b, 'mon:g1')).toBe(15);
   });
 });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { makeRequireAdmin } from './admin-gate.js';
 import type { FastifyInstance } from 'fastify';
 import type { LlmRuntime } from '../../adapters/llm/runtime.js';
 
@@ -51,16 +52,7 @@ function firstIssueMessage(error: z.ZodError): string {
 export function registerLlmConfigRoutes(app: FastifyInstance, deps: LlmConfigRouteDeps): void {
   const { runtime, adminToken, onChange } = deps;
 
-  const requireAdmin = async (
-    req: { headers: Record<string, unknown> },
-    reply: { code(statusCode: number): { send(payload: unknown): unknown } },
-  ): Promise<unknown> => {
-    if (adminToken === undefined) return undefined;
-    if (req.headers['x-admin-token'] !== adminToken) {
-      return reply.code(401).send({ code: 'E-LLM-01', message: '管理面需要 X-Admin-Token 令牌' });
-    }
-    return undefined;
-  };
+  const requireAdmin = makeRequireAdmin(adminToken);
 
   app.get('/llm', { preHandler: requireAdmin }, async () => runtime.snapshot());
 

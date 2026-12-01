@@ -1,0 +1,49 @@
+{
+  "spec": "chara_card_v3",
+  "spec_version": "3.0",
+  "data": {
+    "name": "薇拉·灰烬（5 级法师）",
+    "description": "人类学者出身的塑能师，专精于火焰与力场。示例人物卡：用于体验法术子系统（法术位、法术攻击、豁免、范围效应、专注）。",
+    "scenario": "任何需要施法的场合。",
+    "first_mes": "",
+    "mes_example": "",
+    "extensions": {
+      "aidle": {
+        "rulebook": "dnd5e",
+        "pcSheet": {
+          "rulebook": "dnd5e",
+          "playerName": "薇拉·灰烬",
+          "occupation": "人类学者 · 法师 5",
+          "abilities": {
+            "str": 8,
+            "dex": 12,
+            "con": 12,
+            "int": 16,
+            "wis": 13,
+            "cha": 10
+          },
+          "proficiencyBonus": 3,
+          "ac": 12,
+          "hp": { "max": 27, "current": 27 },
+          "proficientSkills": ["奥秘", "调查", "察觉", "历史"],
+          "proficientSaves": ["int", "wis"],
+          "classId": "wizard",
+          "level": 5,
+          "xp": 6500,
+          "subclass": "塑能师",
+          "feats": [],
+          "abilityScoreIncreases": {},
+          "weapons": [
+            {
+              "name": "匕首",
+              "damageExpr": "1d4+1",
+              "damageType": "piercing",
+              "ability": "dex"
+            }
+          ],
+          "equippedWeapon": "匕首"
+        }
+      }
+    }
+  }
+}

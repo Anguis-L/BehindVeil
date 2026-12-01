@@ -48,6 +48,39 @@ describe('单一指令块（TC-FR-05-001 流式路径）', () => {
     expect(events).toMatchObject([{ kind: 'directive' }]);
   });
 
+  /**
+   * 2026-11-02 真实模型（magpie / deepseek）实测：模型常把 `aidle` 写在 ``` 的**下一行**，
+   * 而不是同行 ` ```aidle `。旧扫描器只认行首 ` ```aidle ` ⇒ 指令没执行、裸 JSON 泄露给玩家
+   * （实测：AI 说砍 2 点、PC 血量没变）。这一组钉住该变体必须被识别。
+   */
+  it('变体：``` 独占一行、下一行才是 aidle ⇒ 仍识别，且区间含 ``` 那一行', () => {
+    const variant = `前文。\n\`\`\`\naidle\n${CHECK_JSON}\n\`\`\`\n后文。`;
+    const events = scanAll(variant);
+    expect(events).toHaveLength(1);
+    const ev = events[0]!;
+    expect(ev.kind).toBe('directive');
+    if (ev.kind !== 'directive') return;
+    expect(ev.directive).toMatchObject({ op: 'check', target: 'pc:alice' });
+    // 剥离区间必须从 ``` 开始、到收栅栏 ``` 结束（连围栏一起去掉，不能把裸 ``` 留给玩家）
+    expect(variant.slice(ev.start, ev.end)).toBe(`\`\`\`\naidle\n${CHECK_JSON}\n\`\`\``);
+  });
+
+  it('变体在任意 chunk 切分下都稳定（流式不抖动）', () => {
+    const variant = `前文。\n\`\`\`\naidle\n${CHECK_JSON}\n\`\`\`\n后文。`;
+    for (const size of [1, 2, 3, 5, 7]) {
+      const events = scanAll(variant, size);
+      expect(events, `chunkSize=${size}`).toMatchObject([{ kind: 'directive' }]);
+    }
+  });
+
+  it('普通代码块不会被误判成指令块（```\nfoo\n``` ⇒ 无事件）', () => {
+    expect(scanAll('叙事。\n```\nfoo bar\n```\n继续。')).toHaveLength(0);
+  });
+
+  it('裸 ``` 后面不是 aidle ⇒ 不开块（```\nsome prose\n``` ⇒ 无事件）', () => {
+    expect(scanAll('```\n这不是指令\n```\n')).toHaveLength(0);
+  });
+
   it('CRLF 行尾与开栅栏尾随空白不干扰识别', () => {
     const crlf = `\`\`\`aidle\r\n${CHECK_JSON}\r\n\`\`\`\r\n`;
     expect(scanAll(crlf)).toMatchObject([{ kind: 'directive' }]);

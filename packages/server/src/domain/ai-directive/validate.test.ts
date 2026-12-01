@@ -14,6 +14,53 @@ const fullDirective = {
   label: '翻查书桌',
 };
 
+/**
+ * P0-13：攻击检定必须带 `defender`（挨打者），否则目标值只能回落 KP 的 dc ⇒ 开口子。
+ * 这一层是**契约**：schema 直接拒，错误信息要能让「刚写错的 LLM」自己改。
+ */
+describe('P0-13 攻击检定必须给 defender', () => {
+  const attack = (over: Record<string, unknown> = {}) => ({
+    op: 'check',
+    target: 'pc:alice',
+    skill: '力量',
+    kind: 'attack',
+    ...over,
+  });
+
+  it('缺 defender 的攻击指令被拒，理由包含 defender 与「target 是出手者」', () => {
+    const v = validateDirective(attack());
+    expect(v.ok).toBe(false);
+    if (v.ok) return;
+    expect(v.code).toBe('E-AI-01');
+    expect(v.reason).toContain('defender');
+    expect(v.reason).toContain('是出手者');
+  });
+
+  it('带 defender 的攻击指令通过', () => {
+    const v = validateDirective(attack({ defender: 'mon:goblin-1' }));
+    expect(v.ok).toBe(true);
+    if (!v.ok) return;
+    expect(v.directive).toMatchObject({ kind: 'attack', defender: 'mon:goblin-1' });
+  });
+
+  it('非攻击检定带 defender 被拒（语义只属于攻击）', () => {
+    const v = validateDirective({
+      op: 'check',
+      target: 'pc:alice',
+      skill: '侦查',
+      defender: 'mon:x',
+    });
+    expect(v.ok).toBe(false);
+    if (v.ok) return;
+    expect(v.reason).toContain('defender');
+  });
+
+  it('非攻击检定不带 defender ⇒ 与旧行为一致（零迁移）', () => {
+    const v = validateDirective({ op: 'check', target: 'pc:alice', skill: '侦查', dc: 12 });
+    expect(v.ok).toBe(true);
+  });
+});
+
 describe('合法指令块（TC-FR-05-001）', () => {
   it('全字段解析为结构化对象', () => {
     const verdict = validateDirective(fullDirective);

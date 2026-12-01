@@ -1,0 +1,29 @@
+{
+  "id": "twig-blight",
+  "name": "枯枝怪",
+  "cr": "1/8",
+  "ac": 13,
+  "hpExpr": "1d6+1",
+  "attackBonus": 3,
+  "damageExpr": "1d4+1",
+  "damageType": "piercing",
+  "speedFt": 20,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 1,
+  "vulnerabilities": ["fire"],
+  "notes": "爪击 +3 1d4+1 穿刺。虚假外观：静止时与枯死的灌木无异。易伤火焰。状态免疫目盲、耳聋；盲视 60（超出则视为目盲）；隐匿 +3；能听懂通用语但不会说。雷树镇四处共 22 只，战至死。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "type": "plant",
+  "saveBonus": {
+    "str": -2,
+    "dex": 1,
+    "con": 1,
+    "int": -3,
+    "wis": -1,
+    "cha": -4
+  },
+  "conditionImmunities": ["blinded", "deafened"]
+}

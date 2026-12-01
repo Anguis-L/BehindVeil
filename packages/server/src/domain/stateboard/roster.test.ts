@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StateBoard } from '@behindveil/shared';
-import { createStateBoardRoster } from './roster.js';
+import { createStateBoardRoster, pcRosterText } from './roster.js';
 import type { PcRoster } from '../ai-directive/executor.js';
 
 /**
@@ -189,5 +189,41 @@ describe('5e 名册取值分流（T-M8-02，修正值服务端现算）', () => 
       found: false,
       reason: 'skill-not-found',
     });
+  });
+});
+
+/**
+ * PC 名册文本（2026-10-31 修复）。
+ *
+ * 修的是什么：`preview.ts` 里 `pcRoster` 一直硬编码空串（注释写着「随 T-M5-10 评估」，
+ * 此后没人回来填）。后果是 KP 完全不知道 `pc:<标识>` 该填什么——实测开团后 KP 用玩家
+ * 昵称当 target，指令全被打回 `E-AI-01 名册查无 PC:pc:探测者`，整轮检定失败。
+ */
+describe('pcRosterText（PC 名册进 prompt）', () => {
+  it('同时给出 playerName 与 memberId —— KP 两种标识都能填', () => {
+    const text = pcRosterText(boardOf({ m1: ALICE }));
+    expect(text).toContain('爱丽丝');
+    expect(text).toContain('m1');
+  });
+
+  it('带职业（KP 用来判断谁能开锁、谁能施法）', () => {
+    expect(pcRosterText(boardOf({ m1: EIN }))).toContain('游荡者');
+  });
+
+  it('多 PC 每个一行（名册是可解析的行格式，不是散文）', () => {
+    const text = pcRosterText(boardOf({ m1: ALICE, m2: EIN }));
+    expect(text.split('\n')).toHaveLength(2);
+  });
+
+  it('空板 / 未载入 → 空串（S6 不 push 名册块，不产生空标题）', () => {
+    expect(pcRosterText(boardOf({}))).toBe('');
+    expect(pcRosterText(undefined)).toBe('');
+  });
+
+  it('playerName 恰好等于 memberId 时不重复写两遍', () => {
+    const pc = { ...ALICE, sheet: { ...ALICE.sheet, playerName: 'm1' } };
+    const text = pcRosterText(boardOf({ m1: pc }));
+    expect(text).toContain('m1');
+    expect(text).not.toContain('m1｜m1');
   });
 });

@@ -3,6 +3,7 @@ import type { Resource, Spell } from '@behindveil/shared';
 import {
   availableSlotLevels,
   buildCastRequest,
+  castTargetHintOf,
   classCanCast,
   formatCastResult,
   slotCurrentOf,
@@ -389,5 +390,72 @@ describe('formatCastResult', () => {
   it('null / undefined 返回空串（不抛错）', () => {
     expect(formatCastResult(null)).toBe('');
     expect(formatCastResult(undefined)).toBe('');
+  });
+});
+
+/**
+ * 「没有可选目标」那句提示（M25 / P1-6）。
+ *
+ * 这组用例守的是「**页面上必须有字**」：旧行为是下拉不渲染 + 按钮禁用 + 一句解释都没有，
+ * 玩家只能对着灰按钮猜。四类场景必须给**互不相同**的话（迷糊的通用文案等于没说）。
+ */
+describe('castTargetHintOf', () => {
+  const base = {
+    spellName: '祝福术',
+    side: 'ally' as const,
+    candidateCount: 0,
+    allyTotal: 1,
+    enemyTotal: 0,
+    enemyAlive: 0,
+  };
+
+  it('有可选目标 / 自身法术 → 不提示（不制造噪音）', () => {
+    expect(castTargetHintOf({ ...base, candidateCount: 2 })).toBeNull();
+    expect(castTargetHintOf({ ...base, side: 'self' })).toBeNull();
+  });
+
+  it('增益类没有盟友 → 说清「没有同阵营的棋子」', () => {
+    const hint = castTargetHintOf({ ...base, spellName: '祝福术', allyTotal: 0 });
+    expect(hint).toContain('祝福术');
+    expect(hint).toContain('盟友');
+    expect(hint).toContain('同阵营');
+  });
+
+  it('增益类只剩倒下的自己 → 说清「你先倒下」并指出找队友', () => {
+    const hint = castTargetHintOf({ ...base, spellName: '疗伤术', allyTotal: 1 });
+    expect(hint).toContain('倒下');
+    expect(hint).toContain('队友');
+  });
+
+  it('伤害类没有敌人 → 与「增益类没有盟友」不是同一句', () => {
+    const noEnemy = castTargetHintOf({
+      ...base,
+      spellName: '火焰球',
+      side: 'enemy',
+      enemyTotal: 0,
+      enemyAlive: 0,
+    });
+    const noAlly = castTargetHintOf({ ...base, spellName: '祝福术' });
+    expect(noEnemy).toContain('没有敌人');
+    expect(noEnemy).not.toBe(noAlly);
+    expect(noAlly).not.toContain('没有敌人');
+  });
+
+  it('伤害类敌人全倒下 → 点明「都已倒下」（不是「没有敌人」）', () => {
+    const hint = castTargetHintOf({
+      ...base,
+      spellName: '火焰球',
+      side: 'enemy',
+      enemyTotal: 2,
+      enemyAlive: 0,
+    });
+    expect(hint).toContain('都已倒下');
+    expect(hint).not.toContain('没有敌人');
+  });
+
+  it('物件目标 → 说清「棋盘上没有物件令牌」并指出归属（Host 管理面）', () => {
+    const hint = castTargetHintOf({ ...base, spellName: '修复术', side: 'object' });
+    expect(hint).toContain('物件');
+    expect(hint).toContain('Host');
   });
 });

@@ -50,6 +50,7 @@ function makeClass(over: Partial<ClassDefinition> = {}): ClassDefinition {
                 : [],
       resources: [],
     })),
+    resourceLabels: [],
     source: 'test',
     ...over,
   };

@@ -289,7 +289,9 @@ export function recommendLevelUp(input: RecommendInput): LevelUpAdvice {
               ? '德鲁伊的专注位最值钱，选会让敌人持续掉队的法术'
               : cls.id === 'sorcerer'
                 ? '术士术法点可换法术位，优先选能反复影响战场的法术'
-                : '圣武士的法术位更该留给救命与增益，而不是伤害';
+                : cls.id === 'cleric'
+                  ? '牧师能每天换准备法术，优先补队伍缺的保命与解除类，再考虑伤害'
+                  : '圣武士的法术位更该留给救命与增益，而不是伤害';
       suggestions.push({
         kind: 'spell',
         title: '新法术：优先控制与保命',

@@ -6,6 +6,9 @@ import {
   type PcWeapon,
   type StateBoard,
 } from '@behindveil/shared';
+import { equippedItemAcBonus, weaponAttackBonus, weaponDamageExpr } from '../combat/magic-items.js';
+import { effectiveStr } from '../combat/item-effects.js';
+import { applySpellAc } from '../combat/spell-effects.js';
 
 /**
  * 机会攻击判定（M17 续作）。
@@ -84,6 +87,9 @@ function abilityMod(score: number): number {
  *
  * 有武器清单时以武器为准（M20 / T-M20-13）：远程武器默认用敏捷，否则用力量，
  * 可用 `ability` 显式覆盖（如灵巧武器）。没有清单时退回旧口径。
+ *
+ * 魔法武器（M25 / P1-2）：武器的 `magicBonus` 加在这里——它是攻击检定的唯一入口，
+ * 改这一处就同时管住借机攻击、AI 指令与网关的 `combat:attack`。
  */
 export function attackBonusOf(board: StateBoard, tokenId: string): number {
   if (tokenId.startsWith('mon:')) {
@@ -97,38 +103,64 @@ export function attackBonusOf(board: StateBoard, tokenId: string): number {
   const weapon = weaponOf(board, tokenId);
   if (weapon !== undefined) {
     const ability = weapon.ability ?? (weapon.rangeFt !== undefined ? 'dex' : 'str');
-    return abilityMod(sheet.abilities[ability]) + sheet.proficiencyBonus;
+    // 力量手套（P2-7）：力量取值走 `effectiveStr`，否则攻击加值读的是穿手套前的力量
+    const score =
+      ability === 'str' ? effectiveStr(sheet.items, sheet.abilities.str) : sheet.abilities[ability];
+    return abilityMod(score) + sheet.proficiencyBonus + weaponAttackBonus(weapon);
   }
   return (
-    Math.max(abilityMod(sheet.abilities.str), abilityMod(sheet.abilities.dex)) +
-    sheet.proficiencyBonus
+    Math.max(
+      abilityMod(effectiveStr(sheet.items, sheet.abilities.str)),
+      abilityMod(sheet.abilities.dex),
+    ) + sheet.proficiencyBonus
   );
 }
 
-/** 防御方的 AC（怪物用卡上的 ac；PC 用卡上 ac） */
+/**
+ * 防御方的 AC。
+ *
+ * 怪物用卡上的 `ac`；PC 用卡上 `ac` + **已装备魔法物品的 AC 加值**（M25 / P1-2，
+ * 如龙卫 +1 胸甲、防护戒指）。未装备的物品不算——「捡到 ≠ 戴上」。
+ *
+ * **法术 AC（M25 / P2-9，2026-10-31 获 Lead 批准的 1 处例外）**：`spellEffects` 里的
+ * `acBonus`（虔诚护盾 +2，加值）与 `acSet`（法师护甲 = 13 + 敏捷，**设定值**）在这里合成
+ * ——**这是 AC 的唯一推导处**，不在这里合成就得在别处另算一份（「第二处口径」）。
+ * `applySpellAc` 是纯函数：`max(基础, acSet) + ΣacBonus`。
+ * 没有 `spellEffects` 的旧卡 → 逐字段不变（用例钉住）。
+ */
 export function armorClassOf(board: StateBoard, tokenId: string): number {
   if (tokenId.startsWith('mon:')) {
     const monId = tokenId.slice('mon:'.length);
     return board.monsters?.[monId]?.ac ?? 10;
   }
   const key = tokenId.slice('pc:'.length);
-  const sheet = board.pcs[key]?.sheet;
+  const pc = board.pcs[key];
+  const sheet = pc?.sheet;
   if (sheet === undefined) return 10;
-  return sheet.rulebook === 'dnd5e' ? sheet.ac : 10;
+  if (sheet.rulebook !== 'dnd5e') return 10;
+  const base = sheet.ac + equippedItemAcBonus(sheet.items);
+  return applySpellAc({
+    base,
+    spellEffects: pc?.spellEffects,
+    dexMod: abilityMod(sheet.abilities.dex),
+  });
 }
 
-/** 伤害骰式：怪物取卡上 damageExpr；PC 有武器清单时取武器，否则 1d8 + 力量修正（保守兜底） */
+/**
+ * 伤害骰式：怪物取卡上 `damageExpr`；PC 有武器清单时取武器（+N 武器把魔法加值
+ * 并进骰式，如 `1d8+3+1`），否则 1d8 + 力量修正（保守兜底）。
+ */
 export function damageExprOf(board: StateBoard, tokenId: string): string | undefined {
   if (tokenId.startsWith('mon:')) {
     const monId = tokenId.slice('mon:'.length);
     return board.monsters?.[monId]?.damageExpr;
   }
   const weapon = weaponOf(board, tokenId);
-  if (weapon !== undefined) return weapon.damageExpr;
+  if (weapon !== undefined) return weaponDamageExpr(weapon.damageExpr, weapon);
   const key = tokenId.slice('pc:'.length);
   const sheet = board.pcs[key]?.sheet;
   if (sheet === undefined || sheet.rulebook !== 'dnd5e') return undefined;
-  const mod = abilityMod(sheet.abilities.str);
+  const mod = abilityMod(effectiveStr(sheet.items, sheet.abilities.str));
   return mod >= 0 ? `1d8+${mod}` : `1d8${mod}`;
 }
 

@@ -48,6 +48,12 @@ export interface ResolutionAttacker {
   damageExpr?: string;
   /** 伤害类型；缺省表示「无类型」，抗性/免疫/易伤一律不生效 */
   damageType?: DamageType;
+  /**
+   * 这次攻击是否来自**魔法武器**（M25 / P1-2）。PC 侧由 `PcWeapon.magicBonus`
+   * 经 `isMagicalWeapon` 推出；怪物攻击缺省即非魔法。决定防御方的
+   * `nonmagicalResistances` 是否让路。
+   */
+  magical?: boolean;
 }
 
 /** 防御方侧：卡面数据 + 结构化状态 + 伤害修正 */
@@ -62,6 +68,11 @@ export interface ResolutionDefender {
   resistances?: readonly DamageType[];
   immunities?: readonly DamageType[];
   vulnerabilities?: readonly DamageType[];
+  /**
+   * **只对非魔法攻击生效**的抗性（M25 / P1-2）：怨灵/格里克「非魔法攻击的钝/穿/斩」。
+   * 来源是怪物卡的 `nonmagicalResistances`；缺省即旧行为。
+   */
+  nonmagicalResistances?: readonly DamageType[];
 }
 
 export interface AttackResolutionInput {
@@ -72,6 +83,12 @@ export interface AttackResolutionInput {
   distanceFt: number;
   /** 攻击者触及范围（尺） */
   reachFt: number;
+  /**
+   * **近战武器**攻击的触及校验（P0-12）。语义与 `AttackInput.enforceMeleeReach` 一致：
+   * 只有真正的近战**武器**攻击才传 `true`；法术不传（它们的 `reachFt` 另有用途）。
+   * 缺省 = 不校验（与旧实现逐字段一致 ✓）。
+   */
+  enforceMeleeReach?: boolean;
   /** 远程攻击的射程（尺）；近战不传 */
   ranged?: { normalFt: number; longFt: number };
   /** 攻击者 5 尺内是否有「能看到它且未失能」的敌人（远程近身劣势） */
@@ -88,6 +105,11 @@ export interface AttackResolutionInput {
    * 形状与 `attack-extras.ts` 的 `AttackEnvironment` 一致，复用同一套口径。
    */
   environment?: AttackEnvironment;
+  /**
+   * 攻击检定的**附加骰式**（祝福术 `1d4`，M25 / P2-10）。透传给 `planAttack`，
+   * 作为一条**独立骰**进骰式（不是加值）。缺省时输出与旧实现逐字段一致。
+   */
+  bonusExpr?: string;
 }
 
 /**
@@ -139,8 +161,13 @@ function toAttackInput(input: AttackResolutionInput): AttackInput {
     cover: input.cover,
     distanceFt: input.distanceFt,
     reachFt: input.reachFt,
+    ...(input.enforceMeleeReach !== undefined
+      ? { enforceMeleeReach: input.enforceMeleeReach }
+      : {}),
     ...(input.ranged !== undefined ? { ranged: input.ranged } : {}),
     ...(input.enemyWithin5ft !== undefined ? { enemyWithin5ft: input.enemyWithin5ft } : {}),
+    // 祝福术等「攻击检定额外一颗骰」：原样透传，不在本层做任何推导
+    ...(input.bonusExpr !== undefined ? { bonusExpr: input.bonusExpr } : {}),
   };
 }
 
@@ -190,6 +217,7 @@ export function resolveAttack(input: AttackResolutionInput): AttackResolution {
   }
 
   steps.push(`攻击检定 ${plan.expr}（有效 AC ${plan.effectiveAc}）`);
+  if (input.bonusExpr !== undefined) steps.push(`祝福：攻击检定额外 ${input.bonusExpr}`);
   for (const reason of plan.reasons) steps.push(`判定依据：${reason}`);
   if (plan.autoCritical) {
     steps.push('命中即重击：目标处于麻痹/昏迷，且攻击者在其 5 尺内');
@@ -214,6 +242,14 @@ export function resolveAttack(input: AttackResolutionInput): AttackResolution {
       ? [...(input.defender.resistances ?? []), 'fire' as const]
       : input.defender.resistances;
 
+  // 魔法武器 × 「只对非魔法攻击生效」的抗性（M25 / P1-2）。
+  //
+  // 判定只在这里做一次：`magical` 由攻击方（PC 武器）给出，条件抗性由防御方
+  // （怪物卡）给出，两段都**原样传给** `applyDamageRules`，由它决定是否让路——
+  // 本层不预先合并/剔除，免得同一件事在两层各判一次（与水下火抗同一口径）。
+  const magical = input.attacker.magical === true;
+  const nonmagicalResistances = input.defender.nonmagicalResistances;
+
   // 抗性/免疫/易伤只在**知道伤害类型**时才谈得上——没有类型就是无类型伤害，
   // 任何一条都不匹配（这正是当前线上路径漏掉的那一环）。
   const rules: Omit<DamageRulesInput, 'total'> = {
@@ -223,6 +259,8 @@ export function resolveAttack(input: AttackResolutionInput): AttackResolution {
     ...(input.defender.vulnerabilities !== undefined
       ? { vulnerabilities: input.defender.vulnerabilities }
       : {}),
+    ...(magical ? { magical: true } : {}),
+    ...(nonmagicalResistances !== undefined ? { nonmagicalResistances } : {}),
     // 注意：**不传 tempHp**。临时生命值由 `hpPatch` 统一吸收一次
     // （先扣 sheet.tempHp、剩余才扣真实 hp）；这里再传一遍会变成扣两次。
   };
@@ -237,11 +275,20 @@ export function resolveAttack(input: AttackResolutionInput): AttackResolution {
   steps.push(`伤害 ${rawDamageExpr}（${typeLabel}），重击时 ${critExpr}`);
   if (underwaterFireResistance) steps.push('水下：目标具有火焰抗性');
 
+  // 「只对非魔法攻击生效」的抗性：要么明确说它被魔法武器忽略，要么照旧说减半。
+  // 两者都要有可读步骤，否则审计流水里看不出这半伤是怎么来的。
+  const conditionalApplies = !magical && nonmagicalResistances !== undefined;
+  if (magical && nonmagicalResistances !== undefined && nonmagicalResistances.length > 0) {
+    steps.push('魔法武器：忽略目标只对非魔法攻击生效的抗性');
+  }
+
   if (type !== undefined) {
     if ((input.defender.immunities ?? []).includes(type)) {
       steps.push(`目标免疫${typeLabel}：伤害为 0`);
     } else if ((resistances ?? []).includes(type)) {
       steps.push(`目标抗${typeLabel}：伤害减半（向下取整）`);
+    } else if (conditionalApplies && (nonmagicalResistances ?? []).includes(type)) {
+      steps.push(`非魔法攻击，目标抗${typeLabel}：伤害减半（向下取整）`);
     }
     if ((input.defender.vulnerabilities ?? []).includes(type)) {
       steps.push(`目标易伤${typeLabel}：伤害加倍`);

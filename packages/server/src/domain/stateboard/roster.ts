@@ -1,6 +1,7 @@
 import type { StateBoard, StateBoardPc } from '@behindveil/shared';
 import type { PcRoster, RosterLookup } from '../ai-directive/executor.js';
 import { dnd5eSkillModifier } from '../rulebook/dnd5e.js';
+import { effectiveStr } from '../combat/item-effects.js';
 
 /**
  * PC 名册（T-M5-04）：`PcRoster` 端口（T-M3-03）的真实实现，替换 T-M3-03a 内存 stub。
@@ -34,7 +35,8 @@ export function createStateBoardRoster(board: StateBoard | undefined): PcRoster 
       const sheet = pc.pc.sheet;
       if (sheet.rulebook !== 'dnd5e') return { found: false, reason: 'skill-not-found' };
       const mod = (score: number): number => Math.floor((score - 10) / 2);
-      const strMod = mod(sheet.abilities.str);
+      // 力量手套（P2-7）：这里的「攻击兜底值」同样要读有效力量
+      const strMod = mod(effectiveStr(sheet.items, sheet.abilities.str));
       const dexMod = mod(sheet.abilities.dex);
       const best = Math.max(strMod, dexMod);
       return {
@@ -74,6 +76,32 @@ export function createStateBoardRoster(board: StateBoard | undefined): PcRoster 
 
 function findPc(board: StateBoard | undefined, key: string) {
   return resolvePc(board, key);
+}
+
+/**
+ * PC 名册文本（进 prompt 的 `【PC 名册】` 块）。
+ *
+ * 为什么需要（2026-10-31 实测缺陷）：`preview.ts` 里 `pcRoster` 一直是**硬编码空串**
+ * （注释写着「随 T-M5-10 评估」，此后没人回来填）。后果是 KP 完全不知道
+ * `pc:<标识>` 该填什么——实测开团后 KP 用玩家**昵称**当 target，指令全被
+ * 打回 `E-AI-01 名册查无 PC:pc:探测者`，整轮检定失败。
+ *
+ * 名册必须同时给出**两种可填的标识**，否则 KP 只能猜：
+ * - `memberId`（程序化调用用的真键，`pc:m_xxx` 一定命中）；
+ * - `playerName`（叙事里出现的角色名，`resolvePc` 会回退匹配）。
+ *
+ * 只给名字不给 memberId 也不行：同名两个角色时 `resolvePc` 会命中先出现的那个。
+ * 行格式刻意紧凑（`- 角色名（职业）｜target 可填 A 或 B`），因为它是每轮常驻成本。
+ */
+export function pcRosterText(board: StateBoard | undefined): string {
+  if (!board) return '';
+  const lines: string[] = [];
+  for (const [memberId, pc] of Object.entries(board.pcs)) {
+    const { sheet } = pc;
+    const names = sheet.playerName === memberId ? memberId : `${sheet.playerName}｜${memberId}`;
+    lines.push(`- ${names}${sheet.occupation ? `（${sheet.occupation}）` : ''}`);
+  }
+  return lines.join('\n');
 }
 
 /**

@@ -27,6 +27,7 @@ export * from './mob.js';
 export * from './battlemap-preset.js';
 export * from './dnd2024.js';
 export * from './character.js';
+export * from './roster-edit.js';
 export * from './module.js';
 export * from './message.js';
 export * from './protocol.js';

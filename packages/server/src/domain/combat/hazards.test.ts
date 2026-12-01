@@ -3,6 +3,7 @@ import { recommendTrap } from '@behindveil/shared';
 import {
   applyFalling,
   burningTick,
+  damageOnSuccessfulSave,
   halveDamageOnSave,
   mountedModifiers,
   suffocationExhaustionGain,
@@ -192,6 +193,29 @@ describe('underwaterAttackModifier（水下战斗）', () => {
       damageType: 'fire',
     });
     expect(fire.reasons.join()).toContain('火焰抗性');
+  });
+});
+
+describe('damageOnSuccessfulSave（P0-14：豁免成功时的伤害，三支齐全）', () => {
+  /**
+   * 这个函数是**两处**（网关法术豁免 / 怪物动作豁免）共用的唯一判据。
+   * 修之前两处各写了一个只有两支的三元 ⇒「成功且非半伤」落进 `else` 打全额 ✗
+   * （实测：圣火术、诺西克腐化凝视）。
+   */
+  it('① 成功 + halfOnSuccess:false（含缺省）⇒ **0**（成功即免）', () => {
+    expect(damageOnSuccessfulSave(20, false)).toBe(0);
+    expect(damageOnSuccessfulSave(1, false)).toBe(0);
+  });
+
+  it('② 成功 + halfOnSuccess:true ⇒ 向下取整的半伤', () => {
+    expect(damageOnSuccessfulSave(42, true)).toBe(21);
+    expect(damageOnSuccessfulSave(21, true)).toBe(10); // 向下取整
+    expect(damageOnSuccessfulSave(1, true)).toBe(0);
+  });
+
+  it('③ 负值输入不许返回负数（上游数据坏了，下游不许放大）', () => {
+    expect(damageOnSuccessfulSave(-5, true)).toBe(0);
+    expect(damageOnSuccessfulSave(-5, false)).toBe(0);
   });
 });
 

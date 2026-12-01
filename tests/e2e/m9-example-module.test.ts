@@ -93,7 +93,17 @@ const settings = {
 
 // AI 剧本：第一轮 3 次检定（恰好触达每轮上限），第二轮 damage + heal。
 // MockLlm 的 directive 步骤不带前后换行（栅栏行由相邻 delta 供给）——连续指令块之间必须补 delta
+//
+// ⚠️ **开场切片（2026-10-31，修 m9/m13 那条老 flaky，与 m13 同一处）**
+// `session:start` 在 ack 之后**主动排一轮 AI**说开场白（`socket.ts` 的 M24 修复），
+// 它与「测试用 saveStateBoard 直接播种状态板」**竞态**：那一轮若先抢到空板，
+// 指令会全落 `E-AI-01 名册查无 PC` **并把剧本第一轮吃掉** →
+// 后面真正要验的那一轮永远等不到 `ai_directive_result`（`waitUntil(8000)` 耗尽）。
+// 修法是给开场轮一段**纯叙述、不带指令**的切片（`enqueueAi` 串行，不会串轮），
+// **不是**加大超时。
 const AI_SCRIPT: MockScriptStep[] = [
+  { delta: '（开场）雾桥对岸的钟声还没有停。\n' },
+  { stop: true },
   { delta: '横梁堵门，众人合力。\n' },
   {
     directive: {
@@ -121,7 +131,9 @@ const AI_SCRIPT: MockScriptStep[] = [
       target: 'pc:爱丽丝',
       skill: '力量',
       kind: 'attack',
-      dc: 13,
+      // P0-13：攻击必须给 defender（挨打者）；目标值由服务端取它的 AC（13），dc 已不再被采用
+      defender: 'mon:nightbeast',
+      dc: 10,
       label: '劈向夜嚎兽',
     },
   },
@@ -270,6 +282,13 @@ describe('示例模组「雾桥驿站」开箱即跑（T-M9-01 / G-M9）', () =>
     expect(sessionAck.ok).toBe(true);
     const sessionId = sessionAck.session?.id as string;
 
+    // 等开场轮**真的跑完**再往下走（等条件、不等时长）：见 `AI_SCRIPT` 的「开场切片」注释。
+    // 这一步让「开团自带的那一轮」与下面「播种状态板 / 发 IC」之间的竞态**确定性化**。
+    await waitUntil(
+      () => msgs.some((m) => typeof m.content === 'string' && m.content.includes('雾桥对岸的钟声')),
+      '开场叙述',
+    );
+
     // 初始板：5e 卡（速建表口径，Host 录入即得的等价物）
     const { saveStateBoard } = (await import(
       pathToFileURL(path.join(SERVER_DIST, 'domain/stateboard/board.js')).href
@@ -297,6 +316,16 @@ describe('示例模组「雾桥驿站」开箱即跑（T-M9-01 / G-M9）', () =>
       },
       scene: { name: '', time: '', publicDesc: '' },
       facts: [],
+      monsters: {
+        nightbeast: {
+          id: 'nightbeast',
+          name: '夜嚎兽',
+          ac: 13,
+          hp: { max: 20, current: 20 },
+          attackBonus: 4,
+          damageExpr: '1d6+2',
+        },
+      },
       updatedAt: new Date().toISOString(),
     });
 

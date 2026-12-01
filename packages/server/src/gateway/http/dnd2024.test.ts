@@ -85,7 +85,7 @@ afterEach(async () => {
 });
 
 describe('职业数据接口', () => {
-  it('列表返回六职业，含生命骰与施法信息', async () => {
+  it('列表返回八职业（M25 补牧师/游荡者），含生命骰与施法信息', async () => {
     const res = await app.inject({ method: 'GET', url: '/dnd2024/classes' });
     expect(res.statusCode).toBe(200);
     const list = res.json() as Array<{
@@ -94,12 +94,20 @@ describe('职业数据接口', () => {
       hitDie: number;
       spellcasting: unknown;
     }>;
-    expect(list).toHaveLength(6);
+    // 八职业：六原始 + 牧师 + 游荡者（LMoP 官方预生成角色需要后两个）
+    expect(list).toHaveLength(8);
     const fighter = list.find((c) => c.id === 'fighter');
     expect(fighter?.hitDie).toBe(10);
     expect(fighter?.spellcasting).toBeNull();
     const wizard = list.find((c) => c.id === 'wizard');
     expect(wizard?.spellcasting).toEqual({ ability: '智力' });
+    const cleric = list.find((c) => c.id === 'cleric');
+    expect(cleric?.hitDie).toBe(8);
+    expect(cleric?.spellcasting).toEqual({ ability: '感知' });
+    const rogue = list.find((c) => c.id === 'rogue');
+    expect(rogue?.hitDie).toBe(8);
+    // 游荡者本体不施法（诡术师子职才施法，不在本轮范围）
+    expect(rogue?.spellcasting).toBeNull();
   });
 
   it('单个职业返回 20 级特性表', async () => {

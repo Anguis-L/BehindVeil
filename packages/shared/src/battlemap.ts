@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { COVER_KINDS, ConditionStateSchema } from './combat-rules.js';
+import { COVER_KINDS, ConditionStateSchema, SpellEffectSchema } from './combat-rules.js';
 import { TurnSlotsSchema } from './combat-actions.js';
 import { ConcentrationStateSchema } from './spells.js';
 
@@ -50,6 +50,16 @@ export const TokenStateSchema = z.object({
   slots: TurnSlotsSchema.optional(),
   /** 伤害抗性（PC 走角色卡，怪物走怪物卡；这里只给令牌级覆盖用，缺省不覆盖） */
   conditions: z.array(ConditionStateSchema).max(20).optional(),
+  /**
+   * **怪物身上的法术效果**（P2-12）：`bane`（灾祸术）这类「挂在**敌人**身上」的持续效果。
+   *
+   * 与状态同一口径（见 `condition-source.ts` 的模块注释）：PC 的数值权威在状态板
+   * （`board.pcs[key].spellEffects`），**怪物没有角色卡**，所以只能挂在它的令牌上。
+   * 读写**唯一入口**是 `condition-source.ts` 的 `spellEffectsOf` / `withSpellEffects`——
+   * 不要手写 `pc:` / `mon:` 前缀判断（历史上正是那样漏掉了状态）。
+   * 刻意**不加 default**：老存档没有这个字段，读回 `undefined` 即「没有效果」，行为不变。
+   */
+  spellEffects: z.array(SpellEffectSchema).max(20).optional(),
   /**
    * 该令牌当前所处的掩体档位（T-M20-12），由 Host 在界面上设置，缺失=无掩体。
    * 刻意**不加 default**：老存档没有这个字段，读回 undefined 即可，行为与改造前一致。

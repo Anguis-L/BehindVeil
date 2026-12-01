@@ -9,7 +9,7 @@ import {
   StateBoardSchema,
 } from './domain.js';
 import { MonstersSchema } from './monster.js';
-import { ConditionStateSchema } from './combat-rules.js';
+import { CONDITION_IDS, ConditionStateSchema } from './combat-rules.js';
 import { AddMapMarkSchema } from './battlemap-preset.js';
 import {
   BattleMapStateSchema,
@@ -217,6 +217,35 @@ export const CombatStabilizeSchema = z.object({
 export type CombatStabilizePayload = z.infer<typeof CombatStabilizeSchema>;
 
 /**
+ * 短休（1 小时，M25 / P0-1）：Host 与副 Host 专用。
+ *
+ * 客户端**只能声明「花几颗生命骰」**：骰面按职业数据定、CON 调整值、每颗回血量、
+ * 上限截断、`resetOn === 'short_rest'` 的资源重置全部由服务端算；回血量与骰值
+ * 均不接收（CODING_STANDARDS §2.2 服务端权威）。`hitDice: 0` 合法——只刷资源。
+ * `tokenId` 缺省时休息调用者自己的角色。
+ */
+export const CombatShortRestSchema = z.object({
+  /** 要休息的角色：`pc:<memberId>`；缺省 = 调用者自己的角色 */
+  tokenId: z.string().min(1).max(80).optional(),
+  /** 花几颗生命骰（0 = 只刷新短休资源，不花骰） */
+  hitDice: z.number().int().min(0).max(20).default(0),
+});
+export type CombatShortRestPayload = z.infer<typeof CombatShortRestSchema>;
+
+/**
+ * 长休（8 小时，M25 / P0-1）：Host 与副 Host 专用。
+ *
+ * 服务端结算回满 HP、清临时血与死亡豁免、恢复一半生命骰、力竭 -1、重置
+ * `resetOn === 'long_rest'` 的资源（法术位即在此回满），并记下时间戳——
+ * 「24 小时内只能受益一次长休」靠比较该时间戳拒绝，不做任何定时推进（ADR-3-06）。
+ */
+export const CombatLongRestSchema = z.object({
+  /** 要休息的角色：`pc:<memberId>`；缺省 = 调用者自己的角色 */
+  tokenId: z.string().min(1).max(80).optional(),
+});
+export type CombatLongRestPayload = z.infer<typeof CombatLongRestSchema>;
+
+/**
  * 施加 / 解除结构化状态（M21 / T-M21-07）：Host/副 Host 专用。
  *
  * 状态的两处来源是历史原因（PC 在状态板、怪物在地图令牌），本事件把「往哪写」
@@ -237,6 +266,26 @@ export const CombatConditionSchema = z
     path: ['condition'],
   });
 export type CombatConditionPayload = z.infer<typeof CombatConditionSchema>;
+
+/**
+ * 使用物品（M25 / P2-6）：治疗药水这类**消耗品**。
+ *
+ * 为什么是 socket 事件而不是 REST：这条链路要「房间串行队列 + 服务端掷骰落审计 +
+ * system 播报 + `state:broadcast`」，**只有网关里有**（`enqueue` / `rollDice` /
+ * `recordDice` / `persistAndDeliver` / `applyStatePatch`）；HTTP 管理面只写盘不广播
+ * （本仓踩过「放完怪物地图上没有棋子」）。
+ *
+ * **payload 里没有数值**：不传治疗量、不传骰值、不传 patch——`2d4+2` 由服务端
+ * `rollDice(createCsprngRandom())` 掷出并落审计（CODING_STANDARDS §2.2）。
+ * `itemIndex` 是 `items[]` 的下标（与「穿上/取走」按钮同一口径）。
+ */
+export const ItemUseSchema = z.object({
+  /** 用谁身上的物品：`pc:<memberId>`；缺省 = 调用者自己的角色 */
+  tokenId: z.string().min(1).max(80).optional(),
+  /** `items[]` 里的下标（0 起） */
+  itemIndex: z.number().int().min(0).max(63),
+});
+export type ItemUsePayload = z.infer<typeof ItemUseSchema>;
 
 /**
  * 遭遇开始 / 结束（M23 / T-M23-03）：Host 手动给一场战斗划边界。
@@ -332,6 +381,15 @@ export const CombatCastSchema = z.object({
    * 服务端按效应区域自己算出被波及的令牌——客户端不能声明「谁被炸到」。
    */
   targetTokenIds: z.array(z.string().min(1).max(80)).max(20).default([]),
+  /**
+   * **要终止哪一个状态**（P2-14，次等复原术/防护毒素这类「结束一个状态」的法术）。
+   *
+   * 原文是「终止正影响它的**一种**状态」（施法者选）→ 这里就是那个「选」。
+   * 缺省时服务端按**原文自身的列举顺序**兜底（目盲→耳聋→麻痹→中毒），**确定、不随机**；
+   * 给了但目标身上没有该状态 → 明确拒绝（不静默）。
+   * 只接受 `CONDITION_IDS` 里存在的 id；**是否可解**由各法术自己的清单决定（服务端判定）。
+   */
+  conditionId: z.enum(CONDITION_IDS).optional(),
   /**
    * 范围法术的源点格（可选）：缺省取第一个目标的格。
    * 客户端给坐标是允许的——坐标本来就是「声明意图」，不是数值。
@@ -536,7 +594,33 @@ export type SynopsisProposedPayload = z.infer<typeof SynopsisProposedSchema>;
  */
 export const RoomSyncSchema = z.object({
   members: z.array(MemberSchema),
+  /**
+   * **在线成员**的 memberId 列表（M25 / P2-20）。
+   *
+   * ⚠️ 与 `members` 是**两层**，别把它们当一回事：
+   * - `members` = **持久化名册**（`members.json`）：**离开不会把人删掉**，是「谁在这个房间」；
+   * - `onlineMemberIds` = **当前有活连接**的成员（服务端内存态 `roomMembers`）：
+   *   最后一条连接断开就移除，是「谁现在在」。
+   *
+   * 为什么必须分开下发：界面曾有「选择接任成员（**在线**）」这类下拉，选项却取自名册
+   * ⇒ **离线成员也列在里面**，点了被服务端 400「目标成员不在线」，玩家以为系统坏了。
+   * **这是一处层次混用**（与「部署令牌 vs 牌桌身份」同类）：服务端已经是权威，
+   * 前端**只渲染不推断**——所以在线态必须由服务端告知，不能让前端从名册猜。
+   *
+   * `optional` **只为滚动升级窗口**（旧服务端不带这个字段时 payload 仍能过出站校验，
+   * 与上面的 `coHostMemberId` 同一口径）；**本服务端总是发**。
+   * 客户端遇到缺字段时必须当**「未知」**处理——**不许假装知道、也不许因此写「在线」字样**。
+   */
+  onlineMemberIds: z.array(z.string()).optional(),
   activeSessionId: z.string().nullable(),
+  /**
+   * 副 Host 的 memberId（M25 / P2-3，optional 以便向后兼容）。
+   *
+   * 服务端**本就允许**副 Host 写状态板（`role === 'host' || memberId === coHostMemberId`），
+   * 但此前前端根本收不到这个身份 → 副 KP 服务端能做、界面上什么都看不到。
+   * 现在随 `room:sync` 与 `room:join` ack 一起下发，前端以 `canHost` 统一判定。
+   */
+  coHostMemberId: z.string().nullable().optional(),
 });
 export type RoomSyncPayload = z.infer<typeof RoomSyncSchema>;
 
@@ -563,7 +647,10 @@ export const CLIENT_EVENTS = [
   'combat:attack',
   'combat:cast',
   'combat:stabilize',
+  'combat:short-rest',
+  'combat:long-rest',
   'combat:condition',
+  'item:use',
   'combat:start',
   'combat:end',
   'combat:roll-initiative',
@@ -609,7 +696,10 @@ export const CLIENT_EVENT_SCHEMAS = {
   'combat:attack': CombatAttackSchema,
   'combat:cast': CombatCastSchema,
   'combat:stabilize': CombatStabilizeSchema,
+  'combat:short-rest': CombatShortRestSchema,
+  'combat:long-rest': CombatLongRestSchema,
   'combat:condition': CombatConditionSchema,
+  'item:use': ItemUseSchema,
   'combat:start': CombatStartSchema,
   'combat:end': CombatEndSchema,
   'combat:roll-initiative': CombatRollInitiativeSchema,

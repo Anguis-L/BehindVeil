@@ -1,0 +1,45 @@
+{
+  "id": "nothic",
+  "name": "诺西克",
+  "cr": "2",
+  "ac": 15,
+  "hpExpr": "6d8+18",
+  "attackBonus": 4,
+  "damageExpr": "1d6+3",
+  "damageType": "slashing",
+  "speedFt": 30,
+  "attacksPerTurn": 2,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 3,
+  "notes": "多重攻击：两爪 +4 各 1d6+3 斩击。腐化凝视：30 尺内一个目标 DC 12 体质，失败 3d6 死灵。诡异洞察：30 尺内魅力（欺瞒）对抗其洞悉 +4，胜出得知一件事实或秘密；目标免疫魅惑则自动胜出。敏锐视觉；真视 120；奥秘 +3 洞悉 +4 察觉 +2 隐匿 +5。红标帮巢穴 8 区。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "actions": [
+    {
+      "id": "rotting-gaze",
+      "name": "腐化凝视",
+      "kind": "save",
+      "rangeFt": 30,
+      "save": {
+        "ability": "con",
+        "dc": 12
+      },
+      "damage": {
+        "expr": "3d6",
+        "type": "necrotic"
+      },
+      "consumesTurn": true,
+      "notes": "30 尺内单体、DC 12 体质、失败 10（3d6）黯蚀。原文只造成伤害，**没有附加状态**（不写中毒）。诡异洞察是魅力对抗感知，引擎不掷，KP 处理。"
+    }
+  ],
+  "type": "aberration",
+  "saveBonus": {
+    "str": 2,
+    "dex": 3,
+    "con": 3,
+    "int": 1,
+    "wis": 0,
+    "cha": -1
+  }
+}

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { makeRequireAdmin } from './admin-gate.js';
 import type { DataLayout } from '../../adapters/storage/layout.js';
 import { renderHtml } from '../../adapters/export/html.js';
 import { renderMarkdown } from '../../adapters/export/markdown.js';
@@ -48,16 +49,7 @@ function parseFormat(raw: unknown): ExportFormat | null {
 export function registerExportRoutes(app: FastifyInstance, deps: ExportRouteDeps): void {
   const { layout, adminToken } = deps;
 
-  const requireAdmin = async (
-    req: { headers: Record<string, unknown> },
-    reply: ReplyLike,
-  ): Promise<unknown> => {
-    if (adminToken === undefined) return undefined;
-    if (req.headers['x-admin-token'] !== adminToken) {
-      return reply.code(401).send({ code: 'E-ROOM-01', message: '管理面需要 X-Admin-Token 令牌' });
-    }
-    return undefined;
-  };
+  const requireAdmin = makeRequireAdmin(adminToken);
 
   app.get(
     '/rooms/:roomId/sessions/:sessionId/export',

@@ -1,10 +1,11 @@
 import type { FastifyInstance } from 'fastify';
+import { makeRequireAdmin } from './admin-gate.js';
 import { AddMonstersSchema, MonsterCardInputSchema, type Monster } from '@behindveil/shared';
 import type { DataLayout } from '../../adapters/storage/layout.js';
 import {
   deleteMonsterCard,
-  listMonsterCards,
-  readMonsterCard,
+  findEffectiveMonsterCard,
+  readEffectiveMonsterCards,
   saveMonsterCard,
   spawnMonsters,
 } from '../../domain/monster/library.js';
@@ -37,24 +38,27 @@ export interface MonsterRouteDeps {
 export function registerMonsterRoutes(app: FastifyInstance, deps: MonsterRouteDeps): void {
   const { layout, adminToken } = deps;
 
-  const requireAdmin = async (
-    req: { headers: Record<string, unknown> },
-    reply: { code(statusCode: number): { send(payload: unknown): unknown } },
-  ): Promise<unknown> => {
-    if (adminToken === undefined) return undefined;
-    if (req.headers['x-admin-token'] !== adminToken) {
-      return reply.code(401).send({ code: 'E-MON-01', message: '管理面需要 X-Admin-Token 令牌' });
-    }
-    return undefined;
-  };
+  const requireAdmin = makeRequireAdmin(adminToken);
 
   // ---- 卡库 ----
 
-  app.get('/monster-cards', { preHandler: requireAdmin }, async () => listMonsterCards(layout));
+  /**
+   * 卡库列表 = **全局卡库 ∪ 模组自带卡的有效视图**（M25 / P2-5）。
+   *
+   * 缺省即「全部已装载模组」——**不是**「只有全局」：全新部署（`data/` 里只有模组包、
+   * 全局卡库为空）下这里必须能直接看到模组自带的卡，否则 Host 又看到
+   * 「卡库还没有怪物卡片」，而**这次连报错都没有**。
+   * `?moduleRef=X` 只做收窄（将来「只想看本模组」的界面用）。
+   */
+  app.get('/monster-cards', { preHandler: requireAdmin }, async (req) => {
+    const query = req.query as { moduleRef?: string } | undefined;
+    return readEffectiveMonsterCards(layout, query?.moduleRef);
+  });
 
   app.get('/monster-cards/:cardId', { preHandler: requireAdmin }, async (req, reply) => {
     const { cardId } = req.params as { cardId: string };
-    const card = await readMonsterCard(layout, cardId);
+    // 详情也走有效视图：列表里看得见的卡，详情页不该 404
+    const card = await findEffectiveMonsterCard(layout, undefined, cardId);
     if (!card) return reply.code(404).send({ code: 'E-MON-01', message: '怪物卡不存在' });
     return card;
   });
@@ -96,7 +100,9 @@ export function registerMonsterRoutes(app: FastifyInstance, deps: MonsterRouteDe
     const session = await readSession(layout, roomId, room.activeSessionId);
     if (!session) return reply.code(404).send({ code: 'E-ROOM-01', message: '会话不存在' });
 
-    const card = await readMonsterCard(layout, parsed.data.cardId);
+    // 放桌解析与列表**共用同一个函数**（单一真源）：列表里看得见的，这里一定放得下。
+    // 会话有 moduleRef 时它只是限定符——缺省路径本就包含全部模组，所以不会 404。
+    const card = await findEffectiveMonsterCard(layout, session.moduleRef, parsed.data.cardId);
     if (!card) return reply.code(404).send({ code: 'E-MON-01', message: '怪物卡不存在' });
 
     const board = await readStateBoard(layout, roomId, room.activeSessionId);
@@ -117,6 +123,8 @@ export function registerMonsterRoutes(app: FastifyInstance, deps: MonsterRouteDe
             Object.values(monsters).map((m) => ({
               id: m.id,
               ...(m.speedFt !== undefined ? { speedFt: m.speedFt } : {}),
+              // 体型（M25 / P1-9）：与板面同步同一口径，否则放桌后仍占 1 格
+              ...(m.size !== undefined ? { size: m.size } : {}),
             })),
           );
     const lock = applyStatePatch(
@@ -131,7 +139,14 @@ export function registerMonsterRoutes(app: FastifyInstance, deps: MonsterRouteDe
     return reply.code(201).send({ added, stateBoard: lock.next });
   });
 
-  /** 清场：移除全部怪物（新遭遇开始前用） */
+  /**
+   * 清场：移除全部怪物（新遭遇开始前用）。
+   *
+   * **必须同时把地图上的怪物棋子摘掉**（2026-10-31 试跑发现）：此前只清状态板
+   * 的 `monsters`，没像 POST 那样调 `syncTokens`，于是怪物没了、棋子还在——
+   * 表现为地图上留着几个没有 HP、标签退化成 id 的「幽灵棋子」，要等切图或移动
+   * 才消失。与 POST 侧「放桌顺手摆棋子」是同一条对称性要求。
+   */
   app.delete('/rooms/:roomId/monsters', { preHandler: requireAdmin }, async (req, reply) => {
     const { roomId } = req.params as { roomId: string };
     const room = await readRoomFile(layout, roomId);
@@ -139,7 +154,21 @@ export function registerMonsterRoutes(app: FastifyInstance, deps: MonsterRouteDe
       return reply.code(404).send({ code: 'E-ROOM-01', message: '尚未开团' });
     }
     const board = await readStateBoard(layout, roomId, room.activeSessionId);
-    const lock = applyStatePatch(board, { monsters: {} as Record<string, Monster> }, board.version);
+    // 地图存在时把怪物棋子一并摘掉（syncTokens 只保留传进去的 PC 棋子）
+    const syncedMap =
+      board.map === undefined
+        ? undefined
+        : syncTokens(
+            board.map,
+            Object.keys(board.pcs).map((id) => ({ id })),
+            [],
+          );
+    const cleared = { monsters: {} as Record<string, Monster> };
+    const lock = applyStatePatch(
+      board,
+      syncedMap === undefined ? cleared : { ...cleared, map: syncedMap },
+      board.version,
+    );
     if (!lock.ok) {
       return reply.code(409).send({ code: 'E-ST-01', message: '状态板版本冲突，请重试' });
     }

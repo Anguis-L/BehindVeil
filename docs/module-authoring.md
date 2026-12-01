@@ -16,9 +16,39 @@ data/modules/<module-id>/
   init-state.json    # 开场场景、已确立事实、开场引导
   assets/            # 可选：地图与角色图
     assets.json
+  battlemaps.json    # 可选：模组自带的战术地图预设
+  monster-cards/     # 可选：模组自带的怪物卡（每张一文件）
+    goblin.json
+    young-green-dragon.json
 ```
 
 `manifest.id` 必须等于目录名。装载 = 校验通过，没有「导入」动作。
+
+### 可选的 `monster-cards/` 目录（M25 / P2-5）
+
+**为什么需要它**：运行期卡库 `data/monster-cards/` **不在版本库里**（`data/` 整个被 gitignore）。
+模组如果不自带怪物卡，别人 clone 下来装好模组后**卡库是空的**——Host 打开战术地图只会看到
+「卡库还没有怪物卡」，**一只怪都放不出来**，模组里的所有战斗都无法开始。
+所以只要你的模组有战斗，就应该把用到的怪物卡放进来。
+
+**契约**：
+
+- 每张卡**一个文件**，文件名即 `cardId`（`goblin.json` → `cardId: "goblin"`），
+  与全局卡库 `data/monster-cards/` **同一套 schema**（校验路径也同一条，不存在第二种形状）。
+- **层与优先级**：卡库是「全局卡库（可写）∪ 模组层（只读）」的**有效视图**，
+  规则与世界书一致——**同 `cardId` 时全局层赢**（全局层是本地的、更具体的覆盖，
+  你为自家桌改过的「地精」不会因为模组重新同步而被顶掉）；
+  多个模组撞同一个 `cardId` 时，按 **`moduleId` 字典序**取靠前者（确定性规则，非随机）。
+- **容忍失败**：目录不存在、单张卡 JSON 坏、schema 不过 → **跳过那一张、不抛错**
+  （可选目录缺失本来就是正常形态，不该让整个模组装不上）。
+- **不升 `MODULE_API_VERSION`**：这是**可选新增**，与 `extensions.aidle.narrative`、
+  `battlemaps.json` 同口径。升版会让存量模组被拒载。
+- `GET /monster-cards` 缺省返回**全局 ∪ 所有已装载模组**；`?moduleRef=<id>` 只做收窄。
+  `POST /rooms/:roomId/monsters` 走**同一个解析函数**，所以「列表里看得见的，一定放得下」。
+
+**给 LMoP 的示范**：`lost-mine-of-phandelver-5e/monster-cards/` 放了 28 张
+（`content-inventory.md` §4 里标为 LMoP 使用的那 28 种）；那 16 张 5e2024 变体
+（`goblin-boss`、`bugbear-warrior` 等）属于别处用途，**没有**塞进模组。
 
 ## 2. KP 卡：哪些字段进 prompt
 
@@ -114,3 +144,6 @@ Host 可在控制台看到并可一键回滚最近一次。不需要你在模组
 - [ ] 条件型世界书条目标了 `acts`
 - [ ] `init-state.facts` 至少 3 条，且是「已经发生的事」而不是设定说明
 - [ ] `init-state.opening` 写清「从哪里开始、先给玩家什么画面」
+- [ ] **如果模组里有战斗：`monster-cards/` 放进去了吗？** 运行期卡库不在版本库里，
+  不自带的话玩家那边**一只怪都放不出来**（这是分发层面最容易被漏掉的一条）
+- [ ] `monster-cards/` 里每张卡的 `cardId`（= 文件名）与 `manifest`/叙事里引用的名字对得上

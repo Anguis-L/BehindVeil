@@ -62,6 +62,20 @@ export class DirectiveStreamScanner {
   private blockLines: string[] = [];
   private blockIndex = 0;
   private currentBlock = 0;
+  /**
+   * 「``` 独占一行、下一行才是 aidle」的开栅栏候选（2026-11-02 真实模型实测）。
+   *
+   * 背景：提示词要求写 ` ```aidle `，但真实模型（magpie / deepseek）常见排版是
+   * **``` 单独一行、`aidle` 写在下一行**。旧扫描器只认行首 ` ```aidle `，于是这种
+   * 输出被当成普通叙述 ⇒ 指令**没执行**、裸 JSON **泄露给玩家**（实测：AI 说砍 2 点，
+   * 而 PC 血量没变）。
+   *
+   * 处理：见到「整行就是 ```」先记成候选、不立即开块；当**紧接着的下一行** trim 后
+   * 恰好是 `aidle` 才开块（块起点算在 ``` 那一行，剥离时连围栏一起去掉）。
+   * 若下一行不是 `aidle`，视为普通代码围栏，什么都不做。
+   */
+  private pendingOpenFence = false;
+  private pendingFenceStart = 0;
 
   feed(delta: string): DirectiveScanEvent[] {
     this.buf += delta;
@@ -129,7 +143,29 @@ export class DirectiveStreamScanner {
         // 开栅栏行内 ````aidle` 之后的内容按块首行处理（CommonMark 语义）；纯空白不算
         const remainder = line.slice(fenceAt + '```aidle'.length);
         if (remainder.trim() !== '') this.blockLines.push(remainder);
+        return [];
       }
+
+      // 变体（真实模型常见）：上一行是「整行 ```」，本行 trim 后恰好是 `aidle`
+      if (this.pendingOpenFence) {
+        this.pendingOpenFence = false;
+        if (trimmed === 'aidle') {
+          this.inBlock = true;
+          this.blockStart = this.pendingFenceStart;
+          this.currentBlock = this.blockIndex;
+          this.blockIndex += 1;
+          return [];
+        }
+        // 不是 aidle ⇒ 那个 ``` 只是普通代码围栏，忽略候选、按普通叙述行处理
+      }
+
+      // 整行 ``` ⇒ 记成「开栅栏候选」，等下一行判定（不立刻开块）
+      if (trimmed === '```') {
+        this.pendingOpenFence = true;
+        this.pendingFenceStart = lineStart + line.indexOf('```');
+        return [];
+      }
+
       return [];
     }
 

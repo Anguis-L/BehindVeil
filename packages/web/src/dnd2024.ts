@@ -34,7 +34,7 @@ interface RawPc {
   };
 }
 
-/** 规则职业 id → 中文名（与 2024 职业表对齐） */
+/** 规则职业 id → 中文名（与 2024 职业表对齐；含 M25 补的牧师/游荡者） */
 export const CLASS_LABELS: Record<string, string> = {
   fighter: '战士',
   bard: '吟游诗人',
@@ -42,6 +42,8 @@ export const CLASS_LABELS: Record<string, string> = {
   sorcerer: '术士',
   druid: '德鲁伊',
   paladin: '圣武士',
+  cleric: '牧师',
+  rogue: '游荡者',
 };
 
 /**
@@ -215,46 +217,27 @@ export function combatRows(advice: CombatAdvice): {
 }
 
 // ---- HTTP 调用（面板用；错误统一转成人话） ----
+// ⚠️ 自 M25 / P2-18 起，**头拼装与错误翻译只有一处实现**：`http.ts` 的 `adminRequestJson`。
+//    这里保留 `callJson` 这个名字只是为了让既有调用点一行都不用改；
+//    **别在本文件再写一份 headersOf / 401 分支**（`tests/web-http-guard.test.ts` 会红）。
 
-export interface FetchDeps {
-  /** 管理令牌（X-Admin-Token）；空串表示管理面未启用门禁 */
-  adminToken: string;
-  /** fetch 实现（测试可注入） */
-  fetchImpl?: typeof fetch;
-}
+/**
+ * ⚠️ **兼容出口**：`ApiResult` / `FetchDeps` 的**类型真源在 `http.ts`**
+ * （M25 / P2-18 搬过去了——它们原先住在这个**业务**模块里，正是「没有自然落点」那一半病因）。
+ * 这里 re-export 只是让既有 import（`from './dnd2024.js'`）一行都不用改；
+ * **新代码请直接从 `./http.js` import**，别以为有两份定义。
+ */
+export type { ApiResult, FetchDeps } from './http.js';
 
-function headersOf(adminToken: string): Record<string, string> {
-  return adminToken === ''
-    ? { 'Content-Type': 'application/json' }
-    : { 'Content-Type': 'application/json', 'X-Admin-Token': adminToken };
-}
+import type { ApiResult, FetchDeps } from './http.js';
+import { adminRequestJson } from './http.js';
 
-export interface ApiResult<T> {
-  ok: boolean;
-  data?: T;
-  /** 失败时给玩家看的一句话 */
-  message?: string;
-}
-
-async function callJson<T>(url: string, init: RequestInit, deps: FetchDeps): Promise<ApiResult<T>> {
-  const doFetch = deps.fetchImpl ?? fetch;
-  try {
-    const res = await doFetch(url, { ...init, headers: headersOf(deps.adminToken) });
-    const text = await res.text();
-    if (!res.ok) {
-      let message = `请求失败（${res.status}）`;
-      try {
-        const parsed = JSON.parse(text) as { message?: string };
-        if (typeof parsed.message === 'string') message = parsed.message;
-      } catch {
-        // 非 JSON 错误体：保留状态码文案
-      }
-      return { ok: false, message };
-    }
-    return { ok: true, data: (text === '' ? null : JSON.parse(text)) as T };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : '网络错误' };
-  }
+async function callJson<T>(
+  url: string,
+  init: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown },
+  deps: FetchDeps,
+): Promise<ApiResult<T>> {
+  return adminRequestJson<T>(url, init, deps);
 }
 
 /** 拉取某角色的升级建议 */
@@ -272,7 +255,7 @@ export async function fetchLevelUpAdvice(
     '/dnd2024/level-up/advice',
     {
       method: 'POST',
-      body: JSON.stringify({
+      body: {
         build: {
           classId: body.classId,
           level: body.level,
@@ -280,8 +263,42 @@ export async function fetchLevelUpAdvice(
           ...(body.subclass !== undefined ? { subclass: body.subclass } : {}),
         },
         abilities: body.abilities,
-      }),
+      },
     },
+    deps,
+  );
+}
+
+/** 升级结果（服务端算出来的确定值 + 人读摘要） */
+export interface LevelUpApplied {
+  ok: boolean;
+  memberId: string;
+  classId?: string;
+  fromLevel: number;
+  toLevel: number;
+  pb: { from: number; to: number };
+  hp: { maxFrom: number; maxTo: number; current: number; gained: number };
+  /** 重建后的法术位（非施法职业为空数组） */
+  slots: Array<{ name: string; current: number; max: number }>;
+  slotsRebuilt: boolean;
+  features: string[];
+  summary: string;
+}
+
+/**
+ * 真的把某角色升一级（服务端算数值并写卡）。
+ *
+ * 与 `fetchLevelUpAdvice` 的分工：那个只回答「该拿什么」，这个**改卡**。
+ * 客户端只传「升谁」，不传任何数值——跳级/降级/越界由服务端拒绝。
+ */
+export async function levelUpPc(
+  roomId: string,
+  memberId: string,
+  deps: FetchDeps,
+): Promise<ApiResult<LevelUpApplied>> {
+  return callJson<LevelUpApplied>(
+    `/rooms/${encodeURIComponent(roomId)}/pcs/${encodeURIComponent(memberId)}/level-up`,
+    { method: 'POST', body: {} },
     deps,
   );
 }
@@ -294,7 +311,7 @@ export async function fetchCombatAdvice(
 ): Promise<ApiResult<CombatAdvice>> {
   return callJson<CombatAdvice>(
     `/rooms/${encodeURIComponent(roomId)}/combat/advice`,
-    { method: 'POST', body: JSON.stringify({ pcKey }) },
+    { method: 'POST', body: { pcKey } },
     deps,
   );
 }

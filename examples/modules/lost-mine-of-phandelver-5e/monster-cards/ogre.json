@@ -1,0 +1,20 @@
+{
+  "id": "ogre",
+  "name": "食人魔",
+  "cr": "2",
+  "ac": 11,
+  "hpExpr": "8d10+24",
+  "attackBonus": 6,
+  "damageExpr": "2d8+4",
+  "damageType": "bludgeoning",
+  "speedFt": 40,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 2,
+  "initiativeBonus": -1,
+  "notes": "大棍棒 +6 2d8+4 钝击；标枪 +6（近 2d6+4、远 2d6+4，30/120 尺）——远程伤害式与卡上的不同，故未登记 ranged。智力 5，蠢；野外那只「交上手就不逃」。大型（2 格）。**数值口径**：本卡 hpExpr 是 5e2024 的 8d10+24（均值 68），LMoP 原书是 59 (7d10+21)——要严格照模组跑就手改 hpExpr。",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "giant",
+  "saveBonus": { "str": 4, "dex": -1, "con": 3, "int": -3, "wis": -2, "cha": -2 }
+}

@@ -47,17 +47,24 @@ const LEVEL_FILES = [
 
 const SCHOOLS = new Set(['塑能', '防护', '死灵', '幻术', '变化', '惑控', '预言', '咒法']);
 
-/** 只保留六职业；战士无施法、牧师/游侠/魔契师/奇械师等一律丢弃。 */
+/**
+ * 职业名 → 职业 id。**只收本库收录的职业**：法师/术士/吟游诗人/德鲁伊/圣武士，
+ * 以及 M25 补的牧师（LMoP 官方卡需要）。游荡者本体不施法（诡术师子职才是施法者，
+ * 子职数据不在本轮范围），所以它不在这张表里；游侠/魔契师/奇械师仍未收录。
+ */
 const CLASS_MAP = new Map([
   ['吟游诗人', 'bard'],
+  ['牧师', 'cleric'],
   ['德鲁伊', 'druid'],
   ['圣武士', 'paladin'],
   ['术士', 'sorcerer'],
   ['法师', 'wizard'],
 ]);
 
+/** 有「每环法术位」表的职业（游荡者没有，它是诡术师子职才施法）。 */
 const SLOT_CLASSES = [
   ['bard', '吟游诗人'],
+  ['cleric', '牧师'],
   ['druid', '德鲁伊'],
   ['paladin', '圣武士'],
   ['sorcerer', '术士'],
@@ -598,7 +605,18 @@ function buildSpell(block, level) {
   } else {
     const upcast = findUpcast(primary);
     if (upcast?.kind === 'compound') notes.push('升环描述复合，未抽');
-    if (healing && upcast?.value) notes.push('升环仅提升治疗量，未计入 damage');
+    /**
+     * 治疗系与伤害**走同一套升环抽取**（M25 修）。
+     *
+     * 此前这里只把「有升环」写进 notes（「升环仅提升治疗量，未计入 damage」），
+     * 而 `healing.upcastPerLevel` 一直是空的——后果是「升环施疗伤术」结算时
+     * 治疗量毫无变化（规则书原文：每比一环高一环 +2d8）。数据侧补上增量后，
+     * 升环才真的有效；notes 里那句也不再成立，故不再写。
+     *
+     * 全库只有 7 条治疗法术，且**没有一条同时有伤害**，所以治疗升环只出现在
+     * 这个分支里（有伤害的那条分支仍在上面走 damage 口径）。
+     */
+    if (healing && upcast?.value) healing.upcastPerLevel = upcast.value;
   }
 
   if (damage === null && !healing) {

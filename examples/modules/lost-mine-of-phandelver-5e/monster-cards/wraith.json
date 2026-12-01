@@ -1,0 +1,61 @@
+{
+  "id": "wraith",
+  "name": "怨灵（魔梅斯克）",
+  "cr": "3",
+  "ac": 13,
+  "hpExpr": "6d8+18",
+  "attackBonus": 5,
+  "damageExpr": "3d8+3",
+  "damageType": "necrotic",
+  "speedFt": 60,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 3,
+  "resistances": ["acid", "cold", "fire", "lightning", "thunder"],
+  "nonmagicalResistances": ["bludgeoning", "piercing", "slashing"],
+  "immunities": ["necrotic", "poison"],
+  "notes": "生命汲取 +5 3d8+3 死灵，目标 DC 13 体质否则 HP 上限减同值（持续到长休，上限降到 0 则死）。虚体移动：可穿过物件或生物但不能停留。阳光敏感：阳光下攻击与依赖视觉的感知有劣势。**另抗非魔法且未镀银的钝/穿/斩**（已登记 `nonmagicalResistances`；引擎只分魔法/非魔法，识别不了镀银——镀银的非魔法武器仍会减半，属有意简化）。状态免疫魅惑/擒抱/麻痹/石化/中毒/倒地/束缚。步行 0、飞行 60。潮音洞穴 14 区，可谈判。",
+  "source": "LMoP 附录 B / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "actions": [
+    {
+      "id": "life-drain",
+      "name": "生命汲取",
+      "kind": "attack",
+      "attackBonus": 5,
+      "damage": {
+        "expr": "3d8+3",
+        "type": "necrotic"
+      },
+      "rider": {
+        "save": {
+          "ability": "con",
+          "dc": 13
+        },
+        "effect": "reduce-hp-max"
+      },
+      "consumesTurn": true,
+      "notes": "命中后目标过 DC 13 体质：失败则生命上限减本次伤害，持续到长休（长休复原见 rest.ts）。原文**不回血**给怨灵自身。"
+    }
+  ],
+  "type": "undead",
+  "conditionImmunities": [
+    "charmed",
+    "grappled",
+    "paralyzed",
+    "petrified",
+    "poisoned",
+    "prone",
+    "restrained"
+  ],
+  "sleepImmune": true,
+  "saveBonus": {
+    "str": -2,
+    "dex": 3,
+    "con": 3,
+    "int": 1,
+    "wis": 2,
+    "cha": 2
+  }
+}

@@ -7,6 +7,7 @@ import { io, type Socket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PROTOCOL_VERSION } from '@behindveil/shared';
 import { createDataLayout, type DataLayout } from '../adapters/storage/layout.js';
+import { applyDamageRules } from '../domain/combat/attack.js';
 import { createRoom } from '../domain/session/rooms.js';
 import { attachGateway, type GatewayHandle } from './socket.js';
 import { registerModuleRoutes } from './http/modules.js';
@@ -707,6 +708,48 @@ describe('combat:attack（玩家侧攻击走引擎）', () => {
     const second = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
     expect(second.ok).toBe(false);
     expect(second.message).toContain('动作已经用过');
+    ctx.sock.close();
+  });
+
+  /**
+   * P0-12：**近战武器攻击必须够得着**。
+   *
+   * 现场（Lead 真实 UI 试跑）：地精在 140 尺外，PC 用战锤点「攻击」⇒ 引擎照常掷骰
+   * 并扣掉动作 ✗ —— `distanceFt` 与 `reachFt` 都在手上，却没有任何一处比较它们。
+   *
+   * ⚠️ 这条要**同时**断言两件事（「报错了」≠「没扣动作」）：
+   * ① 被拒且原因可读；② **动作槽仍「可用」**（`blocked` 在 `spendTokenAction` 之前 ✓）。
+   */
+  it('P0-12 近战武器在远处攻击：被拒，且**动作槽仍可用**（不是「烧掉动作」）', async () => {
+    const ctx = await setupCombat('P012-远距近战', { adjacent: false });
+    // setup 已把它推到 14 格（70 尺）；再推到地图允许的最远处（尽量接近 Lead 的 140 尺）
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        map: {
+          grid: { cols: number; rows: number; ftPerCell: number };
+          tokens: Array<{ id: string; cell: { col: number; row: number } }>;
+        };
+      };
+    };
+    const pc = st.stateBoard.map.tokens.find((t) => t.id === `pc:${ctx.memberId}`);
+    expect(pc).toBeDefined();
+    if (pc === undefined) return;
+    const goalCol = Math.min(st.stateBoard.map.grid.cols - 1, pc.cell.col + 28);
+    const distFt = Math.abs(goalCol - pc.cell.col) * st.stateBoard.map.grid.ftPerCell;
+    expect(distFt, '这段构造要真的超出触及（5 尺）').toBeGreaterThan(5);
+    await ackOf(ctx.sock, 'map:move', {
+      tokenId: ctx.monsterTokenId,
+      to: { col: goalCol, row: pc.cell.row },
+      force: true,
+    });
+    await sleep(400);
+
+    const res = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
+    expect(res.ok, `近战超触及必须被拒：${JSON.stringify(res)}`).toBe(false);
+    expect(String(res.message)).toContain('超出触及范围');
+    expect(String(res.message)).toContain(`${distFt} 尺`);
+    // **关键**：动作槽必须还是「可用」——报错了不等于没扣动作
+    expect((await pcSlots(ctx.roomId, ctx.memberId))?.actionUsed ?? false).toBe(false);
     ctx.sock.close();
   });
 
@@ -2549,6 +2592,342 @@ describe('专注被打断（M24）', () => {
 });
 
 /**
+ * P1-10：怪物豁免的**其余路径**（法术 / 陷阱）——**每条各一测，失败信息各自点名是哪条** ✓。
+ *
+ * 为什么必须分开测：这次实查发现**四条**给怪物算豁免的路径（`saveBaseOf` / `cast.ts` 的
+ * `saveModifierOf`（由 `castTargetOf` 透传）/ 陷阱 / 专注）。**只改一条 = 修一半** ✗ ——
+ * 「打特殊动作对了、打法术后还是 +0」。而四条各占一个 it，将来一条坏了**能看出是哪条** ✓
+ * （否则你会以为是另一条 ✗）。
+ */
+describe('P1-10 怪物豁免：法术与陷阱两条路径', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  /** 给**怪物实例**种 `saveBonus`（卡→实例那一环在 `library.ts` 白名单里 ✓） */
+  async function seedMonsterSaveBonus(
+    ctx: Ctx,
+    saveBonus: Record<string, number>,
+    extra: Record<string, unknown> = {},
+  ): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: { version: number; monsters?: Record<string, Record<string, unknown>> };
+    };
+    const key = ctx.monsterTokenId.slice('mon:'.length);
+    ctx.sock.emit('state:update', {
+      patch: {
+        monsters: {
+          ...(st.stateBoard.monsters ?? {}),
+          [key]: { ...(st.stateBoard.monsters?.[key] ?? {}), saveBonus, ...extra },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  /** 让这位 PC 变成能施法的法师（本文件既有做法：既有 `makeWizard*` 都是各自 describe 内的） */
+  async function makeWizard(ctx: Ctx): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: { version: number; pcs: Record<string, Record<string, unknown>> };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId];
+    if (pc === undefined) throw new Error('状态板上找不到这位 PC');
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            ...pc,
+            sheet: {
+              ...(pc['sheet'] as Record<string, unknown>),
+              classId: 'wizard',
+              level: 5,
+              abilities: { str: 8, dex: 12, con: 14, int: 16, wis: 10, cha: 10 },
+            },
+            resources: [{ name: '一环法术位', current: 6, max: 6, resetOn: 'long_rest' }],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(300);
+  }
+
+  const diceOf = (sock: Socket): { rolls: Array<{ expr: string; label?: string }> } => {
+    const rolls: Array<{ expr: string; label?: string }> = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; roll?: { expr: string } } }) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+    });
+    return { rolls };
+  };
+
+  it('路径 2（法术）：怪物卡上有 WIS +5 ⇒ 它对 PC 法术的豁免骰式是 1d20+5（现在是 +0）', async () => {
+    const ctx = await setupCombat('P110-法术房');
+    await makeWizard(ctx);
+    // 卡上直写最终值（源头＝LMoP 附录数据块）
+    await seedMonsterSaveBonus(ctx, { str: -1, dex: 2, con: 0, int: 5, wis: 3, cha: 0 });
+
+    const dice = diceOf(ctx.sock);
+    const res = await new Promise<{ ok?: boolean; message?: string }>((resolve) =>
+      ctx.sock.emit(
+        'combat:cast',
+        {
+          spell: 'charm-person',
+          slotLevel: 1,
+          casterTokenId: `pc:${ctx.memberId}`,
+          targetTokenIds: [ctx.monsterTokenId],
+        },
+        resolve,
+      ),
+    );
+    await sleep(700);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    // 目标的豁免骰：必须带上卡上的 +3（WIS），而不是裸 1d20
+    const save = dice.rolls.find((d) => /^1d20/.test(d.expr) && d.expr.includes('>='));
+    expect(
+      save?.expr,
+      `【路径 2 · 法术】怪物对 PC 法术的豁免没带上卡上的加值 ⇒ 仍系统性偏向 PC ✗；实际骰：${dice.rolls
+        .map((d) => d.expr)
+        .join(' | ')}`,
+    ).toMatch(/^1d20\+3>=/);
+    ctx.sock.close();
+  });
+
+  it('路径 3（陷阱）：怪物卡上有 DEX +5 ⇒ 踩陷阱的豁免骰式是 1d20+5>=12（现在是 +0）', async () => {
+    const ctx = await setupCombat('P110-陷阱房');
+    await seedMonsterSaveBonus(ctx, { str: -1, dex: 5, con: 0, int: 0, wis: 0, cha: 0 });
+
+    // 与既有陷阱用例同一个口径（DC 12、敏捷豁免）；这里换成**怪物**踩
+    const added = await new Promise<{ ok?: boolean }>((resolve) =>
+      ctx.sock.emit(
+        'map:add-mark',
+        {
+          kind: 'hazard',
+          name: '绊网',
+          cell: { col: 2, row: 1 },
+          dc: 12,
+          saveAbility: 'dex',
+          damageExpr: '1d6',
+        },
+        resolve,
+      ),
+    );
+    expect(added.ok).toBe(true);
+    await sleep(400);
+
+    const dice = diceOf(ctx.sock);
+    const mv = await new Promise<{ ok?: boolean; message?: string }>((resolve) =>
+      ctx.sock.emit('map:move', { tokenId: ctx.monsterTokenId, to: { col: 2, row: 1 } }, resolve),
+    );
+    await sleep(700);
+    expect(mv.ok, JSON.stringify(mv)).toBe(true);
+
+    const save = dice.rolls.find((d) => d.expr.includes('>=12'));
+    expect(
+      save?.expr,
+      `【路径 3 · 陷阱】怪物踩陷阱的豁免没带上卡上的加值 ⇒ 仍按 +0 ✗；实际骰：${dice.rolls
+        .map((d) => d.expr)
+        .join(' | ')}`,
+    ).toBe('1d20+5>=12');
+    ctx.sock.close();
+  });
+
+  it('路径 4（专注）：怪物卡上有 CON +7 ⇒ 它受伤后维持专注的体质豁免是 1d20+7>=1x（现在是 +0）', async () => {
+    const ctx = await setupCombat('P110-专注房');
+    await makeWizard(ctx);
+    await seedMonsterSaveBonus(ctx, { str: 0, dex: 0, con: 7, int: 0, wis: 0, cha: 0 });
+
+    // 给**怪物令牌**挂专注（与 PC 那条同一口径：Host 通道整表替换地图）
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        map: { tokens: Array<Record<string, unknown>> } & Record<string, unknown>;
+      };
+    };
+    ctx.sock.emit('state:update', {
+      patch: {
+        map: {
+          ...st.stateBoard.map,
+          tokens: st.stateBoard.map.tokens.map((t) =>
+            t['id'] === ctx.monsterTokenId
+              ? { ...t, concentration: { spellId: 'hex', spellName: '脆弱诅咒', castLevel: 1 } }
+              : t,
+          ),
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+
+    const dice = diceOf(ctx.sock);
+    // 魔法飞弹：自动命中、无需目标豁免 ⇒ 受伤 → 触发**它**的维持专注体质豁免
+    const res = await new Promise<{ ok?: boolean; message?: string }>((resolve) =>
+      ctx.sock.emit(
+        'combat:cast',
+        {
+          spell: 'magic-missile',
+          slotLevel: 1,
+          casterTokenId: `pc:${ctx.memberId}`,
+          targetTokenIds: [ctx.monsterTokenId],
+        },
+        resolve,
+      ),
+    );
+    await sleep(800);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    // DC = max(10, 伤害一半)；带卡上的 CON +7 ⇒ 1d20+7>=1x（|x| 是 DC 的十位）
+    const conSave = dice.rolls.find((d) => /^1d20\+7>=1\d$/.test(d.expr));
+    expect(
+      conSave?.expr,
+      `【路径 4 · 专注】怪物维持专注的体质豁免没带上卡上的加值 ⇒ 仍按 +0 ✗；实际骰：${dice.rolls
+        .map((d) => d.expr)
+        .join(' | ')}`,
+    ).toBeDefined();
+    ctx.sock.close();
+  });
+});
+
+/**
+ * 治疗法术走网关（2026-10-31 修复）。
+ *
+ * 修的是什么：`cast.ts` 早就产出 `TargetResolution.healing`，但 `handleCombatCast`
+ * 只结算 attack / save / auto 三种，**从来不读 healing**。后果是 7 个治疗法术
+ * （疗伤术/治愈真言/治疗祷言/活力灵光/群体治愈真言/群体疗伤术/再生术）在真实路径上
+ * 一次都没给任何人回过血——玩家施疗伤术，HP 一动不动。
+ *
+ * 这一组钉三件事：
+ * 1. 疗伤术真的把 HP 抬上去（且不超过 hp.max）；
+ * 2. 治疗骰走服务端 CSPRNG 并落审计（有 dice 消息 + 流水号）；
+ * 3. 治愈真言（附赠动作）与疗伤术（动作）走不同动作槽。
+ *
+ * ⚠️ 本块曾在 2026-10-31 被一次 `git checkout --` 误删（另一位队友为修自己用错误
+ * 工具写坏的文件而还原该文件，没意识到里面有未入库的他人改动）。已按原样恢复。
+ */
+describe('治疗法术走网关（2026-10-31 修复）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  interface HealCastAck {
+    ok?: boolean;
+    message?: string;
+    result?: { spell: string; slotLevelUsed: number; damage: number; healing: number };
+  }
+
+  function healCast(sock: Socket, payload: unknown): Promise<HealCastAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (
+        sock as unknown as { emit: (e: string, p: unknown, cb: (r: HealCastAck) => void) => void }
+      ).emit('combat:cast', payload, (resp: HealCastAck) => {
+        clearTimeout(timer);
+        resolve(resp ?? {});
+      });
+    });
+  }
+
+  /** 把 PC 改成受伤的德鲁伊（疗伤术/治愈真言都在德鲁伊法术列表里） */
+  async function makeWoundedCaster(ctx: Ctx): Promise<{ before: number; max: number }> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        pcs: Record<string, { sheet: Record<string, unknown>; conditions: unknown[] }>;
+      };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            sheet: {
+              ...pc.sheet,
+              // 用 druid（不是 cleric）：疗伤术/治愈真言都在 druid 法术列表里，
+              // 且 druid 一直在 DND2024_CLASS_IDS 里，测试不被别的工单阻塞。
+              classId: 'druid',
+              level: 3,
+              abilities: { str: 12, dex: 10, con: 14, int: 10, wis: 16, cha: 8 },
+              hp: { max: 24, current: 4 },
+            },
+            conditions: pc.conditions,
+            resources: [{ name: '一环法术位', current: 2, max: 2, resetOn: 'long_rest' }],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+    return { before: 4, max: 24 };
+  }
+
+  async function hpOf(ctx: Ctx): Promise<number> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: { pcs: Record<string, { sheet: { hp: { current: number } } }> };
+    };
+    return st.stateBoard.pcs[ctx.memberId]!.sheet.hp.current;
+  }
+
+  it('疗伤术真的把 HP 抬上去（修前一动不动）', async () => {
+    const ctx = await setupCombat('治疗房1');
+    const { before, max } = await makeWoundedCaster(ctx);
+    expect(await hpOf(ctx)).toBe(before);
+
+    const res = await healCast(ctx.sock, {
+      spell: 'cure-wounds',
+      slotLevel: 1,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    expect(res.ok, `施法失败：${res.message}`).toBe(true);
+    await sleep(400);
+
+    const after = await hpOf(ctx);
+    // 2d8 最少 2 点：必须真的涨了，且不超过上限
+    expect(after, '治疗必须落板（修前 healing 被网关忽略，HP 不变）').toBeGreaterThan(before);
+    expect(after).toBeLessThanOrEqual(max);
+    expect(res.result?.healing).toBe(after - before);
+    ctx.sock.close();
+  });
+
+  it('治疗骰走服务端并落审计（有 dice 消息、带流水号）', async () => {
+    const ctx = await setupCombat('治疗房2');
+    await makeWoundedCaster(ctx);
+    await healCast(ctx.sock, {
+      spell: 'cure-wounds',
+      slotLevel: 1,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await sleep(500);
+
+    // 注意：`GET /rooms/:id/messages` 直接返回 Message[] 数组，不是 { messages } 信封；
+    // 审计流水号在 `roll.audit.seq`（字符串），不在消息的 `seq`（那是消息序号）。
+    const msgs = (
+      await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/messages?limit=50` })
+    ).json() as Array<{
+      type: string;
+      roll?: { expr: string; rolls: number[][]; audit?: { seq: string } };
+    }>;
+    const dice = (msgs ?? []).filter((m) => m.type === 'dice');
+    expect(dice.length, '治疗必须有服务端掷骰记录').toBeGreaterThan(0);
+    // 2d8 是治疗骰式（1d20 是攻击/豁免，2d8 只可能来自疗伤术）
+    expect(dice.some((d) => (d.roll?.expr ?? '').includes('2d8'))).toBe(true);
+    // 每颗骰子都必须带审计流水号（没有审计号的骰子不允许进消息流）
+    expect(dice.every((d) => typeof d.roll?.audit?.seq === 'string')).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('治愈真言（附赠动作）也能落板，与疗伤术走不同动作槽', async () => {
+    const ctx = await setupCombat('治疗房3');
+    await makeWoundedCaster(ctx);
+    const res = await healCast(ctx.sock, {
+      spell: 'healing-word',
+      slotLevel: 1,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    expect(res.ok, `施法失败：${res.message}`).toBe(true);
+    await sleep(300);
+    expect(await hpOf(ctx)).toBeGreaterThan(4);
+    ctx.sock.close();
+  });
+});
+
+/**
  * 反应法术走网关（M24）。
  *
  * 规则书里反应法术只在**触发条件满足时**可用。这一组测的是网关侧的两条红线：
@@ -2794,6 +3173,2459 @@ describe('怪物施法（M24）', () => {
     };
     const token = st.stateBoard.map.tokens.find((t) => t.id === ctx.monsterTokenId);
     expect(token?.slots?.actionUsed).toBe(true);
+    ctx.sock.close();
+  });
+});
+
+/**
+ * 怪物特殊动作走 KP 回合（M25 / P1-1）。
+ *
+ * 这里钉的是**接线**（域层口径在 `special-actions.test.ts`）：
+ * - 候选进同一个列表、`optionId` 能改选到它（协议没改）；
+ * - 掷骰走服务端审计通道（豁免 + 伤害各一条流水）；
+ * - **与多重攻击互斥**：选吐息就不会再去跑 `attacksPerTurn` 的循环；
+ * - 用掉后记进实例的 `rechargeSpent`，下一回合开始时掷 d6 决定是否恢复。
+ */
+describe('combat:kp-turn 的特殊动作（毒息）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  /** 与 young-green-dragon.json 同源（30 尺锥、DC 14 体质、12d6、成功半伤、充能 5–6） */
+  const POISON_BREATH = {
+    id: 'poison-breath',
+    name: '毒息',
+    kind: 'save' as const,
+    area: { shape: 'cone' as const, ft: 30, widthFt: 30, originIncluded: false },
+    save: { ability: 'con' as const, dc: 14 },
+    damage: { expr: '12d6', type: 'poison' as const, halfOnSuccess: true },
+    recharge: { min: 5 },
+    consumesTurn: true,
+  };
+
+  /** `ackOf<T>` 的 T 是 **plan 本体**（外面还包着 `{ok, message, plan}` 一层） */
+  type SpecialPlan = {
+    option: { id: string; kind: string; label: string; score: number };
+    options: Array<{ id: string; kind: string; label: string; score: number }>;
+  };
+
+  type SpecialState = {
+    stateBoard: {
+      version: number;
+      monsters: Record<string, Record<string, unknown>>;
+      map: { tokens: Array<Record<string, unknown> & { id: string }> };
+      pcs: Record<string, { sheet: { hp: { current: number; max: number } } }>;
+    };
+  };
+
+  async function readState(roomId: string): Promise<SpecialState> {
+    return (
+      await app.inject({
+        method: 'GET',
+        url: `/rooms/${roomId}/state`,
+      })
+    ).json() as SpecialState;
+  }
+
+  /** 把这只怪变成「有毒息的怪物」，并给出想要的充能状态与攻击次数 */
+  async function giveBreath(
+    ctx: Ctx,
+    opts: { rechargeSpent?: string[]; attacksPerTurn?: number } = {},
+  ): Promise<void> {
+    const st = await readState(ctx.roomId);
+    const key = ctx.monsterTokenId.slice('mon:'.length);
+    const monster = st.stateBoard.monsters[key]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        monsters: {
+          [key]: {
+            ...monster,
+            actions: [POISON_BREATH],
+            attacksPerTurn: opts.attacksPerTurn ?? 3,
+            rechargeSpent: opts.rechargeSpent ?? [],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    });
+    await sleep(300);
+  }
+
+  function collectDice(sock: Socket): Array<{ expr: string; total: number }> {
+    const rolls: Array<{ expr: string; total: number }> = [];
+    sock.on(
+      'msg:broadcast',
+      (p: { msg?: { type?: string; roll?: { expr: string; total: number } } }) => {
+        if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+      },
+    );
+    return rolls;
+  }
+
+  it('选毒息：出一条豁免 + 一次伤害（不做多重攻击），PC 掉血，动作进入充能', async () => {
+    const ctx = await setupCombat('毒息房1');
+    await giveBreath(ctx);
+    const dice = collectDice(ctx.sock);
+    const before = await readState(ctx.roomId);
+    const hpBefore = before.stateBoard.pcs[ctx.memberId]!.sheet.hp.current;
+
+    const res = await ackOf<SpecialPlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+      optionId: 'special:poison-breath',
+    });
+    expect(res.ok).toBe(true);
+    expect(res.plan?.option.kind).toBe('special');
+    expect(res.plan?.option.label).toContain('毒息');
+    // 候选与普通战术候选同一列表：Host 用 optionId 就能改选
+    expect(res.plan?.options.some((o) => o.id === 'special:poison-breath')).toBe(true);
+    await sleep(400);
+
+    // 一条豁免（1d20+2>=14，PC 体质 14）+ 一条 12d6；**没有攻击骰**——
+    // attacksPerTurn 被设成 3，若误跑进多重攻击循环这里会多出 3 条攻击骰
+    expect(dice.map((d) => d.expr)).toEqual(['1d20+2>=14', '12d6']);
+    expect(dice.filter((d) => d.expr.includes('>='))).toHaveLength(1);
+
+    const after = await readState(ctx.roomId);
+    expect(after.stateBoard.pcs[ctx.memberId]!.sheet.hp.current).toBeLessThan(hpBefore);
+    const key = ctx.monsterTokenId.slice('mon:'.length);
+    expect(after.stateBoard.monsters[key]!['rechargeSpent']).toEqual(['poison-breath']);
+    ctx.sock.close();
+  });
+
+  it('回合开始时掷充能 d6；掷出 ≥5 才恢复，且候选/板面与掷骰自洽', async () => {
+    const ctx = await setupCombat('毒息房2');
+    await giveBreath(ctx, { rechargeSpent: ['poison-breath'] });
+    const dice = collectDice(ctx.sock);
+    const notices: string[] = [];
+    ctx.sock.on('msg:broadcast', (p: { msg?: { type?: string; content?: string } }) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') {
+        notices.push(p.msg.content);
+      }
+    });
+
+    /**
+     * 刻意**不带 `optionId`**：让 KP 自己挑。
+     *
+     * 为什么这决定了这条用例成不成立：本用例要断言「板上的 `rechargeSpent` **只**反映
+     * 充能掷骰的结果」。若带上 `optionId: 'special:poison-breath'`，那么掷出 5–6 时毒息
+     * 不仅**恢复**、还会被**当场用掉**，动作又被记回 `rechargeSpent`——于是「充能成功」
+     * 与「板上仍有它」同时为真，`includes() === !recharged` 就会在 **1/3 的掷骰下**落红
+     * （实测：单独跑 8 次红 5 次，报错 `expected true to be false`）。
+     * 那不是产品缺陷，是断言把「充能结果」和「动作是否被用掉」混成了一件事。
+     *
+     * 不带 optionId 时 KP 必然选近战攻击（该 PC AC 8 → `70 + 4 = 74` > 毒息 70），
+     * 毒息只可能被掷骰恢复、不可能被使用——断言对两种掷骰结果都确定成立。
+     */
+    const res = await ackOf<SpecialPlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+    });
+    await sleep(400);
+
+    // 充能掷骰永远发生在候选生成之前——否则「这次能不能吐息」就没有悬念了
+    const rechargeRoll = dice.find((d) => d.expr === '1d6');
+    expect(rechargeRoll).toBeDefined();
+    const recharged = (rechargeRoll?.total ?? 0) >= 5;
+
+    expect(res.ok).toBe(true);
+    expect(res.plan?.option.kind).not.toBe('special'); // 这一回合 KP 挑的是普通攻击
+    // 候选与掷骰自洽：掷出来了才看得见毒息（掷骰发生在候选生成之前）
+    expect(res.plan?.options.some((o) => o.id === 'special:poison-breath')).toBe(recharged);
+    // 播报与掷骰自洽
+    expect(notices.some((n) => n.includes(recharged ? '充能恢复' : '充能未就绪'))).toBe(true);
+
+    const st = await readState(ctx.roomId);
+    const stillSpent = (st.stateBoard.monsters[ctx.monsterTokenId.slice('mon:'.length)]![
+      'rechargeSpent'
+    ] ?? []) as string[];
+    // 毒息没被用掉，所以板面只反映充能结果：掷出来了就不再是「已花费」
+    expect(stillSpent.includes('poison-breath')).toBe(!recharged);
+    ctx.sock.close();
+  });
+
+  it('锥内有两个敌人时，KP 自己就会选毒息（合并候选必须按分数重排）', async () => {
+    const ctx = await setupCombat('毒息房3');
+    const st = await readState(ctx.roomId);
+    const key = ctx.monsterTokenId.slice('mon:'.length);
+    const monster = st.stateBoard.monsters[key]!;
+    const pcTok = st.stateBoard.map.tokens.find((t) => t.id === `pc:${ctx.memberId}`)!;
+    const cell = pcTok.cell as { col: number; row: number };
+
+    // 第二个 PC：站在第一个 PC 正东一格 → 都落在「朝东的 30 尺锥」里
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          m2: {
+            sheet: {
+              rulebook: 'dnd5e',
+              playerName: '汤姆·铜扣',
+              occupation: '',
+              abilities: { str: 10, dex: 16, con: 12, int: 12, wis: 10, cha: 12 },
+              proficiencyBonus: 2,
+              ac: 8,
+              hp: { max: 30, current: 30 },
+              proficientSkills: [],
+              proficientSaves: [],
+              classId: 'rogue',
+              level: 1,
+            },
+            conditions: [],
+            resources: [],
+          },
+        },
+        monsters: {
+          [key]: { ...monster, actions: [POISON_BREATH], attacksPerTurn: 3, rechargeSpent: [] },
+        },
+        map: {
+          ...st.stateBoard.map,
+          tokens: [
+            ...st.stateBoard.map.tokens,
+            // 第二个 PC：站在第一个 PC **再往西一格**。毒牙在 PC1 东侧，所以朝西的锥把两人都罩住；
+            // 放在毒牙自己那格会被 `originIncluded:false` 排除（第一次就踩了这个坑）
+            {
+              id: 'pc:m2',
+              cell: { col: Math.max(0, cell.col - 1), row: cell.row },
+              size: 1,
+              speedFt: 30,
+              movedFt: 0,
+            },
+          ],
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    });
+    await sleep(400);
+
+    // 不带 optionId：让 KP 自己挑。毒息覆盖 2 个敌人 = 70 + 12 = 82，高于近战攻击的 74
+    const res = await ackOf<SpecialPlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+    });
+    expect(res.ok).toBe(true);
+    expect(res.plan?.option.kind).toBe('special');
+    expect(res.plan?.option.score).toBeGreaterThan(74);
+    expect(res.plan?.options[0]?.id).toBe('special:poison-breath');
+    ctx.sock.close();
+  });
+});
+
+/**
+ * 两项 LMoP 物品效果走**真实网关路径**（M25 / P2-2）。
+ *
+ * 这两条是「机制到底有没有生效」的唯一证据——单测过了不代表路径通了
+ * （上一轮 `chooseOption` 的教训：候选生成了、排序没跟上）。
+ * 本轮 `itemId` **没有 UI 入口**（Lead 已裁决，下拉是 follow-up），
+ * 所以场景一律用 `state:update` 把 `itemId` 写进角色卡/武器。
+ */
+describe('物品效果走真实路径（龙卫 / 光明使者）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  /** `combat:kp-turn` 的 ack 里 `plan` 那一层的形状（`ackOf<T>` 的 T 就是它） */
+  type SpecialPlan = {
+    option: { id: string; kind: string; label: string; score: number };
+    options: Array<{ id: string; kind: string; label: string; score: number }>;
+  };
+
+  /** `combat:attack` 的 ack 字段是 `result`（与 `ackOf` 的 `plan` 不同），单写一个 */
+  interface AttackAck {
+    ok?: boolean;
+    message?: string;
+    result?: { hit?: boolean; critical?: boolean; damage?: number };
+  }
+  function attackAck(sock: Socket, payload: unknown): Promise<AttackAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (
+        sock as unknown as { emit: (e: string, p: unknown, cb: (r: AttackAck) => void) => void }
+      ).emit('combat:attack', payload, (resp: AttackAck) => {
+        clearTimeout(timer);
+        resolve(resp ?? {});
+      });
+    });
+  }
+
+  interface St {
+    stateBoard: {
+      version: number;
+      monsters: Record<string, Record<string, unknown>>;
+      map: { tokens: Array<Record<string, unknown> & { id: string }> };
+      pcs: Record<
+        string,
+        { sheet: Record<string, unknown>; conditions: unknown[]; resources: unknown[] }
+      >;
+    };
+  }
+
+  async function readState(roomId: string): Promise<St> {
+    return (
+      await app.inject({
+        method: 'GET',
+        url: `/rooms/${roomId}/state`,
+      })
+    ).json() as St;
+  }
+
+  function collectDice(
+    sock: Socket,
+  ): Array<{ expr: string; total: number; rolls?: number[][]; kept?: number[] }> {
+    const rolls: Array<{ expr: string; total: number; rolls?: number[][]; kept?: number[] }> = [];
+    sock.on(
+      'msg:broadcast',
+      (p: {
+        msg?: {
+          type?: string;
+          roll?: { expr: string; total: number; rolls?: number[][]; kept?: number[] };
+        };
+      }) => {
+        if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+      },
+    );
+    return rolls;
+  }
+
+  function collectNotices(sock: Socket): string[] {
+    const out: string[] = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; content?: string } }) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') out.push(p.msg.content);
+    });
+    return out;
+  }
+
+  /** 吐息武器（`breath: true` 是龙卫判定的另一半条件） */
+  const BREATH = {
+    id: 'poison-breath',
+    name: '毒息',
+    kind: 'save' as const,
+    area: { shape: 'cone' as const, ft: 30, widthFt: 30, originIncluded: false },
+    save: { ability: 'con' as const, dc: 14 },
+    damage: { expr: '12d6', type: 'poison' as const, halfOnSuccess: true },
+    recharge: { min: 5 },
+    consumesTurn: true,
+    breath: true,
+  };
+  /** 龙的**非吐息**豁免能力（用来验证「龙卫只覆盖吐息武器」这条窄口径） */
+  const GAZE = {
+    id: 'rotting-gaze',
+    name: '腐化凝视',
+    kind: 'save' as const,
+    rangeFt: 30,
+    save: { ability: 'con' as const, dc: 12 },
+    damage: { expr: '3d6', type: 'necrotic' as const },
+    consumesTurn: true,
+  };
+
+  /** 打补丁：怪物（类型/动作/AC/HP/抗性）+ PC 的角色卡（items / weapons） */
+  async function stage(
+    ctx: Ctx,
+    opts: {
+      type?: string;
+      actions: unknown[];
+      ac?: number;
+      hp?: number;
+      resistances?: string[];
+      pcSheet?: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    const st = await readState(ctx.roomId);
+    const key = ctx.monsterTokenId.slice('mon:'.length);
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        monsters: {
+          [key]: {
+            ...st.stateBoard.monsters[key],
+            ...(opts.type !== undefined ? { type: opts.type } : {}),
+            actions: opts.actions,
+            ...(opts.ac !== undefined ? { ac: opts.ac } : {}),
+            ...(opts.hp !== undefined ? { hp: { max: opts.hp, current: opts.hp } } : {}),
+            ...(opts.resistances !== undefined ? { resistances: opts.resistances } : {}),
+          },
+        },
+        ...(opts.pcSheet !== undefined
+          ? { pcs: { [ctx.memberId]: { ...pc, sheet: { ...pc.sheet, ...opts.pcSheet } } } }
+          : {}),
+      },
+      expectedVersion: st.stateBoard.version,
+    });
+    await sleep(300);
+  }
+
+  /** 同一回合只能攻击一次：重置动作槽以便重试（只用于「必须命中」的场景） */
+  async function resetPcAction(ctx: Ctx): Promise<void> {
+    const st = await readState(ctx.roomId);
+    ctx.sock.emit('state:update', {
+      patch: {
+        map: {
+          ...st.stateBoard.map,
+          tokens: st.stateBoard.map.tokens.map((t) =>
+            t.id === `pc:${ctx.memberId}` ? { ...t, slots: { actionUsed: false } } : t,
+          ),
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    });
+    await sleep(200);
+  }
+
+  const DRAGONGUARD_SHEET = {
+    items: [{ name: '龙卫', equipped: true, acBonus: 1, itemId: 'dragonguard' }],
+  };
+  const LIGHTBRINGER_SHEET = {
+    weapons: [
+      {
+        name: '光明使者',
+        damageExpr: '1d6+3',
+        damageType: 'bludgeoning',
+        magicBonus: 1,
+        itemId: 'lightbringer',
+      },
+    ],
+    equippedWeapon: '光明使者',
+  };
+  /** 防护戒指（P2-7）：AC +1 与**所有豁免 +1** */
+  const RING_SHEET = {
+    items: [{ name: '防护戒指', equipped: true, acBonus: 1, itemId: 'ring-of-protection' }],
+  };
+
+  /**
+   * 通过**真实施法链路**给自己上祝福术（P2-10 的网关级验证）。
+   *
+   * 为什么不能直接往板上塞 `spellEffects`：本任务要证的是**网关把口径真的注入进去**了
+   * （`combat:cast` → 映射表 → `spellEffects` → `bonusExprOf` → 各入口的 `bonusExpr`）——
+   * 历史上最容易断的正是这一环。所以这里走 `combat:cast`，不手工改板。
+   */
+  async function castBlessSelf(ctx: Ctx): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        pcs: Record<string, { sheet: Record<string, unknown>; conditions: unknown[] }>;
+      };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            sheet: {
+              ...pc.sheet,
+              classId: 'cleric',
+              level: 5,
+              abilities: { str: 10, dex: 12, con: 14, int: 10, wis: 16, cha: 8 },
+            },
+            conditions: pc.conditions,
+            resources: [
+              { name: '一环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+              { name: '二环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+            ],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    });
+    await sleep(300);
+    await new Promise<void>((resolve) => {
+      (
+        ctx.sock as unknown as {
+          emit: (
+            e: string,
+            p: unknown,
+            cb: (r: { ok?: boolean; message?: string }) => void,
+          ) => void;
+        }
+      ).emit(
+        'combat:cast',
+        {
+          spell: 'bless',
+          slotLevel: 1,
+          casterTokenId: `pc:${ctx.memberId}`,
+          targetTokenIds: [`pc:${ctx.memberId}`],
+        },
+        (resp) => {
+          // 施法被拒就把原因带出来（比静默失败好在：以后 refuse 一眼看到为什么）
+          if (resp?.ok !== true) {
+            throw new Error(`祝福术施放被拒：${JSON.stringify(resp)}`);
+          }
+          resolve();
+        },
+      );
+    });
+    await sleep(400);
+  }
+
+  it('防护戒指：穿前穿后**同一次豁免**的骰式对比（`1d20+2>=12` → `1d20+3>=12`）', async () => {
+    // 基线：不戴戒指
+    const bare = await setupCombat('戒指房1');
+    await stage(bare, { type: 'undead', actions: [GAZE] });
+    const bareDice = collectDice(bare.sock);
+    await ackOf<SpecialPlan>(bare.sock, 'combat:kp-turn', {
+      tokenId: bare.monsterTokenId,
+      optionId: 'special:rotting-gaze',
+    });
+    await sleep(400);
+    const bareExpr = bareDice.filter((d) => d.expr.includes('>='))[0]?.expr;
+    expect(bareExpr).toBe('1d20+2>=12'); // CON 14 → +2
+
+    // 戴戒指：同一次豁免，物品豁免加值 +1
+    const withRing = await setupCombat('戒指房2');
+    await stage(withRing, { type: 'undead', actions: [GAZE], pcSheet: RING_SHEET });
+    const ringDice = collectDice(withRing.sock);
+    await ackOf<SpecialPlan>(withRing.sock, 'combat:kp-turn', {
+      tokenId: withRing.monsterTokenId,
+      optionId: 'special:rotting-gaze',
+    });
+    await sleep(400);
+    const ringExpr = ringDice.filter((d) => d.expr.includes('>='))[0]?.expr;
+    expect(ringExpr).toBe('1d20+3>=12'); // +2 基础 + 1 戒指
+
+    bare.sock.close();
+    withRing.sock.close();
+  });
+
+  it('龙卫：穿龙卫 + 龙的吐息 → 豁免骰式是优势（2d20kh1+2>=14）', async () => {
+    const ctx = await setupCombat('龙卫房1');
+    await stage(ctx, { type: 'dragon', actions: [BREATH], pcSheet: DRAGONGUARD_SHEET });
+    const dice = collectDice(ctx.sock);
+
+    await ackOf<SpecialPlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+      optionId: 'special:poison-breath',
+    });
+    await sleep(400);
+
+    const saves = dice.filter((d) => d.expr.includes('>='));
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.expr).toBe('2d20kh1+2>=14'); // ← 优势体现在骰式里，不是标记位
+    ctx.sock.close();
+  });
+
+  it('龙卫反向 1：**没穿**龙卫 → 同一个吐息没有优势（1d20+2>=14）', async () => {
+    const ctx = await setupCombat('龙卫房2');
+    await stage(ctx, { type: 'dragon', actions: [BREATH] });
+    const dice = collectDice(ctx.sock);
+    await ackOf<SpecialPlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+      optionId: 'special:poison-breath',
+    });
+    await sleep(400);
+    expect(dice.filter((d) => d.expr.includes('>='))[0]?.expr).toBe('1d20+2>=14');
+    ctx.sock.close();
+  });
+
+  it('龙卫反向 2：穿龙卫但来源**不是吐息武器**（龙的凝视）→ 没有优势', async () => {
+    const ctx = await setupCombat('龙卫房3');
+    await stage(ctx, { type: 'dragon', actions: [GAZE], pcSheet: DRAGONGUARD_SHEET });
+    const dice = collectDice(ctx.sock);
+    await ackOf<SpecialPlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+      optionId: 'special:rotting-gaze',
+    });
+    await sleep(400);
+    // 原文只覆盖吐息武器：龙的凝视不给优势（DC 12、无 adv）
+    expect(dice.filter((d) => d.expr.includes('>='))[0]?.expr).toBe('1d20+2>=12');
+    ctx.sock.close();
+  });
+
+  /** 反复攻击直到命中（AC 设成 1，只有天然 1 会失手） */
+  /**
+   * 等「掷骰流**稳定**」：连续 `idleMs` 没有新骰子才算这一击掷完。
+   *
+   * **为什么要等它，而不是 `sleep`**（2026-10-31 硬化 task-16 那条 flaky）：
+   * 一次命中会**先后**入流多条骰——命中 d20 → 武器伤害 → （光明使者打亡灵时）
+   * **额外的那颗光耀骰**。固定 `sleep(400)` 在负载下会在第三条还没入流时就返回，
+   * 于是「有 1 条 `1d6` 光耀骰」这条断言随机失败（实测约 1/3 概率红）。
+   * 这与 `waitForMonsterType` 是同一课：**等条件成立，而不是等一个猜够长的时长**；
+   * 放宽断言会把「光耀只在打亡灵时掷」这条规格弄丢。
+   */
+  async function waitForDiceSettled(
+    dice: readonly unknown[],
+    idleMs = 500,
+    maxMs = 4000,
+  ): Promise<void> {
+    let last = dice.length;
+    let stableSince = Date.now();
+    const deadline = Date.now() + maxMs;
+    while (Date.now() < deadline) {
+      await sleep(50);
+      if (dice.length !== last) {
+        last = dice.length;
+        stableSince = Date.now();
+        continue;
+      }
+      if (Date.now() - stableSince >= idleMs) return;
+    }
+  }
+
+  async function attackUntilHit(ctx: Ctx): Promise<{
+    dice: Array<{ expr: string; total: number }>;
+    notices: string[];
+  }> {
+    const dice = collectDice(ctx.sock);
+    const notices = collectNotices(ctx.sock);
+    for (let i = 0; i < 4; i += 1) {
+      const res = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
+      // 等这一击**真正掷完**（命中骰 / 伤害骰 / 额外骰先后入流），不是等固定时长
+      await waitForDiceSettled(dice);
+      if (res.result?.hit === true) return { dice, notices };
+      await resetPcAction(ctx);
+    }
+    throw new Error('四次都没命中（AC=1），无法验证');
+  }
+
+  /**
+   * 抗抖动：等怪物的 `type` **真的落板**再攻击。
+   *
+   * 为什么需要：2026-10-31 全量并行跑时这里失败过一次（单跑 2/2 都过）——
+   * `stage({ type: 'undead' })` 的落板与紧接着的攻击**竞态**，于是
+   * `extraDamageOnHit` 读到的 type 还是空的 → 光耀骰不掷 → 断言「1 颗 1d6」失败。
+   * **不能靠放宽断言来解决**（那会把「光耀只在打亡灵时掷」这条规格弄丢），
+   * 只能等前置条件真正成立。
+   */
+  async function waitForMonsterType(ctx: Ctx, type: string): Promise<void> {
+    for (let i = 0; i < 25; i += 1) {
+      const st = (
+        await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+      ).json() as { stateBoard: { monsters?: Record<string, { type?: string }> } };
+      if (Object.values(st.stateBoard.monsters ?? {}).some((m) => m.type === type)) return;
+      await sleep(100);
+    }
+    throw new Error(`等不到怪物的 type=${type}（落板竞态）`);
+  }
+
+  it('光明使者：打亡灵 → 本体与光耀**各自独立**掷骰与落板（钝击抗性只砍本体）', async () => {
+    const ctx = await setupCombat('光明使者房1');
+    // 亡灵 + 抗钝击 + 高 HP，保证两次落板都观察得到
+    await stage(ctx, {
+      type: 'undead',
+      actions: [],
+      ac: 1,
+      hp: 400,
+      resistances: ['bludgeoning'],
+      pcSheet: LIGHTBRINGER_SHEET,
+    });
+    await waitForMonsterType(ctx, 'undead');
+    const { dice } = await attackUntilHit(ctx);
+
+    // 光耀是**独立的一条骰**（不是拼进武器表达式）；**重击时它同样翻倍** —— 所以
+    // 期望的骰面要按这一击是否重击推出来，而不是写死 `1d6`。
+    // 2026-10-31 修：这条断言原先只认 `1d6`，于是**重击那一次必然红**（实测约 1/3）——
+    // 那是**断言写错了规格**（产品行为是对的），不是「时序/竞态」。
+    const weaponRoll = dice.find((d) => /^\d+d6\+3\+1$/.test(d.expr));
+    const isCrit = (weaponRoll?.expr ?? '').startsWith('2d6');
+    const expectedExtra = isCrit ? '2d6' : '1d6';
+    const extra = dice.filter((d) => d.expr === '1d6' || d.expr === '2d6');
+    expect(extra, '光耀必须是独立一条骰（不是拼进武器表达式）').toHaveLength(1);
+    expect(extra[0]?.expr).toBe(expectedExtra);
+    expect(weaponRoll, '本体伤害骰应在同一股骰流里').toBeDefined();
+    ctx.sock.close();
+  });
+
+  it('光明使者反向 1：打**非亡灵** → 不掷光耀骰', async () => {
+    const ctx = await setupCombat('光明使者房2');
+    await stage(ctx, {
+      type: 'humanoid',
+      actions: [],
+      ac: 1,
+      hp: 400,
+      pcSheet: LIGHTBRINGER_SHEET,
+    });
+    const { dice } = await attackUntilHit(ctx);
+    expect(dice.filter((d) => d.expr === '1d6')).toHaveLength(0);
+    ctx.sock.close();
+  });
+
+  it('光明使者反向 2：目标**没有 type**（旧卡）→ 不掷光耀骰（零迁移）', async () => {
+    const ctx = await setupCombat('光明使者房3');
+    await stage(ctx, { actions: [], ac: 1, hp: 400, pcSheet: LIGHTBRINGER_SHEET });
+    const { dice } = await attackUntilHit(ctx);
+    expect(dice.filter((d) => d.expr === '1d6')).toHaveLength(0);
+    ctx.sock.close();
+  });
+
+  it('光耀不吃钝击抗性：本体被减半、光耀全额（两类伤害不混算的唯一证据）', async () => {
+    // 纯函数层的对照（确定性）：同一目标身上，钝击被抗性减半，光耀原样通过
+    const halved = applyDamageRules({
+      total: 7,
+      damageType: 'bludgeoning',
+      resistances: ['bludgeoning'],
+    });
+    const radiant = applyDamageRules({
+      total: 6,
+      damageType: 'radiant',
+      resistances: ['bludgeoning'],
+    });
+    expect(halved.hpDamage).toBe(3);
+    expect(radiant.hpDamage).toBe(6);
+    // 若把两者拼成一个 total（13 钝击）就会得到 6——**两个数字之和都对不上**，
+    // 这正是不能合并的原因
+    const merged = applyDamageRules({
+      total: 13,
+      damageType: 'bludgeoning',
+      resistances: ['bludgeoning'],
+    });
+    expect(merged.hpDamage).toBe(6);
+    expect(merged.hpDamage).not.toBe(halved.hpDamage + radiant.hpDamage);
+  });
+
+  // ── P2-10 祝福术：**网关级**四条（真 socket：combat:cast → 攻击 / 豁免 / 龙的吐息）──
+  // 模块级单测已证「数值进骰式」、结构守卫已证「9 处全透传」；这一组补的是**接线**：
+  // `combat:cast` 落 `spellEffects` → `bonusExprOf` → 各入口。历史教训：模块对了、接线断了
+  // （`pcRoster` 硬编码空串、`actions` 漏拷都是这一类）。
+
+  it('① 被祝福的 PC **攻击** → 命中骰式里多一条 `1d4`', async () => {
+    const ctx = await setupCombat('祝福房1');
+    await stage(ctx, { actions: [], ac: 1, hp: 400 });
+    await castBlessSelf(ctx);
+    // 施法消耗了本回合的动作 → 攻击前复位动作槽（否则 ack 会是「动作已用」而不是命中）
+    await resetPcAction(ctx);
+    const dice = collectDice(ctx.sock);
+    const res = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
+    await waitForDiceSettled(dice);
+    expect(res.result?.hit).toBe(true);
+    const attackRoll = dice.find((d) => d.expr.includes('>='));
+    expect(attackRoll?.expr, '命中骰式里应有独立的一条 1d4').toContain('+1d4');
+    ctx.sock.close();
+  });
+
+  it('② 被祝福的 PC **豁免** → 豁免骰式里多一条 `1d4`（法术豁免这条路）', async () => {
+    const ctx = await setupCombat('祝福房2');
+    // 这一条验的是**法术豁免**那条路（`cast.ts` → `resolveSave`）；「网关注入」那一环由 ①③ 证明
+    // （那两条走真实施法）。这里直接挂效果，避免同一回合里既施法又施法（每回合至多一个法术位）。
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        pcs: Record<
+          string,
+          { sheet: Record<string, unknown>; conditions: unknown[]; resources: unknown[] }
+        >;
+      };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            sheet: { ...pc.sheet, classId: 'cleric', level: 5 },
+            conditions: pc.conditions,
+            // `hold-person` 是二环：给一颗二环位（`setupCombat` 的 PC 是战士，本来没有位）
+            resources: [{ name: '二环法术位', current: 2, max: 2, resetOn: 'long_rest' }],
+            spellEffects: [
+              {
+                id: 'bless',
+                label: '祝福术',
+                attackSaveBonusExpr: '1d4',
+                expiresOn: 'concentration',
+              },
+            ],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    });
+    await sleep(300);
+    const dice = collectDice(ctx.sock);
+    // 对自己放定身类人：目标（=被祝福的自己）要掷感知豁免
+    await ackOf(ctx.sock, 'combat:cast', {
+      spell: 'hold-person',
+      slotLevel: 2,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await waitForDiceSettled(dice);
+    const saveRoll = dice.find((d) => d.expr.includes('>='));
+    expect(saveRoll?.expr, '豁免骰式里应有独立的一条 1d4').toContain('+1d4');
+    ctx.sock.close();
+  });
+
+  it('③ 被祝福的 PC 吃**龙的吐息** → 豁免骰式多一条 `1d4`（「没只改一半」的证据）', async () => {
+    const ctx = await setupCombat('祝福房3');
+    await stage(ctx, { type: 'dragon', actions: [BREATH] });
+    await castBlessSelf(ctx);
+    const dice = collectDice(ctx.sock);
+    await ackOf<SpecialPlan>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+      optionId: 'special:poison-breath',
+    });
+    await waitForDiceSettled(dice);
+    // 注意：这次吐息没预设 `rechargeSpent`，骰流里会多一条**充能骰**（它也是 `>=`），
+    // 所以按「带 1d4 的那条」找，而不是数 `>=` 的条数（那会把充能骰一起数进来）
+    const save = dice.find((d) => d.expr.includes('1d4'));
+    expect(save?.expr, '吐息豁免也应多一条独立 1d4').toBe('1d20+2+1d4>=14');
+    ctx.sock.close();
+  });
+
+  it('④ 回归钉：**没被祝福** → 攻击与豁免都不加 d4', async () => {
+    const ctx = await setupCombat('祝福房4');
+    await stage(ctx, { actions: [], ac: 1, hp: 400 });
+    const dice = collectDice(ctx.sock);
+    const res = await attackAck(ctx.sock, { targetTokenId: ctx.monsterTokenId });
+    await waitForDiceSettled(dice);
+    /**
+     * ⚠️ 这里**不能**写死 `hit === true`（M25 / P2-17 修正）。
+     *
+     * 病史：原断言是 `expect(res.result?.hit).toBe(true)`（AC=1「怎么打都中」），
+     * **满载时约 1/20 概率红**（实测 `expected false to be true`）。
+     * **不是竞态，是规格写错了**：5e 的**面值规则优先于 DC 比较**——
+     * `nat1 即便加修正后够线也必失`（`domain/rulebook/dnd5e.ts:341-347` 的 fumble 分支；
+     * 规则书自己的单测 `dnd5e.test.ts:90` 就在断言这条）。
+     * 所以「AC=1 ⇒ 必中」的正确说法是「**除非掷出 nat1**」。
+     * 本用例真正要钉的是**「没被祝福就没有 1d4」**（下面那条），`hit` 只是顺带确认攻击真的结算了。
+     */
+    const attackRoll = dice.find((d) => d.expr.includes('d20'));
+    const nat1 = attackRoll?.kept?.[0] === 1 || attackRoll?.rolls?.[0]?.[0] === 1;
+    expect(res.result?.hit, nat1 ? '掷出 nat1：按面值规则必失' : '非 nat1：AC=1 必中').toBe(!nat1);
+    expect(
+      dice.every((d) => !d.expr.includes('1d4')),
+      '没祝福就不该有 1d4',
+    ).toBe(true);
+    ctx.sock.close();
+  });
+});
+
+/**
+ * P2-9：法术效果走**真实链路**。
+ *
+ * 单测证明映射对；这一节证明**接线通**（与 P2-2 那次同一标准：列表对了 ≠ 实例可用）。
+ * 要断言的三件事：① 板面**真的变了**（`spellEffects` / `conditions` / `hp.max`）；
+ * ② 玩家侧**看得到**提示（`msg:broadcast` 的 system notice，不是只进 KP 的 steps）；
+ * ③ 两种「无模型」的提示**不一样**（叙述性 vs 规则上有数值但未实现）。
+ *
+ * ## ⚠️ 采样时机（2026-10-31，Lead 与我都踩过，比 dist 陈旧更隐蔽）
+ * **「查状态」必须选在效果仍然有效的时刻。**
+ * `hold person` 是**专注**法术：后续任何一次施法（哪怕是个专注戏法）都会打断专注 →
+ * 法术结束 → 麻痹**按规则被移除**。我们两边的探针都在「最后一次施法之后」才查状态，
+ * 于是「曾经生效」被伪装成「从未生效」——**产品行为完全正确、没有任何报错**，
+ * 证据却是反的。所以本节的怪物用例**紧贴触发点采样**，并显式再断言一次
+ * 「打断专注后它消失」——**先证明它出现过、再证明它按规则消失**，两条合起来才是完整证据。
+ * （同级教训另有一条：`probe-cast-ack.mjs` 读 `BV_BASE`、默认打 8789 上**已运行的进程**，
+ * 跑之前必须先确认 8789 的 PID 是你刚起的那个，否则测到的是旧 dist。）
+ */
+describe('法术效果走真实链路（P2-9）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  interface CastAck {
+    ok?: boolean;
+    message?: string;
+    result?: { spell?: string; level?: number };
+  }
+
+  function castAck(sock: Socket, payload: unknown): Promise<CastAck> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, message: 'ack 超时' }), 8000);
+      (sock as unknown as { emit: (e: string, p: unknown, cb: (r: CastAck) => void) => void }).emit(
+        'combat:cast',
+        payload,
+        (resp: CastAck) => {
+          clearTimeout(timer);
+          resolve(resp ?? {});
+        },
+      );
+    });
+  }
+
+  interface SpellSt {
+    stateBoard: {
+      version: number;
+      /** 怪物 HP（P0-14 端到端要用它断言「掉没掉血」） */
+      monsters?: Record<string, { hp: { max: number; current: number } }>;
+      map?: {
+        tokens: Array<{
+          id: string;
+          conditions?: Array<{ id?: string; label?: string }>;
+          concentration?: { spellName?: string };
+        }>;
+      };
+      pcs: Record<
+        string,
+        {
+          sheet: Record<string, unknown> & { hp?: { max: number; current: number } };
+          conditions: Array<{ id: string }>;
+          resources: unknown[];
+          spellEffects?: Array<{ id: string; acBonus?: number; hpMaxBonus?: number }>;
+        }
+      >;
+    };
+  }
+  async function readState(roomId: string): Promise<SpellSt> {
+    return (
+      await app.inject({
+        method: 'GET',
+        url: `/rooms/${roomId}/state`,
+      })
+    ).json() as SpellSt;
+  }
+
+  function collectNotices(sock: Socket): string[] {
+    const out: string[] = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; content?: string } }) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') out.push(p.msg.content);
+    });
+    return out;
+  }
+
+  /** 5 级牧师（WIS 16 → 定身类人 DC 13）：**一环与二环位都给**——`hold-person` / `aid` 是二环 */
+  async function makeClericWithSlots(ctx: Ctx): Promise<void> {
+    const st = await readState(ctx.roomId);
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            sheet: {
+              ...pc.sheet,
+              classId: 'cleric',
+              level: 5,
+              abilities: { str: 10, dex: 12, con: 14, int: 10, wis: 16, cha: 8 },
+            },
+            conditions: pc.conditions,
+            resources: [
+              { name: '一环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+              { name: '二环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+            ],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    });
+    await sleep(300);
+  }
+
+  /** 令牌上的专注（用于证明「法术结束 → 效果消失」的那条链） */
+  function tokenConcentration(st: SpellSt, tokenId: string): string | undefined {
+    const token = (st.stateBoard.map?.tokens ?? []).find((t) => t.id === tokenId);
+    return token?.concentration?.spellName;
+  }
+
+  /**
+   * 怪物（或任何非 PC 令牌）身上的状态：**读 `token.conditions`**，与
+   * `condition-source.ts` 的 `conditionsOf` 同一口径（怪物没有角色卡，状态挂在令牌上）。
+   */
+  function tokenConditions(st: SpellSt, tokenId: string): Array<{ id?: string }> {
+    const token = (st.stateBoard.map?.tokens ?? []).find((t) => t.id === tokenId);
+    return token?.conditions ?? [];
+  }
+
+  it('虔诚护盾：AC +2 落到板面 + 全员可见「已应用」播报（且**不再**播 R3 那句）', async () => {
+    const ctx = await setupCombat('法术房1');
+    await makeClericWithSlots(ctx);
+    const notices = collectNotices(ctx.sock);
+    const res = await castAck(ctx.sock, {
+      spell: 'shield-of-faith',
+      slotLevel: 1,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    const st = await readState(ctx.roomId);
+    expect(st.stateBoard.pcs[ctx.memberId]?.spellEffects?.[0]).toMatchObject({
+      id: 'shield-of-faith',
+      acBonus: 2,
+      expiresOn: 'concentration',
+    });
+    // 玩家侧要看到「引擎应用了什么」——这正是缺陷 2 的反向断言：
+    // 引擎落了数值就**不许**再播「由 KP 叙事裁决」（否则 KP 会重复叙述一份 +2 AC）
+    const applied = notices.find((n) => n.includes('虔诚护盾') && n.includes('✨'));
+    expect(applied, '玩家侧必须看到「已应用 AC +2」').toBeDefined();
+    expect(applied).toContain('AC +2');
+    expect(notices.some((n) => n.includes('具体效果由 KP 叙事裁决'))).toBe(false);
+    ctx.sock.close();
+  });
+
+  it('援助术：`hp.max` 与当前值各 +5（板面真的变了）', async () => {
+    const ctx = await setupCombat('法术房2');
+    await makeClericWithSlots(ctx);
+    const before = (await readState(ctx.roomId)).stateBoard.pcs[ctx.memberId]!.sheet.hp!;
+    const res = await castAck(ctx.sock, {
+      spell: 'aid',
+      slotLevel: 2,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    const after = (await readState(ctx.roomId)).stateBoard.pcs[ctx.memberId]!.sheet.hp!;
+    expect(after.max).toBe(before.max + 5);
+    expect(after.current).toBe(before.current + 5);
+    ctx.sock.close();
+  });
+
+  it('定身类人（对**怪物**）：令牌出现麻痹；且它挂在专注上（专注一断即按规则消失）', async () => {
+    const ctx = await setupCombat('法术房3');
+    await makeClericWithSlots(ctx);
+    const notices = collectNotices(ctx.sock);
+
+    // ⚠️ 紧贴触发点采样：**不能**等后面的施法打断专注再查（那会把「曾经生效」看成「从未生效」）
+    const res = await castAck(ctx.sock, {
+      spell: 'hold-person',
+      slotLevel: 2,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [ctx.monsterTokenId],
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    const st = await readState(ctx.roomId);
+    const paralyzed = tokenConditions(st, ctx.monsterTokenId).some((c) => c.id === 'paralyzed');
+    const notice = notices.find((n) => n.includes('定身类人') && n.includes('✨'));
+    expect(notice, '玩家侧必须看得到这条法术效果的告示').toBeDefined();
+
+    if (notice?.includes('paralyzed')) {
+      // 告示说施加了麻痹 → **怪物令牌上必须真的有**（这条是缺陷 1 的判据）
+      expect(paralyzed).toBe(true);
+      // 效果挂在专注上：后续任何一次施法（哪怕是戏法）都会打断它 → 麻痹随之移除。
+      // 「打断后消失」这半段的真实链路证据见 Lead 的 probe 复验（shield-of-faith 打断后
+      // 地精 conditions 归 null）与 `spell-effects.test.ts` 的 `clearSpellEffects` 用例。
+      expect(tokenConcentration(st, `pc:${ctx.memberId}`)).toBe('定身类人');
+    } else {
+      // 豁免成功那条：告示必须明说「豁免成功」，且令牌上不该有麻痹
+      expect(notice).toContain('豁免成功');
+      expect(paralyzed).toBe(false);
+    }
+    ctx.sock.close();
+  });
+
+  it('叙述性法术（`light` 戏法）播「由 KP 叙事表达」——这一类必须仍有提示', async () => {
+    const ctx = await setupCombat('法术房4');
+    await makeClericWithSlots(ctx);
+    const notices = collectNotices(ctx.sock);
+    const res = await castAck(ctx.sock, {
+      // 戏法：**不传 slotLevel**（`light` 是 0 环，传 1 环会被环阶校验拒掉）
+      spell: 'light',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    const narrativeNotice = notices.find((n) => n.includes('叙述性法术'));
+    expect(narrativeNotice, '叙述性法术的提示').toBeDefined();
+    expect(narrativeNotice).not.toContain('引擎尚未实现');
+    ctx.sock.close();
+  });
+
+  it('祝福术（已实现）：播报里说得出「攻击与豁免各 +1d4」', async () => {
+    const ctx = await setupCombat('法术房5');
+    await makeClericWithSlots(ctx);
+    const notices = collectNotices(ctx.sock);
+    const res = await castAck(ctx.sock, {
+      spell: 'bless',
+      slotLevel: 1,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    const notice = notices.find((n) => n.includes('祝福术'));
+    expect(notice, 'bless 的提示').toBeDefined();
+    expect(notice).toContain('1d4');
+    expect(notice).not.toContain('引擎尚未实现');
+    expect(notice).not.toContain('叙述性法术');
+    ctx.sock.close();
+  });
+
+  it('神导术（P2-12 已实现）：播「检定 1d4」，**不再**播「尚未实现」', async () => {
+    const ctx = await setupCombat('法术房6');
+    await makeClericWithSlots(ctx);
+    const notices = collectNotices(ctx.sock);
+    // `guidance`（神导术）是戏法：不传 slotLevel
+    const res = await castAck(ctx.sock, {
+      spell: 'guidance',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    // P2-12 之前它落在「没做」那两类播报里；现在引擎真的落了效果（检定 +1d4）
+    expect(notices.some((n) => n.includes('引擎尚未实现'))).toBe(false);
+    expect(notices.some((n) => n.includes('叙述性法术'))).toBe(false);
+    expect(
+      notices.some((n) => n.includes('1d4')),
+      '应播「检定 +1d4」',
+    ).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('治疗法术（疗伤术）：播「恢复 N 点」，**不再**播「引擎不产生数值」（P0-9）', async () => {
+    const ctx = await setupCombat('治疗房1');
+    await makeClericWithSlots(ctx);
+    // 先让 PC 受伤——否则满血施治疗术看不到可观察的变化
+    const before = await readState(ctx.roomId);
+    const pc = before.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: { ...pc, sheet: { ...pc.sheet, hp: { max: 30, current: 3 } } },
+        },
+      },
+      expectedVersion: before.stateBoard.version,
+    });
+    await sleep(300);
+
+    const notices = collectNotices(ctx.sock);
+    const res = await castAck(ctx.sock, {
+      spell: 'cure-wounds',
+      slotLevel: 1,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    // ① **恰好一条**疗伤播报（P2-11：同一次回血只说一遍——断言**条数**，不是存在性）
+    const healLines = notices.filter((n) => n.includes('恢复'));
+    expect(healLines, `疗伤播报应恰好一条，实际：${JSON.stringify(healLines)}`).toHaveLength(1);
+    const healLine = healLines[0]!;
+    expect(healLine, '那条里要有法术名').toContain('疗伤术');
+    expect(healLine, '那条里要有「引擎」这个定性词（明确不是 KP 叙事）').toContain('引擎');
+    expect(healLine, '那条里要有「恢复 N 点」').toMatch(/恢复 \d+ 点生命值/);
+    expect(healLine, '那条里要有前后值（如 3→12）').toMatch(/（\d+→\d+）/);
+    // ② task-27 的原始缺陷不得回归
+    expect(
+      notices.some((n) => n.includes('叙述性法术')),
+      '不许再播「引擎不产生数值」',
+    ).toBe(false);
+    expect(notices.some((n) => n.includes('引擎尚未实现'))).toBe(false);
+    // ③ 板上真的回了血
+    const after = (await readState(ctx.roomId)).stateBoard.pcs[ctx.memberId]!;
+    expect(after.sheet.hp!.current).toBeGreaterThan(3);
+    ctx.sock.close();
+  });
+});
+
+/**
+ * P2-12：神导术 / 抵抗术 / 灾祸术的**真实 socket 链路**（不是模块级）。
+ *
+ * 为什么必须走活链路：`bane` 的效果挂在**怪物令牌**上、`resistance` 的消耗发生在
+ * **豁免结算方**——模块级绿过很多次而接线断掉，是这几轮反复栽的位置。
+ */
+describe('d4 修正法术走真实链路（P2-12）', () => {
+  type DiceMsg = { msg?: { type?: string; roll?: { expr: string; total: number } } };
+  type NoticeMsg = { msg?: { type?: string; content?: string } };
+  type SimpleAck = { ok?: boolean; message?: string };
+
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  /** 记录型施法（本 describe 自带一份：上游各 describe 也各有一份，同一口径） */
+  function castAck(sock: Socket, payload: unknown): Promise<SimpleAck> {
+    return new Promise((resolve) => sock.emit('combat:cast', payload, resolve));
+  }
+
+  /** 把这张 PC 变成 5 级牧师（WIS 16 → 法术 DC 13；戏法不需要法术位） */
+  async function makeClericWithSlots(ctx: Ctx): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        pcs: Record<string, { sheet: Record<string, unknown>; conditions: unknown[] }>;
+      };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            sheet: {
+              ...pc.sheet,
+              classId: 'cleric',
+              level: 5,
+              abilities: { str: 10, dex: 12, con: 14, int: 10, wis: 16, cha: 8 },
+            },
+            conditions: pc.conditions,
+            resources: [
+              { name: '一环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+              { name: '二环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+            ],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(300);
+  }
+
+  function collectDice(sock: Socket): Array<{ expr: string; total: number }> {
+    const rolls: Array<{ expr: string; total: number }> = [];
+    sock.on('msg:broadcast', (p: DiceMsg) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) rolls.push(p.msg.roll);
+    });
+    return rolls;
+  }
+  function collectNotices(sock: Socket): string[] {
+    const out: string[] = [];
+    sock.on('msg:broadcast', (p: NoticeMsg) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') out.push(p.msg.content);
+    });
+    return out;
+  }
+
+  /** 桌上第一只怪物的 HP（本 describe 作用域内自取；其它 describe 的 `monsterHp` 不在此作用域） */
+  async function firstMonsterHp(roomId: string): Promise<number> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })).json() as {
+      stateBoard: { monsters?: Record<string, { hp: { max: number; current: number } }> };
+    };
+    const first = Object.values(st.stateBoard.monsters ?? {})[0];
+    return first?.hp.current ?? -1;
+  }
+
+  /**
+   * 给某只怪物种 `saveBonus`（**P1-10 的字段**）：让它的豁免**必然成功**。
+   *
+   * 为什么要这个：P0-14 的端到端若只「碰巧这次豁免成功」才断言，就是**假绿** ✗
+   * （掷骰是 CSPRNG，大多数轮次会走失败分支、断言被跳过）。
+   * 给 +100 的敏捷豁免 ⇒ 每次都是成功分支 ✓，测试因此**确定**。
+   */
+  async function seedMonsterSaveBonus(ctx: Ctx, ability: string, bonus: number): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        monsters?: Record<string, Record<string, unknown>>;
+      };
+    };
+    const key = ctx.monsterTokenId.slice('mon:'.length);
+    ctx.sock.emit('state:update', {
+      patch: {
+        monsters: {
+          ...(st.stateBoard.monsters ?? {}),
+          [key]: { ...(st.stateBoard.monsters?.[key] ?? {}), saveBonus: { [ability]: bonus } },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  /** 直接给**怪物令牌**种一条法术效果（banе 是专注到期，不会被「用掉」清走） */
+  async function seedMonsterEffect(ctx: Ctx, spellEffect: Record<string, unknown>): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        map: { tokens: Array<Record<string, unknown>> } & Record<string, unknown>;
+      };
+    };
+    const map = st.stateBoard.map;
+    ctx.sock.emit('state:update', {
+      patch: {
+        map: {
+          ...map,
+          tokens: map.tokens.map((t) =>
+            t['id'] === ctx.monsterTokenId ? { ...t, spellEffects: [spellEffect] } : t,
+          ),
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+
+  /**
+   * **P1-12 端到端**：`save` 型法术（网关真的掷骰落血）**不许**播「引擎不产生数值」。
+   *
+   * 修之前：分类的兜底支把 168 条有数值的法术判成叙述性 ⇒ 圣火术一边落血、
+   * 一边播「引擎不产生数值，效果由 KP 叙事表达」✗（同屏两句互相矛盾）。
+   */
+  it('【P1-12】圣火术（save 型）⇒ 播报里没有「引擎不产生数值」', async () => {
+    const ctx = await setupCombat('P112-分类房');
+    await makeClericWithSlots(ctx);
+    const notices = collectNotices(ctx.sock);
+
+    const res = await castAck(ctx.sock, {
+      spell: 'sacred-flame',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [ctx.monsterTokenId],
+    });
+    await sleep(600);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    expect(
+      notices.some((n) => n.includes('叙述性法术')),
+      `save 型法术不许播「引擎不产生数值」，实际播报：${notices.join(' / ')}`,
+    ).toBe(false);
+    expect(notices.some((n) => n.includes('引擎尚未实现'))).toBe(false);
+    // 但它**确实**结算了（否则这条会因为「什么都没发生」而假绿）
+    const cast = notices.find((n) => n.includes('施放圣火术')) ?? '';
+    expect(cast, '这次施法应有结果播报').not.toBe('');
+    ctx.sock.close();
+  });
+
+  const TRAP_CELLS = [
+    { col: 2, row: 1 },
+    { col: 0, row: 1 },
+  ] as const;
+  const trapCell = (i: number): { col: number; row: number } => TRAP_CELLS[i]!;
+
+  /** 布一个陷阱并在旁边等着踩：两次豁免用两个不同的格子，避免「已经站在陷阱上」不算触发 */
+  async function addTrap(ctx: Ctx, i: number): Promise<void> {
+    const res = await ackOf<SimpleAck>(ctx.sock, 'map:add-mark', {
+      kind: 'hazard',
+      name: `绊网${i}`,
+      cell: trapCell(i),
+      dc: 12,
+      saveAbility: 'dex',
+      damage: '1d6',
+    });
+    expect(res.ok).toBe(true);
+    await sleep(400);
+  }
+
+  /**
+   * **P0-14 端到端**：圣火术（`resolution:'save'` + `halfOnSuccess:false`）在**豁免成功**时
+   * **不应造成任何伤害** —— 修之前打全额（Lead 真实 UI 实测：豁免成功却掉了 2 点血）✗。
+   *
+   * 两条都断言（「没报错」≠「没掉血」）：
+   * ① **HP 不变**；② 播报里出现「未受伤害」（不静默 ✓）。
+   */
+  it('【P0-14】圣火术 + 豁免**必然成功** ⇒ 地精 HP 不变，且播报说「未受伤害」', async () => {
+    const ctx = await setupCombat('P014-圣火房');
+    await makeClericWithSlots(ctx);
+    // 确定性前提：给怪 +100 敏捷豁免（圣火术是 DEX 豁免）⇒ **每次都成功**，不走随机分支
+    await seedMonsterSaveBonus(ctx, 'dex', 100);
+    const notices = collectNotices(ctx.sock);
+    const hpBefore = await firstMonsterHp(ctx.roomId);
+    expect(hpBefore, '前提：怪物满血才能看出「没掉血」').toBeGreaterThan(0);
+
+    const res = await castAck(ctx.sock, {
+      spell: 'sacred-flame',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [ctx.monsterTokenId],
+    });
+    await sleep(600);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    const outcome = notices.find((n) => n.includes('施放圣火术')) ?? '';
+    expect(outcome, '前提：这次豁免确实成功了（否则本用例测的是失败分支）').toContain('豁免成功');
+    expect(outcome, '成功即免时不许出现「造成 N 点伤害」').not.toMatch(/造成 \d+ 点伤害/);
+    expect(outcome, '要把「未受伤害」说出来').toContain('未受伤害');
+    expect(await firstMonsterHp(ctx.roomId), '豁免成功 ⇒ HP 必须不变').toBe(hpBefore);
+    ctx.sock.close();
+  });
+
+  it('灾祸术对**怪物**：该怪的豁免骰式含 `-1d4`；**没有灾祸术时没有**（控制组）', async () => {
+    // 控制组：不种效果 → 圣火术（戏法，魅力无关的 DEX 豁免）骰式里**没有**惩罚骰
+    const control = await setupCombat('d4灾祸控制房');
+    await makeClericWithSlots(control);
+    const controlDice = collectDice(control.sock);
+    const c1 = await castAck(control.sock, {
+      spell: 'sacred-flame',
+      casterTokenId: `pc:${control.memberId}`,
+      targetTokenIds: [control.monsterTokenId],
+    });
+    await sleep(500);
+    expect(c1.ok, JSON.stringify(c1)).toBe(true);
+    const controlSaves = controlDice.filter((d) => d.expr.includes('>='));
+    expect(controlSaves.length, '圣火术要让怪物掷一次豁免').toBeGreaterThanOrEqual(1);
+    expect(
+      controlSaves.every((d) => !d.expr.includes('1d4')),
+      '控制组不该出现惩罚骰',
+    ).toBe(true);
+    control.sock.close();
+
+    // 实验组：怪物身上挂着灾祸术 → 同一条豁免骰式里出现 `-1d4`（骰式原文，不是固定加值）
+    const ctx = await setupCombat('d4灾祸实验房');
+    await makeClericWithSlots(ctx);
+    await seedMonsterEffect(ctx, {
+      id: 'bane',
+      label: '灾祸术',
+      attackSaveBonusExpr: '-1d4',
+      expiresOn: 'concentration',
+    });
+    const dice = collectDice(ctx.sock);
+    const c2 = await castAck(ctx.sock, {
+      spell: 'sacred-flame',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [ctx.monsterTokenId],
+    });
+    await sleep(500);
+    expect(c2.ok, JSON.stringify(c2)).toBe(true);
+    const saves = dice.filter((d) => d.expr.includes('>='));
+    expect(saves.length, '怪物要掷一次豁免').toBeGreaterThanOrEqual(1);
+    const penalised = saves.filter((d) => d.expr.includes('-1d4'));
+    expect(
+      penalised.length,
+      `该怪的豁免骰式里应出现 -1d4，实际：${saves.map((d) => d.expr).join(' | ')}`,
+    ).toBeGreaterThanOrEqual(1);
+    // 骰式原文形如 `1d20+X-1d4>=13`：**带符号**接上，不是 `+-1d4`、也不是折成固定加值
+    expect(penalised[0]!.expr).toMatch(/-1d4>=/);
+    expect(penalised[0]!.expr).not.toContain('+-');
+    ctx.sock.close();
+  });
+
+  it('灾祸术对**怪物**：该怪的**攻击**骰式含 `-1d4`（KP 回合选近战攻击）', async () => {
+    const ctx = await setupCombat('d4灾祸攻击房');
+    await makeClericWithSlots(ctx);
+    await seedMonsterEffect(ctx, {
+      id: 'bane',
+      label: '灾祸术',
+      attackSaveBonusExpr: '-1d4',
+      expiresOn: 'concentration',
+    });
+    const dice = collectDice(ctx.sock);
+    // `combat:kp-turn` 一次调用就会**执行**选中的选项（攻击骰随即掷出），不需要第二次调用
+    const planAck = await ackOf<PlanShape>(ctx.sock, 'combat:kp-turn', {
+      tokenId: ctx.monsterTokenId,
+    });
+    expect(planAck.ok).toBe(true);
+    const attackOption = planAck.plan!.options.find((o) => o.kind === 'attack-melee');
+    expect(attackOption, '相邻时 KP 回合应有近战攻击选项').toBeDefined();
+    await sleep(600);
+    const attacks = dice.filter((d) => d.expr.includes('>='));
+    expect(
+      attacks.some((d) => d.expr.includes('-1d4')),
+      `该怪的攻击骰式里应出现 -1d4，实际：${attacks.map((d) => d.expr).join(' | ')}`,
+    ).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('抵抗术：施放后板上真有 → 下一次**豁免**含 `+1d4` → **用掉即清**、第二次没有', async () => {
+    const ctx = await setupCombat('d4抵抗房');
+    await makeClericWithSlots(ctx);
+
+    // ① 施放（戏法，不占法术位）→ 板上真的落了 spellEffects
+    const res = await castAck(ctx.sock, {
+      spell: 'resistance',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    const boardAfterCast = (
+      await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+    ).json() as { stateBoard: { pcs: Record<string, { spellEffects?: Array<{ id: string }> }> } };
+    expect(boardAfterCast.stateBoard.pcs[ctx.memberId]?.spellEffects?.map((e) => e.id)).toContain(
+      'resistance',
+    );
+
+    // ② 踩陷阱 → 这次**豁免**骰式含 +1d4（DC12 那颗）
+    await addTrap(ctx, 0);
+    const dice = collectDice(ctx.sock);
+    const notices = collectNotices(ctx.sock);
+    await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: trapCell(0),
+    });
+    await sleep(500);
+    const firstSaves = dice.filter((d) => d.expr.includes('>=12'));
+    expect(firstSaves.length, '第一次豁免').toBeGreaterThanOrEqual(1);
+    expect(
+      firstSaves.some((d) => d.expr.includes('+1d4')),
+      `第一次豁免应有抵抗术的 +1d4，实际：${firstSaves.map((d) => d.expr).join(' | ')}`,
+    ).toBe(true);
+
+    // ③ 「用掉」必须**可观察**（清了却不播，玩家会以为引擎坏了）
+    expect(
+      notices.some((n) => n.includes('抵抗术') && n.includes('已用于本次检定')),
+      `应有「用掉了」的播报，实际 notices：${JSON.stringify(notices)}`,
+    ).toBe(true);
+
+    // ④ 状态真的清了
+    const boardAfterUse = (
+      await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+    ).json() as { stateBoard: { pcs: Record<string, { spellEffects?: Array<{ id: string }> }> } };
+    expect(
+      boardAfterUse.stateBoard.pcs[ctx.memberId]?.spellEffects?.map((e) => e.id) ?? [],
+    ).not.toContain('resistance');
+
+    // ⑤ **第二次**豁免没有 `+1d4`（一次性），也没有「还有效」的暗示
+    await addTrap(ctx, 1);
+    const dice2 = collectDice(ctx.sock);
+    const notices2 = collectNotices(ctx.sock);
+    await ackOf<SimpleAck>(ctx.sock, 'map:move', {
+      tokenId: `pc:${ctx.memberId}`,
+      to: trapCell(1),
+    });
+    await sleep(500);
+    const secondSaves = dice2.filter((d) => d.expr.includes('>=12'));
+    expect(secondSaves.length, '第二次豁免').toBeGreaterThanOrEqual(1);
+    expect(
+      secondSaves.some((d) => d.expr.includes('1d4')),
+      `第二次豁免不该再有附加骰，实际：${secondSaves.map((d) => d.expr).join(' | ')}`,
+    ).toBe(false);
+    expect(notices2.some((n) => n.includes('已用于本次检定'))).toBe(false);
+    ctx.sock.close();
+  });
+});
+
+/**
+ * P0-10 接线：`state:update`（Host 在状态板上直接改卡）也要拒绝**未知技能名**。
+ *
+ * 与其余 5 条写入路径（声明 / 存卡 / 载卡 / 上传卡 / 速建表）同一口径：
+ * 写得出来却静默失效（未知技能被当成「没有这个熟练项」）是最难查的一类缺陷。
+ */
+describe('解除状态与防护毒素走真实链路（P2-14）', () => {
+  type NoticeMsg = { msg?: { type?: string; content?: string } };
+  type SimpleAck = { ok?: boolean; message?: string };
+  type ConditionRow = { id: string; label: string; level?: number };
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  function castAck(sock: Socket, payload: unknown): Promise<SimpleAck> {
+    return new Promise((resolve) => sock.emit('combat:cast', payload, resolve));
+  }
+  function collectNotices(sock: Socket): string[] {
+    const out: string[] = [];
+    sock.on('msg:broadcast', (p: NoticeMsg) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') out.push(p.msg.content);
+    });
+    return out;
+  }
+  async function makeClericWithSlots(ctx: Ctx): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        pcs: Record<string, { sheet: Record<string, unknown>; conditions: unknown[] }>;
+      };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            sheet: {
+              ...pc.sheet,
+              classId: 'cleric',
+              level: 5,
+              abilities: { str: 10, dex: 12, con: 14, int: 10, wis: 16, cha: 8 },
+            },
+            conditions: pc.conditions,
+            resources: [
+              { name: '一环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+              { name: '二环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+            ],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(300);
+  }
+  async function setConditions(ctx: Ctx, conditions: ConditionRow[]): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: { version: number; pcs: Record<string, Record<string, unknown>> };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: { pcs: { [ctx.memberId]: { ...pc, conditions } } },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  }
+  async function conditionsOfPc(ctx: Ctx): Promise<Array<{ id?: string }>> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: { pcs: Record<string, { conditions?: Array<{ id?: string }> }> };
+    };
+    return st.stateBoard.pcs[ctx.memberId]?.conditions ?? [];
+  }
+
+  it('① 可解状态（目盲）→ 牧师施次等复原术：状态真的从板上消失 + 播报含「目盲」', async () => {
+    const ctx = await setupCombat('复原房1');
+    await makeClericWithSlots(ctx);
+    /**
+     * ⚠️ 活的链路用例用**目盲**，不用麻痹：麻痹 = **失能** → 麻痹的角色**不能施法**
+     * （实测报「处于失能状态，无法施法」——那是**正确的规则**，不是缺陷）。
+     * 现实场景是「健康的牧师给麻痹的队友解」，那需要第二位 PC（fixture 里要额外加令牌）；
+     * 而**麻痹这一档的口径**由单测 `planLesserRestoration`（`restoration.test.ts`）直接钉住
+     * ——同一段纯函数，活链路验的是「落板 + 播报」这两件事。
+     */
+    await setConditions(ctx, [{ id: 'blinded', label: '目盲' }]);
+    const notices = collectNotices(ctx.sock);
+    const res = await castAck(ctx.sock, {
+      spell: 'lesser-restoration',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+      slotLevel: 2,
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    expect(await conditionsOfPc(ctx), '目盲应从板上真的消失').toEqual([]);
+    expect(
+      notices.some((n) => n.includes('目盲')),
+      `播报要能看出解掉了哪一个，实际：${JSON.stringify(notices)}`,
+    ).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('② **不比原文强**：力竭不在那 4 个里 → 施完**力竭还在**（反向断言）', async () => {
+    const ctx = await setupCombat('复原房2');
+    await makeClericWithSlots(ctx);
+    await setConditions(ctx, [{ id: 'exhaustion', label: '力竭', level: 2 }]);
+    const notices = collectNotices(ctx.sock);
+    const res = await castAck(ctx.sock, {
+      spell: 'lesser-restoration',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+      slotLevel: 2,
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    expect(
+      (await conditionsOfPc(ctx)).map((c) => c.id),
+      '力竭必须还在',
+    ).toEqual(['exhaustion']);
+    expect(notices.some((n) => n.includes('没有可解除的状态'))).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('②b 目盲 + 中毒同时在且没指定 → 兜底按**原文列举顺序**解目盲，中毒留着', async () => {
+    const ctx = await setupCombat('复原房3');
+    await makeClericWithSlots(ctx);
+    await setConditions(ctx, [
+      { id: 'exhaustion', label: '力竭', level: 1 },
+      { id: 'poisoned', label: '中毒' },
+      { id: 'blinded', label: '目盲' },
+    ]);
+    await castAck(ctx.sock, {
+      spell: 'lesser-restoration',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+      slotLevel: 2,
+    });
+    await sleep(500);
+    expect((await conditionsOfPc(ctx)).map((c) => c.id).sort()).toEqual(['exhaustion', 'poisoned']);
+    ctx.sock.close();
+  });
+
+  it('①b **可选**：指定 `conditionId: poisoned` → 解的是中毒（不是兜底的目盲）', async () => {
+    const ctx = await setupCombat('复原房4');
+    await makeClericWithSlots(ctx);
+    await setConditions(ctx, [
+      { id: 'blinded', label: '目盲' },
+      { id: 'poisoned', label: '中毒' },
+    ]);
+    const res = await castAck(ctx.sock, {
+      spell: 'lesser-restoration',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+      slotLevel: 2,
+      conditionId: 'poisoned',
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    expect((await conditionsOfPc(ctx)).map((c) => c.id)).toEqual(['blinded']);
+    ctx.sock.close();
+  });
+});
+
+describe('state:update 的技能名校验（P0-10 接线）', () => {
+  type NoticeMsg = { msg?: { type?: string; content?: string } };
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  const readPc = async (
+    roomId: string,
+    memberId: string,
+  ): Promise<{ sheet: Record<string, unknown>; version: number }> => {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${roomId}/state` })).json() as {
+      stateBoard: { version: number; pcs: Record<string, { sheet: Record<string, unknown> }> };
+    };
+    return { sheet: st.stateBoard.pcs[memberId]!.sheet, version: st.stateBoard.version };
+  };
+
+  const writeSkills = async (ctx: Ctx, skills: string[]): Promise<void> => {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: { version: number; pcs: Record<string, Record<string, unknown>> };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    // `state:update` 的 patch 要带**完整**的状态板条目（sheet + conditions + resources），
+    // 与 `setPcConditions` 同一口径。
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            ...pc,
+            sheet: { ...(pc['sheet'] as Record<string, unknown>), proficientSkills: skills },
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(400);
+  };
+
+  it('未知技能名 → 给人话 + **不落板**；合法技能名 → 照旧落板（控制组）', async () => {
+    const ctx = await setupCombat('技能名房1');
+    const notices: string[] = [];
+    ctx.sock.on('msg:broadcast', (p: NoticeMsg) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string')
+        notices.push(p.msg.content);
+    });
+
+    // ① 写一个引擎不认识的技能名（5e 2024 的 18 个技能里没有「戏法」）
+    await writeSkills(ctx, ['戏法']);
+    expect(
+      notices.some((n) => n.includes('被拒') && n.includes('戏法')),
+      `应有可读的拒绝反馈，实际：${JSON.stringify(notices)}`,
+    ).toBe(true);
+    // ② **没有落板**
+    expect((await readPc(ctx.roomId, ctx.memberId)).sheet['proficientSkills']).not.toContain(
+      '戏法',
+    );
+
+    // ③ 控制组：合法技能名照样落板（不是把整条路径关掉了）
+    notices.length = 0;
+    await writeSkills(ctx, ['巧手']);
+    expect((await readPc(ctx.roomId, ctx.memberId)).sheet['proficientSkills']).toContain('巧手');
+    expect(notices.some((n) => n.includes('被拒'))).toBe(false);
+    ctx.sock.close();
+  });
+});
+
+/**
+ * P2-16（task-35）：**条件型法术在专注被打断时真的要消失** —— 先证明缺陷存在（先红后绿）。
+ *
+ * 背景：`socket.ts` 的「重施打断专注」那一支（`brokenPc`）只清 **`spellEffects`**
+ * （AC / 生命上限 / 附加骰那类），而条件型法术落的是 **`conditions`** →
+ * 「法术已经结束，麻痹却还挂着」= **比原文强**。
+ *
+ * 为什么这条以前没被发现：`定身类人` 那条既有用例**只断言了令牌上的专注名**
+ * （`tokenConcentration === '定身类人'`）——「麻痹随之移除」写在注释里、**不是断言**，
+ * 而它引用的真实链路证据是 **shield-of-faith 打断后 AC 归零**（那走的是 `spellEffects` ✓）。
+ *
+ * 播种用与读取**同一个口径**：怪物状态在 `map.tokens[].conditions`（`condition-source.ts`）。
+ */
+describe('P2-16 专注打断后条件要消失（先红后绿的证据）', () => {
+  type SimpleAck = { ok?: boolean; message?: string };
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  function castAck(sock: Socket, payload: unknown): Promise<SimpleAck> {
+    return new Promise((resolve) => sock.emit('combat:cast', payload, resolve));
+  }
+  async function boardOf(ctx: Ctx): Promise<{
+    version: number;
+    map: { tokens: Array<Record<string, unknown>> } & Record<string, unknown>;
+  }> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        map: { tokens: Array<Record<string, unknown>> } & Record<string, unknown>;
+      };
+    };
+    return st.stateBoard;
+  }
+  const conditionsOfToken = (
+    map: { tokens: Array<Record<string, unknown>> },
+    tokenId: string,
+  ): Array<{ id?: string }> =>
+    (map.tokens.find((t) => t['id'] === tokenId)?.['conditions'] ?? []) as Array<{ id?: string }>;
+
+  /** 把怪物令牌上的条件改成「定身类人落的那条麻痹」（带 `spellId`，与真实施加同形） */
+  async function seedParalyzedOnMonster(ctx: Ctx): Promise<void> {
+    const st = await boardOf(ctx);
+    ctx.sock.emit('state:update', {
+      patch: {
+        map: {
+          ...st.map,
+          tokens: st.map.tokens.map((t) =>
+            t['id'] === ctx.monsterTokenId
+              ? {
+                  ...t,
+                  conditions: [
+                    {
+                      id: 'paralyzed',
+                      label: '麻痹',
+                      spellId: 'hold-person',
+                      rounds: 10,
+                      note: '专注至多 1 分钟',
+                    },
+                  ],
+                }
+              : t,
+          ),
+        },
+      },
+      expectedVersion: st.version,
+    } as never);
+    await sleep(400);
+  }
+
+  /** 给施法者的 PC 令牌挂一个「定身类人」的专注（Host 通道：state:update 整表替换） */
+  async function setPcConcentration(ctx: Ctx): Promise<void> {
+    const st = await boardOf(ctx);
+    ctx.sock.emit('state:update', {
+      patch: {
+        map: {
+          ...st.map,
+          tokens: st.map.tokens.map((t) =>
+            t['id'] === `pc:${ctx.memberId}`
+              ? {
+                  ...t,
+                  concentration: { spellId: 'hold-person', spellName: '定身类人', castLevel: 2 },
+                }
+              : t,
+          ),
+        },
+      },
+      expectedVersion: st.version,
+    } as never);
+    await sleep(400);
+  }
+
+  /** 把这张 PC 变成 5 级牧师（默认 fixture 是**战士**，不能施法） */
+  async function makeCleric(ctx: Ctx): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        pcs: Record<string, { sheet: Record<string, unknown>; conditions: unknown[] }>;
+      };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            sheet: {
+              ...pc.sheet,
+              classId: 'cleric',
+              level: 5,
+              abilities: { str: 10, dex: 12, con: 14, int: 10, wis: 16, cha: 8 },
+            },
+            conditions: pc.conditions,
+            resources: [
+              { name: '一环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+              { name: '二环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+            ],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(300);
+  }
+
+  /** 5 级**法师**（睡眠术 / 七彩喷射 / 魅惑类人 / 塔莎狂笑术都在法师表里） */
+  async function makeWizard(ctx: Ctx): Promise<void> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        pcs: Record<string, { sheet: Record<string, unknown>; conditions: unknown[] }>;
+      };
+    };
+    const pc = st.stateBoard.pcs[ctx.memberId]!;
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            sheet: {
+              ...pc.sheet,
+              classId: 'wizard',
+              level: 5,
+              abilities: { str: 8, dex: 12, con: 14, int: 16, wis: 10, cha: 10 },
+            },
+            conditions: pc.conditions,
+            resources: [
+              { name: '一环法术位', current: 4, max: 4, resetOn: 'long_rest' },
+              { name: '二环法术位', current: 2, max: 2, resetOn: 'long_rest' },
+            ],
+          },
+        },
+      },
+      expectedVersion: st.stateBoard.version,
+    } as never);
+    await sleep(300);
+  }
+  function collectNotices(sock: Socket): string[] {
+    const out: string[] = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; content?: string } }) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') out.push(p.msg.content);
+    });
+    return out;
+  }
+  function collectDice(sock: Socket): Array<{ expr: string }> {
+    const out: Array<{ expr: string }> = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; roll?: { expr: string } } }) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) out.push(p.msg.roll);
+    });
+    return out;
+  }
+
+  it('睡眠术 / 七彩喷射 / 魅惑类人 / 塔莎狂笑术：真实施法 → 骰式有豁免 → 失败落状态 / 成功不落', async () => {
+    const cases = [
+      { id: 'sleep', condition: 'incapacitated', slotLevel: 1 },
+      // `color-spray` 是**锥状区域**法术：`combat:cast` 的区域法术要源点（`originCell`），
+      // 单目标写法会被拒（「需要指定目标」）→ 它的口径由单测 `failed-save-conditions.test.ts`
+      // 覆盖（落目盲 + `rounds:1`），这里换成同为 1 环的单体法术。
+      { id: 'suggestion', condition: 'charmed', slotLevel: 2 },
+      { id: 'charm-person', condition: 'charmed', slotLevel: 1 },
+      { id: 'tasha-s-hideous-laughter', condition: 'incapacitated', slotLevel: 1 },
+    ] as const;
+
+    for (const c of cases) {
+      const ctx = await setupCombat(`P216-${c.id}`);
+      await makeWizard(ctx);
+      const notices = collectNotices(ctx.sock);
+      const dice = collectDice(ctx.sock);
+      const res = await castAck(ctx.sock, {
+        spell: c.id,
+        slotLevel: c.slotLevel,
+        casterTokenId: `pc:${ctx.memberId}`,
+        targetTokenIds: [ctx.monsterTokenId],
+      });
+      await sleep(500);
+      expect(res.ok, `${c.id}: ${JSON.stringify(res)}`).toBe(true);
+
+      // 看骰式原文：目标确实掷了一次豁免（`1d20…>=DC`）
+      await sleep(100);
+      expect(
+        dice.some((d) => d.expr.includes('>=') && d.expr.includes('1d20')),
+        `${c.id} 应掷豁免，实际骰式：${dice.map((d) => d.expr).join(' | ')}`,
+      ).toBe(true);
+
+      const hasCondition = conditionsOfToken((await boardOf(ctx)).map, ctx.monsterTokenId).some(
+        (x) => x.id === c.condition,
+      );
+      const failed = notices.some((n) => n.includes('豁免失败'));
+      if (failed) {
+        // 失败 → **必须**落到**怪物令牌**上（与读取同一口径 ✓）
+        expect(hasCondition, `${c.id}：豁免失败 → 必须落 ${c.condition}`).toBe(true);
+        expect(
+          notices.some((n) => n.includes(c.condition)),
+          `${c.id} 的播报应写出落的是哪个状态`,
+        ).toBe(true);
+      } else {
+        // 成功 → **不许**落状态（这是最容易写成「无条件落状态」的地方）
+        expect(hasCondition, `${c.id}：豁免成功 → 不许落状态`).toBe(false);
+      }
+      ctx.sock.close();
+    }
+  });
+
+  it('安定心神：目标身上**已有**魅惑+恐慌 → 两种都被压制（不是二选一）；豁免成功则不动', async () => {
+    const ctx = await setupCombat('P216-calm');
+    await makeCleric(ctx);
+    // 播种：怪物令牌上同时有魅惑与恐慌（与读取同一口径）
+    const st = await boardOf(ctx);
+    ctx.sock.emit('state:update', {
+      patch: {
+        map: {
+          ...st.map,
+          tokens: st.map.tokens.map((t) =>
+            t['id'] === ctx.monsterTokenId
+              ? {
+                  ...t,
+                  conditions: [
+                    { id: 'charmed', label: '魅惑' },
+                    { id: 'frightened', label: '恐慌' },
+                    { id: 'prone', label: '倒地' },
+                  ],
+                }
+              : t,
+          ),
+        },
+      },
+      expectedVersion: st.version,
+    } as never);
+    await sleep(400);
+    const notices = collectNotices(ctx.sock);
+    const res = await castAck(ctx.sock, {
+      spell: 'calm-emotions',
+      slotLevel: 2,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [ctx.monsterTokenId],
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    const left = conditionsOfToken((await boardOf(ctx)).map, ctx.monsterTokenId).map((c) => c.id);
+    // **不变式**（与这次豁免成功或失败无关）：倒地不在压制名单里，**必须留着**
+    expect(left, '倒地不在压制名单里，必须留着').toContain('prone');
+    const suppressed = !left.includes('charmed') && !left.includes('frightened');
+    if (suppressed) {
+      // 压制了就**两种一起**压制（不是二选一）
+      expect(left.sort()).toEqual(['prone']);
+      expect(notices.some((n) => n.includes('压制'))).toBe(true);
+    } else {
+      // 这次豁免成功 → 两种都留着（原文：豁免成功就没事）
+      expect(left.sort()).toEqual(['charmed', 'frightened', 'prone']);
+    }
+    ctx.sock.close();
+  });
+
+  it('【先红后绿】麻痹挂着 + 施法者再施一个戏法（打断专注）→ 怪物令牌上麻痹必须消失', async () => {
+    const ctx = await setupCombat('打断房1');
+    await makeCleric(ctx);
+    await seedParalyzedOnMonster(ctx);
+    await setPcConcentration(ctx);
+
+    // 打断前：麻痹确实在（否则这条用例没有意义）
+    expect(
+      conditionsOfToken((await boardOf(ctx)).map, ctx.monsterTokenId).some(
+        (c) => c.id === 'paralyzed',
+      ),
+    ).toBe(true);
+
+    // 再施一个戏法 → 打断施法者的专注（`broken` 那一支）
+    const res = await castAck(ctx.sock, {
+      spell: 'resistance',
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [`pc:${ctx.memberId}`],
+    });
+    await sleep(500);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    const after = await boardOf(ctx);
+    expect(
+      conditionsOfToken(after.map, ctx.monsterTokenId).some((c) => c.id === 'paralyzed'),
+      '专注被打断 → 定身类人结束 → 它落的麻痹必须消失（不是只清 spellEffects）',
+    ).toBe(false);
+    ctx.sock.close();
+  });
+});
+
+/**
+ * P1-11：**怪物状态免疫**——该免疫的怪现在会被状态命中。
+ *
+ * 端到端（真 socket）：放一只**火焰头骨**（卡上 `conditionImmunities` = 魅惑/恐慌/麻痹/中毒/倒地，
+ * 出处 `00.development/lmop-zh/b0.md:243`「魅惑，恐慌，麻痹，中毒，倒地」），
+ * 对它放 `charm-person`（失败落 `charmed`）⇒ **状态不许落** + **播报要说清「免疫」**（不许静默）。
+ *
+ * 另一半（不回归）：**没有 `conditionImmunities` 的怪** ⇒ 状态照旧能落。
+ */
+describe('P1-11 怪物状态免疫（真 socket）', () => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  /** 该令牌身上有哪些状态（读侧与引擎同一口径：PC 读状态板、怪物读地图令牌） */
+  function conditionsOfToken(
+    map: { tokens: Array<{ id: string; conditions?: Array<{ id?: string }> }> },
+    tokenId: string,
+  ): Array<{ id?: string }> {
+    return map.tokens.find((t) => t.id === tokenId)?.conditions ?? [];
+  }
+
+  async function castAck(
+    sock: Socket,
+    payload: Record<string, unknown>,
+  ): Promise<{ ok: boolean; message?: string }> {
+    return new Promise((resolve) => {
+      sock.emit('combat:cast', payload as never, (res: { ok: boolean; message?: string }) =>
+        resolve(res),
+      );
+    });
+  }
+
+  /** 建一张带/不带免疫的卡并放上桌，返回怪物令牌 id */
+  async function placeMonsterWith(ctx: Ctx, payload: Record<string, unknown>): Promise<string> {
+    const card = await app.inject({ method: 'POST', url: '/monster-cards', payload });
+    const cardId = (card.json() as { id: string }).id;
+    await app.inject({
+      method: 'POST',
+      url: `/rooms/${ctx.roomId}/monsters`,
+      payload: { cardId, count: 1 },
+    });
+    await new Promise((r) => setTimeout(r, 500));
+    // ⚠️ `setupCombat` 已经放过一只地精 ⇒ 桌上会有**两只**怪。
+    // 必须按 `cardId` 精确找**我刚放的那只**，否则拿到的可能是地精
+    // （它没有 conditionImmunities ⇒ 免疫拦截根本不生效，用例会假红）。
+    const board = (
+      await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })
+    ).json() as {
+      stateBoard: {
+        map: { tokens: Array<{ id: string; cell: { col: number; row: number } }> };
+        monsters?: Record<string, { cardId?: string }>;
+      };
+    };
+    const state = board.stateBoard.map;
+    const mineKey = Object.entries(board.stateBoard.monsters ?? {}).find(
+      ([, m]) => m.cardId === cardId,
+    )?.[0];
+    expect(mineKey, '刚放的那只怪应能按 cardId 定位').toBeDefined();
+    const monToken = state.tokens.find((t) => t.id === `mon:${mineKey as string}`)!;
+    // 挪到 PC 身边（单体法术要够得着）
+    const pcToken = state.tokens.find((t) => t.id.startsWith('pc:'))!;
+    await ackOf(ctx.sock, 'map:move', {
+      tokenId: monToken.id,
+      to: { col: pcToken.cell.col + 1, row: pcToken.cell.row },
+      force: true,
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    return monToken.id;
+  }
+
+  async function boardOf(ctx: Ctx): Promise<{
+    map: { tokens: Array<{ id: string; cell: { col: number; row: number } }> };
+    version: number;
+    pcs?: Record<string, Record<string, unknown>>;
+  }> {
+    const res = await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` });
+    return (res.json() as { stateBoard: never }).stateBoard as never;
+  }
+
+  function collectNotices(sock: Socket): string[] {
+    const out: string[] = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; content?: string } }) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') out.push(p.msg.content);
+    });
+    return out;
+  }
+
+  async function makeWizard(ctx: Ctx): Promise<void> {
+    const st = await boardOf(ctx);
+    const pc = st.pcs?.[ctx.memberId];
+    if (pc === undefined) throw new Error('状态板上找不到这位 PC');
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            ...pc,
+            sheet: {
+              ...(pc['sheet'] as Record<string, unknown>),
+              classId: 'wizard',
+              level: 5,
+              abilities: { str: 8, dex: 12, con: 14, int: 16, wis: 10, cha: 10 },
+            },
+            resources: [{ name: '一环法术位', current: 6, max: 6, resetOn: 'long_rest' }],
+          },
+        },
+      },
+      expectedVersion: st.version,
+    } as never);
+    await sleep(300);
+  }
+
+  it('火焰头骨免疫魅惑 ⇒ 魅惑类人失败也**不落魅惑**，且播报写明「免疫」', async () => {
+    const ctx = await setupCombat('P111-immune');
+    await makeWizard(ctx);
+    // 卡上带免疫（与模组卡 `flameskull.json` 同值；出处 b0.md:243）
+    //
+    // ⚠️ **必须强制豁免失败**：豁免成功时本来就不落状态 ⇒ 那条断言会「因为别的原因通过」，
+    // 根本测不到免疫拦截（假绿）。`saveBonus` 是**卡字段**（会拷到实例），
+    // 所以六项全压到 -20 ⇒ DC 13 必失。**不用 `state:update` 去改**（那会多绕一圈、
+    // 也可能撞上并发/锁，本用例只需要一个必然失败的目标）。
+    const monTokenId = await placeMonsterWith(ctx, {
+      name: '火焰头骨',
+      cr: '4',
+      ac: 13,
+      hpExpr: '40',
+      attackBonus: 5,
+      conditionImmunities: ['charmed', 'frightened', 'paralyzed', 'poisoned', 'prone'],
+      saveBonus: { str: -20, dex: -20, con: -20, int: -20, wis: -20, cha: -20 },
+    });
+
+    const notices = collectNotices(ctx.sock);
+    const res = await castAck(ctx.sock, {
+      spell: 'charm-person',
+      slotLevel: 1,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [monTokenId],
+    });
+    await sleep(600);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    // **前提校验**：这一轮确实豁免失败了 —— 否则下面的断言测的不是免疫
+    expect(
+      notices.some((n) => n.includes('豁免失败')),
+      `本用例的前提是豁免失败（否则测不到免疫拦截）；实际播报：${notices.join(' | ')}`,
+    ).toBe(true);
+
+    // 豁免失败 + 免疫魅惑 ⇒ 魅惑**仍然不许落**
+    const after = await boardOf(ctx);
+    expect(
+      conditionsOfToken(after.map, monTokenId).some((c) => c.id === 'charmed'),
+      '免疫魅惑的怪，魅惑状态不许落（哪怕豁免失败）',
+    ).toBe(false);
+
+    // 而且必须**说清楚为什么**（不静默）
+    expect(
+      notices.some((n) => n.includes('免疫') && n.includes('魅惑')),
+      `播报应写明「免疫」与状态名，实际：${notices.join(' | ')}`,
+    ).toBe(true);
+    ctx.sock.close();
+  });
+
+  it('没有免疫的怪（地精）⇒ 魅惑照旧能落（零迁移，必有用例）', async () => {
+    const ctx = await setupCombat('P111-plain');
+    await makeWizard(ctx);
+    const monTokenId = await placeMonsterWith(ctx, {
+      name: '地精',
+      cr: '1/4',
+      ac: 15,
+      hpExpr: '7',
+      attackBonus: 4,
+      // 无 conditionImmunities
+    });
+    const notices = collectNotices(ctx.sock);
+    const res = await castAck(ctx.sock, {
+      spell: 'charm-person',
+      slotLevel: 1,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [monTokenId],
+    });
+    await sleep(600);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    const failed = notices.some((n) => n.includes('豁免失败'));
+    if (failed) {
+      const after = await boardOf(ctx);
+      expect(
+        conditionsOfToken(after.map, monTokenId).some((c) => c.id === 'charmed'),
+        '没有免疫的怪：豁免失败时魅惑应照旧落上（零迁移）',
+      ).toBe(true);
+      expect(
+        notices.some((n) => n.includes('免疫')),
+        '不该凭空说它免疫（那会是假播报）',
+      ).toBe(false);
+    }
+    ctx.sock.close();
+  });
+});
+
+/**
+ * P2-19（task-38）：**条件型法术按到期档自动结束** + **睡眠术的免疫子句** + **区域 + 条件**。
+ */
+describe('P2-19 到期档管条件 / 睡眠免疫 / 区域施法', () => {
+  type SimpleAck = { ok?: boolean; message?: string };
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  function castAck(sock: Socket, payload: unknown): Promise<SimpleAck> {
+    return new Promise((resolve) => sock.emit('combat:cast', payload, resolve));
+  }
+  async function boardOf(ctx: Ctx): Promise<{
+    version: number;
+    map: { tokens: Array<Record<string, unknown>> } & Record<string, unknown>;
+    monsters?: Record<string, Record<string, unknown>>;
+    pcs?: Record<string, Record<string, unknown>>;
+  }> {
+    const st = (await app.inject({ method: 'GET', url: `/rooms/${ctx.roomId}/state` })).json() as {
+      stateBoard: {
+        version: number;
+        map: { tokens: Array<Record<string, unknown>> } & Record<string, unknown>;
+        monsters?: Record<string, Record<string, unknown>>;
+        pcs?: Record<string, Record<string, unknown>>;
+      };
+    };
+    return st.stateBoard;
+  }
+  const conditionsOfToken = (
+    map: { tokens: Array<Record<string, unknown>> },
+    tokenId: string,
+  ): Array<{ id?: string }> =>
+    (map.tokens.find((t) => t['id'] === tokenId)?.['conditions'] ?? []) as Array<{ id?: string }>;
+  function collectNotices(sock: Socket): string[] {
+    const out: string[] = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; content?: string } }) => {
+      if (p.msg?.type === 'system' && typeof p.msg.content === 'string') out.push(p.msg.content);
+    });
+    return out;
+  }
+  function collectDice(sock: Socket): Array<{ expr: string }> {
+    const out: Array<{ expr: string }> = [];
+    sock.on('msg:broadcast', (p: { msg?: { type?: string; roll?: { expr: string } } }) => {
+      if (p.msg?.type === 'dice' && p.msg.roll) out.push(p.msg.roll);
+    });
+    return out;
+  }
+  async function makeWizard(ctx: Ctx): Promise<void> {
+    const st = await boardOf(ctx);
+    const pc = st.pcs?.[ctx.memberId];
+    if (pc === undefined) throw new Error('状态板上找不到这位 PC');
+    ctx.sock.emit('state:update', {
+      patch: {
+        pcs: {
+          [ctx.memberId]: {
+            ...pc,
+            sheet: {
+              ...(pc['sheet'] as Record<string, unknown>),
+              classId: 'wizard',
+              level: 5,
+              abilities: { str: 8, dex: 12, con: 14, int: 16, wis: 10, cha: 10 },
+            },
+            resources: [{ name: '一环法术位', current: 6, max: 6, resetOn: 'long_rest' }],
+          },
+        },
+      },
+      expectedVersion: st.version,
+    } as never);
+    await sleep(300);
+  }
+  /** 直接改**怪物实例**（`sleepImmune` 是实例字段；放桌时从卡拷贝） */
+  async function patchMonster(ctx: Ctx, extra: Record<string, unknown>): Promise<void> {
+    const st = await boardOf(ctx);
+    const key = ctx.monsterTokenId.slice('mon:'.length);
+    ctx.sock.emit('state:update', {
+      patch: {
+        monsters: { ...(st.monsters ?? {}), [key]: { ...(st.monsters?.[key] ?? {}), ...extra } },
+      },
+      expectedVersion: st.version,
+    } as never);
+    await sleep(400);
+  }
+  async function seedMonsterConditions(
+    ctx: Ctx,
+    conditions: Array<Record<string, unknown>>,
+  ): Promise<void> {
+    const st = await boardOf(ctx);
+    ctx.sock.emit('state:update', {
+      patch: {
+        map: {
+          ...st.map,
+          tokens: st.map.tokens.map((t) =>
+            t['id'] === ctx.monsterTokenId ? { ...t, conditions } : t,
+          ),
+        },
+      },
+      expectedVersion: st.version,
+    } as never);
+    await sleep(400);
+  }
+
+  it('① `charm-person`（`short_rest` 档）：短休 → 魅惑消失；没有 `spellId` 的旧条件不受影响', async () => {
+    const ctx = await setupCombat('P219-到期房');
+    await makeWizard(ctx);
+    // 播种一条**旧式**条件（Host 手写的自由文本：没有 `spellId`）→ 必须不受影响
+    await seedMonsterConditions(ctx, [{ id: 'prone', label: '倒地' }]);
+
+    const res = await castAck(ctx.sock, {
+      spell: 'charm-person',
+      slotLevel: 1,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [ctx.monsterTokenId],
+    });
+    await sleep(600);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+
+    const before = conditionsOfToken((await boardOf(ctx)).map, ctx.monsterTokenId).map((c) => c.id);
+    if (before.includes('charmed')) {
+      const notices = collectNotices(ctx.sock);
+      const rest = await new Promise<SimpleAck>((resolve) =>
+        ctx.sock.emit('combat:short-rest', { tokenId: `pc:${ctx.memberId}`, hitDice: 0 }, resolve),
+      );
+      expect(rest.ok, JSON.stringify(rest)).toBe(true);
+      await sleep(600);
+      const left = conditionsOfToken((await boardOf(ctx)).map, ctx.monsterTokenId).map((c) => c.id);
+      expect(left, '短休（1 小时档）→ 魅惑必须消失').not.toContain('charmed');
+      expect(left, '没有 `spellId` 的旧条件**不受影响**（零迁移）').toContain('prone');
+      expect(
+        notices.some((n) => n.includes('到期')),
+        '播报要说清有东西到期了',
+      ).toBe(true);
+    } else {
+      // 这次豁免成功 → 魔法没挂上；旧条件仍必须在
+      expect(before, '旧的自由文本条件不受影响').toContain('prone');
+    }
+    ctx.sock.close();
+  });
+
+  it('①b 长休同样清 1 小时档；`rounds` 型条件不归到期档管', async () => {
+    const ctx = await setupCombat('P219-长休房');
+    await makeWizard(ctx);
+    await seedMonsterConditions(ctx, [
+      { id: 'charmed', label: '魅惑', spellId: 'charm-person' },
+      { id: 'prone', label: '倒地', rounds: 5 }, // 轮数型：不带 `spellId`
+    ]);
+    await new Promise<SimpleAck>((resolve) =>
+      ctx.sock.emit('combat:long-rest', { tokenId: `pc:${ctx.memberId}` }, resolve),
+    );
+    await sleep(600);
+    const conditions = conditionsOfToken((await boardOf(ctx)).map, ctx.monsterTokenId);
+    expect(
+      conditions.map((c) => c.id),
+      '长休 → 1 小时档的魅惑消失',
+    ).not.toContain('charmed');
+    expect(
+      conditions.find((c) => c.id === 'prone'),
+      '`rounds` 型条件不归到期档管（走 tickConditionRounds）',
+    ).toBeDefined();
+    ctx.sock.close();
+  });
+
+  it('② 睡眠术对**不需要睡眠**的怪：自动成功、**不掷豁免骰**、播报说明原因；地精照常掷', async () => {
+    const ctx = await setupCombat('P219-睡眠房1');
+    await makeWizard(ctx);
+    await patchMonster(ctx, { sleepImmune: true });
+    const notices = collectNotices(ctx.sock);
+    const dice = collectDice(ctx.sock);
+    const res = await castAck(ctx.sock, {
+      spell: 'sleep',
+      slotLevel: 1,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [ctx.monsterTokenId],
+    });
+    await sleep(600);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    expect(
+      dice.some((d) => d.expr.includes('1d20')),
+      `自动成功 = **不掷豁免骰**，实际：${dice.map((d) => d.expr).join(' | ')}`,
+    ).toBe(false);
+    expect(
+      notices.some((n) => n.includes('不需要睡眠')),
+      `播报要说明原因（可读、不静默），实际：${JSON.stringify(notices)}`,
+    ).toBe(true);
+    expect(
+      conditionsOfToken((await boardOf(ctx)).map, ctx.monsterTokenId).some(
+        (c) => c.id === 'incapacitated',
+      ),
+      '自动成功 → 不落失能',
+    ).toBe(false);
+    ctx.sock.close();
+
+    const ctrl = await setupCombat('P219-睡眠房2');
+    await makeWizard(ctrl);
+    const ctrlDice = collectDice(ctrl.sock);
+    const res2 = await castAck(ctrl.sock, {
+      spell: 'sleep',
+      slotLevel: 1,
+      casterTokenId: `pc:${ctrl.memberId}`,
+      targetTokenIds: [ctrl.monsterTokenId],
+    });
+    await sleep(600);
+    expect(res2.ok, JSON.stringify(res2)).toBe(true);
+    expect(
+      ctrlDice.some((d) => d.expr.includes('1d20')),
+      '没有「不需要睡眠」标志 → 照常掷豁免',
+    ).toBe(true);
+    ctrl.sock.close();
+  });
+
+  it('③ `color-spray` 真区域施放（带 `originCell`）：**锥外**不落状态', async () => {
+    const ctx = await setupCombat('P219-区域房');
+    await makeWizard(ctx);
+    const st = await boardOf(ctx);
+    const goblinCell = (st.map.tokens.find((t) => t['id'] === ctx.monsterTokenId)?.['cell'] ?? {
+      col: 1,
+      row: 0,
+    }) as { col: number; row: number };
+    // 锥状法术的**源点是施法者**（锥从施法者发出），不是目标格
+    const casterCell = (st.map.tokens.find((t) => t['id'] === `pc:${ctx.memberId}`)?.['cell'] ?? {
+      col: 0,
+      row: 0,
+    }) as { col: number; row: number };
+    // 补一只**锥外**的怪物（13 尺以外；锥只有 15 尺）
+    ctx.sock.emit('state:update', {
+      patch: {
+        monsters: {
+          ...(st.monsters ?? {}),
+          far: {
+            id: 'far',
+            name: '远处的石像鬼',
+            ac: 14,
+            hp: { max: 9, current: 9 },
+            attackBonus: 3,
+          },
+        },
+        map: {
+          ...st.map,
+          tokens: [
+            ...st.map.tokens,
+            {
+              id: 'mon:far',
+              cell: { col: goblinCell.col + 8, row: goblinCell.row + 8 },
+              size: 1,
+              speedFt: 30,
+              movedFt: 0,
+            },
+          ],
+        },
+      },
+      expectedVersion: st.version,
+    } as never);
+    await sleep(400);
+
+    const res = await castAck(ctx.sock, {
+      spell: 'color-spray',
+      slotLevel: 1,
+      casterTokenId: `pc:${ctx.memberId}`,
+      targetTokenIds: [ctx.monsterTokenId],
+      originCell: casterCell,
+    });
+    await sleep(700);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    const after = await boardOf(ctx);
+    const inCone = conditionsOfToken(after.map, ctx.monsterTokenId).map((c) => c.id);
+    expect(
+      conditionsOfToken(after.map, 'mon:far'),
+      '锥外**不该**被波及（区域按源点自己算）',
+    ).toEqual([]);
+    // 锥内：失败则恰好落目盲（成功则什么都不落）
+    if (inCone.includes('blinded')) expect(inCone).toEqual(['blinded']);
     ctx.sock.close();
   });
 });

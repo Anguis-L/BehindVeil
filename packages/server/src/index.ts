@@ -19,10 +19,12 @@ import { registerLlmConfigRoutes } from './gateway/http/llm-config.js';
 import { registerMetricsRoutes } from './gateway/http/metrics.js';
 import { registerModuleRoutes } from './gateway/http/modules.js';
 import { registerModuleAssetRoutes } from './gateway/http/module-assets.js';
+import { registerNarrativeRoutes } from './gateway/http/narrative.js';
 import { registerPcRoutes } from './gateway/http/pcs.js';
 import { registerMonsterRoutes } from './gateway/http/monsters.js';
 import { registerPcCardRoutes } from './gateway/http/pc-cards.js';
 import { registerDnd2024Routes } from './gateway/http/dnd2024.js';
+import { registerLevelUpRoutes } from './gateway/http/level-up.js';
 import { registerCombatToolsRoutes } from './gateway/http/combat-tools.js';
 import { registerCombatRecoveryRoutes } from './gateway/http/combat-recovery.js';
 import { registerCombatFallRoutes } from './gateway/http/combat-fall.js';
@@ -197,6 +199,8 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   registerMonsterRoutes(app, { layout, adminToken: cfg.adminToken });
   registerPcCardRoutes(app, { layout, adminToken: cfg.adminToken });
   registerDnd2024Routes(app, { layout, adminToken: cfg.adminToken });
+  // 升级写路径（M25 / P0-2）：Host 把等级真的加上去（等级/熟练/生命值/法术位服务端算）
+  registerLevelUpRoutes(app, { layout, adminToken: cfg.adminToken });
   // 战斗工具（M19 续作）：遭遇构建评估 + 怪群结算，纯计算端点
   registerCombatToolsRoutes(app, { adminToken: cfg.adminToken });
   // 稳定恢复（M21）：Host 手动触发「稳定角色 1d4 小时后 HP=1」，无定时器
@@ -204,6 +208,8 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Fast
   // 坠落（M22）：Host 声明落差 → Nd6 伤害 + 倒地（地图无高度模型，落差由人裁）
   registerCombatFallRoutes(app, { layout, adminToken: cfg.adminToken });
   registerModuleRoutes(app, { layout, adminToken: cfg.adminToken });
+  // 叙事进度（J6）：玩家侧只回幕/节点标题（剧透在服务端裁掉），KP 侧走管理面拿全量树
+  registerNarrativeRoutes(app, { layout, adminToken: cfg.adminToken });
   // 模组美术素材（只读）：地图与角色卡随模组包分发，图册页从这里取
   registerModuleAssetRoutes(app, { layout });
   registerExportRoutes(app, { layout, adminToken: cfg.adminToken });

@@ -39,6 +39,7 @@ const cls = (over: Partial<ClassDefinition> = {}): ClassDefinition => ({
     features: [],
     resources: [],
   })),
+  resourceLabels: [],
   source: '',
   ...over,
 });

@@ -101,7 +101,97 @@ describe('LMoP 模组包（examples/modules/lost-mine-of-phandelver-5e）', () =
       expect(all.includes(kw), `世界书缺 ${kw}`).toBe(true);
     }
     const kpOnly = book.entries.filter((e) => e.extensions?.kpOnly === true).length;
-    expect(kpOnly, 'kpOnly 条目（不在玩家可见输出里泄露真相）').toBeGreaterThan(20);
+    expect(kpOnly, 'kpOnly 条目（不在玩家可见输出里泄露真相）').toBeGreaterThan(0);
+  });
+
+  /**
+   * 世界书的**预算结构**（2026-10-31 修复的验收）。
+   *
+   * 修的是什么：`scan.ts:81` 里 kpOnly 条目是**恒命中**（不看关键词），所以每条 kpOnly
+   * 都是「无论玩家说什么都要进 prompt」的固定成本。旧版 33 条里有 27 条 kpOnly，
+   * 合计 6392 token，而默认预算是 2000 → S4 按 weight 装入后只有 7 条进得去，
+   * **uid6 起的 27 条（玻璃手杖/黑蜘蛛/鸦爪堡/雷树镇/潮音洞穴/全部 NPC/升级/陷阱/
+   * 野外表）永远进不了 prompt**。这不是「内容少」，是「内容被自己的结构挤掉了」。
+   *
+   * 所以这条测试钉的不是「kpOnly 越多越好」（旧断言 `>20` 恰恰把缺陷写成了规格），
+   * 而是：恒命中成本必须给关键词/幕召回留出足够空间。
+   */
+  it('世界书预算结构：kpOnly 与 constant 是固定成本，必须给召回留空间', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const raw = await readFile(join(EXAMPLES, 'modules', MODULE_ID, 'worldbook.json'), 'utf8');
+    const book = JSON.parse(raw) as {
+      entries: Array<{
+        uid: number;
+        content: string;
+        constant: boolean;
+        weight: number;
+        order: number;
+        extensions?: { kpOnly?: boolean; acts?: string[] };
+      }>;
+    };
+    const entries = book.entries;
+
+    /** 与 pipeline/tokenizer.ts 同一套启发式（CJK≈1 token/字，ASCII≈4 字符/token） */
+    const tokens = (text: string): number => {
+      let ascii = 0;
+      let cjk = 0;
+      let other = 0;
+      for (const ch of text) {
+        const cp = ch.codePointAt(0);
+        if (cp === undefined) {
+          other += 1;
+          continue;
+        }
+        if (cp < 0x80) ascii += 1;
+        else if (
+          (cp >= 0x3000 && cp <= 0x303f) ||
+          (cp >= 0x3040 && cp <= 0x30ff) ||
+          (cp >= 0x3400 && cp <= 0x4dbf) ||
+          (cp >= 0x4e00 && cp <= 0x9fff) ||
+          (cp >= 0xac00 && cp <= 0xd7af) ||
+          (cp >= 0xf900 && cp <= 0xfaff) ||
+          (cp >= 0xff00 && cp <= 0xffef) ||
+          cp >= 0x20000
+        )
+          cjk += 1;
+        else other += 1;
+      }
+      return Math.ceil(ascii / 4) + cjk + other;
+    };
+
+    // ① 体量：80 条量级的模组才撑得起五幕（旧版 33 条）
+    expect(entries.length, '世界书条目数应达 60–90 条量级').toBeGreaterThanOrEqual(60);
+
+    // ② kpOnly 收敛：恒命中的真相条目必须少而精
+    const kpOnly = entries.filter((e) => e.extensions?.kpOnly === true);
+    expect(kpOnly.length, 'kpOnly ≤6（每条都是固定成本）').toBeLessThanOrEqual(6);
+
+    // ③ constant 只留开场一条
+    expect(entries.filter((e) => e.constant === true).length, 'constant 只留 1 条').toBe(1);
+
+    // ④ 固定成本占默认预算（3000）的比例：留 40% 以上给召回
+    const always = entries.filter((e) => e.constant === true || e.extensions?.kpOnly === true);
+    const fixedTokens = always.reduce((sum, e) => sum + tokens(e.content), 0);
+    expect(fixedTokens, '恒命中合计应 ≤ 默认预算的 60%').toBeLessThanOrEqual(1800);
+
+    // ⑤ 直接模拟 S4：默认预算下至少要能装进 12 条（旧版只能装 7 条）
+    const sorted = [...entries].sort((a, b) => b.weight - a.weight || a.order - b.order);
+    let used = 0;
+    let included = 0;
+    for (const e of sorted) {
+      const cost = tokens(e.content);
+      if (used + cost <= 3000) {
+        included += 1;
+        used += cost;
+      }
+    }
+    expect(included, '默认预算 3000 下应能装入 ≥12 条').toBeGreaterThanOrEqual(12);
+
+    // ⑥ 大部分条目走关键词/幕召回，而不是靠恒命中
+    const actBound = entries.filter((e) => (e.extensions?.acts?.length ?? 0) > 0);
+    expect(actBound.length, '带 acts 的条目应占多数（地点型靠幕召回）').toBeGreaterThanOrEqual(
+      Math.floor(entries.length * 0.5),
+    );
   });
 
   it('init-state 有开场场景与引导', async () => {
@@ -128,7 +218,13 @@ describe('LMoP 模组包（examples/modules/lost-mine-of-phandelver-5e）', () =
       { acts?: unknown[]; beats?: unknown[]; duties?: unknown[]; opening?: string } | undefined;
     expect(narrative, 'LMoP 卡应携带 extensions.aidle.narrative').toBeDefined();
     expect(narrative?.acts?.length, '四幕').toBe(4);
-    expect(narrative?.beats?.length ?? 0, '至少 10 个节点').toBeGreaterThanOrEqual(10);
+    // 门槛从 10 提到 20（2026-10-31）：13 个节点里「一条 beat 管一整个地城」，
+    // 第三幕 3 条要覆盖阿加莎/老枭井/雷树镇 13 区/翼龙岩/鸦爪堡 14 区五个地点群，
+    // 必然退化成念资料。现在 25 条（4/8/9/4），每个区域群有自己的节点。
+    expect(
+      narrative?.beats?.length ?? 0,
+      '至少 20 个节点（旧版 13 条覆盖不到 67 个区域）',
+    ).toBeGreaterThanOrEqual(20);
     expect(narrative?.duties?.length ?? 0).toBeGreaterThan(0);
     expect((narrative?.opening ?? '').length, '开场引导').toBeGreaterThan(50);
   });

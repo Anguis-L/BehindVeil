@@ -6,7 +6,22 @@
   "hpExpr": "3d8+3",
   "attackBonus": 4,
   "damageExpr": "1d6+2",
-  "notes": "镇上横行的打手，爱以多欺少",
+  "damageType": "piercing",
+  "speedFt": 30,
+  "attacksPerTurn": 2,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 2,
+  "notes": "镇上横行的打手，爱以多欺少。多重攻击：两次短剑 +4 各 1d6+2 穿刺。威吓 +2；无特殊能力。",
   "source": "SRD 5.1 / 5e 图鉴数值",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "humanoid",
+  "saveBonus": {
+    "str": 0,
+    "dex": 2,
+    "con": 1,
+    "int": -1,
+    "wis": -1,
+    "cha": 0
+  }
 }

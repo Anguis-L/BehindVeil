@@ -4,6 +4,7 @@ import {
   InitStateSchema,
   ModuleManifestSchema,
   WorldBookSchema,
+  readCardExtensions,
   type CharacterCardV3,
   type InitState,
   type ModuleInfo,
@@ -17,6 +18,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JsonStore } from '../../adapters/storage/json-store.js';
 import type { DataLayout } from '../../adapters/storage/layout.js';
+import { skillValidationErrorOfSheet } from '../rulebook/dnd5e.js';
+import { narrativeAdviseCheckErrorOf } from './narrative-consistency.js';
 import { listRoomFiles } from '../session/rooms.js';
 import { readSession } from '../session/sessions.js';
 
@@ -96,6 +99,36 @@ export async function loadModule(layout: DataLayout, dirName: string): Promise<L
       ok: false,
       reason: 'entry',
       message: `KP 卡（${manifest.data.entry.kpCard}）无法解析`,
+    };
+  }
+  /**
+   * 模组包里若带玩家卡数值（`extensions.aidle.pcSheet`），其中的**技能名**同样要被引擎认识
+   * （M25 / P0-10）：模块作者写「戏法」这种不存在的名字，过去会在声明到桌上时变成
+   * 「没有这个熟练项」的**静默失效**。装载时就拒，并把可读原因回给 Host。
+   */
+  const modulePcSheet = readCardExtensions(kpCard.data).pcSheet;
+  const moduleSheetError =
+    modulePcSheet === null ? null : skillValidationErrorOfSheet(modulePcSheet);
+  if (moduleSheetError !== null) {
+    return {
+      ok: false,
+      reason: 'entry',
+      message: `KP 卡里的玩家卡数值不可用：${moduleSheetError}`,
+    };
+  }
+  /**
+   * **叙事引导的字段自洽**（P3-1）：`adviseCheck` 必须与 `checkHints.length > 0` 一致。
+   *
+   * 为什么在加载期（与上面技能名校验并排）：**同一类「KP 卡内容不可用 ⇒ 装载时就拒」**，
+   * 判据只出现一次。为什么需要：`adviseCheck` 是冗余旧字段（引擎只读 `checkHints`），
+   * 漂了就会变成一句**说错话的注释**（详见 `narrative-consistency.ts` 的注释）。
+   */
+  const narrativeError = narrativeAdviseCheckErrorOf(readCardExtensions(kpCard.data).narrative);
+  if (narrativeError !== null) {
+    return {
+      ok: false,
+      reason: 'entry',
+      message: `叙事引导不自洽：${narrativeError}`,
     };
   }
   const worldBookRaw = await readJsonFile(join(dir, manifest.data.entry.worldBook));

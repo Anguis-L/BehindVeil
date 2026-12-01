@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { makeRequireAdmin } from './admin-gate.js';
 import { z } from 'zod';
 import {
   ABILITY_KEYS,
@@ -79,16 +80,7 @@ export interface Dnd2024RouteDeps {
 export function registerDnd2024Routes(app: FastifyInstance, deps: Dnd2024RouteDeps): void {
   const { layout, adminToken } = deps;
 
-  const requireAdmin = async (
-    req: { headers: Record<string, unknown> },
-    reply: { code(statusCode: number): { send(payload: unknown): unknown } },
-  ): Promise<unknown> => {
-    if (adminToken === undefined) return undefined;
-    if (req.headers['x-admin-token'] !== adminToken) {
-      return reply.code(401).send({ code: 'E-RULE-01', message: '管理面需要 X-Admin-Token 令牌' });
-    }
-    return undefined;
-  };
+  const requireAdmin = makeRequireAdmin(adminToken);
 
   /** 职业一览（前端选择器用，只给摘要） */
   app.get('/dnd2024/classes', { preHandler: requireAdmin }, async () => {

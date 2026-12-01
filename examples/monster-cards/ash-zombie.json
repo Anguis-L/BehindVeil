@@ -6,7 +6,25 @@
   "hpExpr": "3d8+9",
   "attackBonus": 3,
   "damageExpr": "1d6+1",
-  "notes": "行动迟缓但打不死，见光会扑",
+  "damageType": "bludgeoning",
+  "speedFt": 20,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": -2,
+  "immunities": ["poison"],
+  "notes": "行动迟缓但打不死，见光会扑。挥击 +3 1d6+1 钝击。不死坚韧（降到 0 HP 时 DC 5+所受伤害 体质豁免，成功留 1，光耀/重击除外）；**灰烬喷散**（首次受伤时周围 5 尺 DC 10 体质，失败则攻击/豁免/属性检定劣势 1 分钟）；免疫毒素、状态免疫中毒；黑暗视觉 60；速度 20。",
   "source": "SRD 5.1 / 5e 图鉴数值",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "undead",
+  "sleepImmune": true,
+  "saveBonus": {
+    "str": 1,
+    "dex": -2,
+    "con": 3,
+    "int": -4,
+    "wis": 0,
+    "cha": -3
+  },
+  "conditionImmunities": ["poisoned"]
 }

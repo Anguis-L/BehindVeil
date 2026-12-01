@@ -3,11 +3,13 @@ import { join } from 'node:path';
 import {
   MonsterCardSchema,
   MonsterCardInputSchema,
+  type MonsterAction,
   type MonsterCard,
   type Monster,
   type MonsterCardInput,
 } from '@behindveil/shared';
 import type { DataLayout } from '../../adapters/storage/layout.js';
+import { listModules } from '../module/library.js';
 import { rollDice } from '../dice/evaluator.js';
 import { createCsprngRandom, type RandomSource } from '../dice/random.js';
 
@@ -98,6 +100,125 @@ export async function listMonsterCards(layout: DataLayout): Promise<MonsterCard[
   return cards.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
 }
 
+// ---- 模组自带怪物卡 + 全局卡库的「有效视图」（M25 / P2-5）----
+
+/**
+ * 模组包内的卡目录（可选目录）。
+ *
+ * 为什么要有这一层（2026-10-31 实测）：`data/` 在 `.gitignore` 里——**运行期卡库不入库**，
+ * 而模组包与世界书/战斗图/初始状态不同，**从来不带怪物卡**。于是「全新部署只放一份模组包」
+ * 时卡库为 0 张，Host 打开战术地图看到「卡库还没有怪物卡片」——第一幕的地精、第三幕的毒牙、
+ * 第四幕的全部遭遇都开不了。本机之所以能玩，只因为 `data/monster-cards/` 是历轮试跑攒的。
+ */
+function moduleCardsDir(layout: DataLayout, moduleId: string): string {
+  return join(layout.modulesDir, moduleId, 'monster-cards');
+}
+
+/**
+ * 只读载入某个模组自带的怪物卡。
+ *
+ * **一律不抛错**（与 `readEffectiveWorldBook` 的「模块加载失败退回」同口径）：
+ * - 目录不存在 = 可选目录的正常形态 → 空数组；
+ * - 单张卡 JSON 坏 / schema 不过 → 跳过该张，其余照常。
+ */
+async function readModuleMonsterCards(
+  layout: DataLayout,
+  moduleId: string,
+): Promise<MonsterCard[]> {
+  if (!isValidMonsterCardId(moduleId)) return [];
+  const dir = moduleCardsDir(layout, moduleId);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  const out: MonsterCard[] = [];
+  for (const name of names.sort()) {
+    if (!name.endsWith('.json')) continue;
+    const id = name.slice(0, -'.json'.length);
+    if (!isValidMonsterCardId(id)) continue;
+    try {
+      const parsed = MonsterCardSchema.safeParse(
+        JSON.parse(await readFile(join(dir, name), 'utf8')),
+      );
+      if (parsed.success) out.push(parsed.data);
+    } catch {
+      // 坏卡跳过，不拖垮整个卡库
+    }
+  }
+  return out;
+}
+
+/**
+ * 有效视图里参与合并的模组 id（**确定性**，不是「随便取一个」）。
+ *
+ * - 传了 `moduleRef` → 只并这一个（收窄）；
+ * - 没传 → **全部已装载模组**，按 moduleId **字典序**排列。
+ *
+ * 为什么缺省是「全部」而不是「只有全局」：模组卡是**分发默认值**，缺省若只给全局，
+ * 全新部署下 UI 必须记得传 `moduleRef` 才能看到卡——漏一个调用点，Host 又看到
+ * 「卡库还没有怪物卡片」，而且这次连报错都没有（本仓四个静默失败全是
+ * 「A 层改了、B 层没跟上」这一种病）。缺省的代价是装多个模组时列表变长（噪声），
+ * 但那是**可用**的代价，不是坏掉的代价。
+ */
+async function effectiveModuleIds(
+  layout: DataLayout,
+  moduleRef: string | undefined,
+): Promise<string[]> {
+  if (moduleRef !== undefined && moduleRef !== '') {
+    return isValidMonsterCardId(moduleRef) ? [moduleRef] : [];
+  }
+  const modules = await listModules(layout).catch(() => []);
+  return modules
+    .map((m) => m.id)
+    .filter((id) => isValidMonsterCardId(id))
+    .sort();
+}
+
+/**
+ * 全局卡库 ∪ 模组自带卡的**有效视图**（Host 的卡库列表与放怪解析共用这一个函数）。
+ *
+ * 合并口径（**沿世界书的有效视图，不新造一套**）：
+ * - **同 `cardId` → 全局层（可写层）赢**。全局卡库是 Host 改过的本地版本，模组层是
+ *   可分发默认值；为自家桌改过的「地精」不能在模组重新同步时被顶掉（与
+ *   `readEffectiveWorldBook` 里「房间层覆盖模组层」同构）；
+ * - 模组之间同 id → **moduleId 字典序靠前者**赢（确定性，不依赖磁盘返回顺序）；
+ * - 其余按 id 排序返回（列表稳定可测）。
+ */
+export async function readEffectiveMonsterCards(
+  layout: DataLayout,
+  moduleRef?: string,
+): Promise<MonsterCard[]> {
+  const merged = new Map<string, MonsterCard>();
+  for (const card of await listMonsterCards(layout)) merged.set(card.id, card);
+  for (const moduleId of await effectiveModuleIds(layout, moduleRef)) {
+    for (const card of await readModuleMonsterCards(layout, moduleId)) {
+      // 全局已占 → 不动；模组间先到者（字典序靠前）赢
+      if (!merged.has(card.id)) merged.set(card.id, card);
+    }
+  }
+  return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
+ * 单张卡的解析入口——**`POST /rooms/:id/monsters` 与列表共用同一口径**，
+ * 所以「列表里看得见的，就一定放得下」，不会出现「看得见、点不了/404」。
+ */
+export async function findEffectiveMonsterCard(
+  layout: DataLayout,
+  moduleRef: string | undefined,
+  cardId: string,
+): Promise<MonsterCard | null> {
+  const global = await readMonsterCard(layout, cardId);
+  if (global !== null) return global;
+  for (const moduleId of await effectiveModuleIds(layout, moduleRef)) {
+    const found = (await readModuleMonsterCards(layout, moduleId)).find((c) => c.id === cardId);
+    if (found !== undefined) return found;
+  }
+  return null;
+}
+
 export async function deleteMonsterCard(layout: DataLayout, id: string): Promise<boolean> {
   if (!isValidMonsterCardId(id)) return false;
   try {
@@ -126,10 +247,19 @@ type CopiedCardFields = Partial<
     | 'size'
     | 'initiativeBonus'
     | 'resistances'
+    | 'nonmagicalResistances'
     | 'immunities'
     | 'vulnerabilities'
     | 'ranged'
     | 'spells'
+    | 'actions'
+    | 'type'
+    | 'sleepImmune'
+    // 豁免加值（P1-10）：与 `sleepImmune` 同理——**必须在白名单里**，
+    // 否则卡上填了也传不到实例 ⇒ 结算仍按 +0（「能力建好但路没修」✗）
+    | 'saveBonus'
+    // 状态免疫（P1-11）：同理——漏了它，卡上的「免疫魅惑」永远拦不住状态
+    | 'conditionImmunities'
     | 'notes'
   >
 >;
@@ -150,6 +280,38 @@ type CopiedCardFields = Partial<
  *    一层就够。不拷引用的话，同卡多只实例会与卡本身共用同一个数组/对象，
  *    任何一处 `push` / 改属性都会污染全部实例（T-M22-06）。
  */
+/**
+ * 特殊动作的**深拷贝**（M25 / P1-1）。
+ *
+ * 为什么不能像 `resistances` 那样一层浅拷：`actions` 是**对象数组**，里面还嵌着
+ * `area` / `save` / `damage` / `condition` / `rider.save`，射线还有 `rays[].*`。
+ * 浅拷会让同卡放出的两只怪共用同一份嵌套对象——任何一处改写（Host 修正 DC、
+ * 引擎补状态）都会污染全部实例与卡本身（T-M22-06 那类污染）。
+ */
+function copyAction(action: MonsterAction): MonsterAction {
+  return {
+    ...action,
+    ...(action.area !== undefined ? { area: { ...action.area } } : {}),
+    ...(action.save !== undefined ? { save: { ...action.save } } : {}),
+    ...(action.damage !== undefined ? { damage: { ...action.damage } } : {}),
+    ...(action.condition !== undefined ? { condition: { ...action.condition } } : {}),
+    ...(action.rider !== undefined
+      ? { rider: { effect: action.rider.effect, save: { ...action.rider.save } } }
+      : {}),
+    ...(action.recharge !== undefined ? { recharge: { ...action.recharge } } : {}),
+    ...(action.rays !== undefined
+      ? {
+          rays: action.rays.map((ray) => ({
+            ...ray,
+            save: { ...ray.save },
+            ...(ray.damage !== undefined ? { damage: { ...ray.damage } } : {}),
+            ...(ray.condition !== undefined ? { condition: { ...ray.condition } } : {}),
+          })),
+        }
+      : {}),
+  };
+}
+
 function copyCardFields(card: MonsterCard): CopiedCardFields {
   return {
     ...(card.damageExpr !== undefined ? { damageExpr: card.damageExpr } : {}),
@@ -161,12 +323,33 @@ function copyCardFields(card: MonsterCard): CopiedCardFields {
     ...(card.size !== undefined ? { size: card.size } : {}),
     ...(card.initiativeBonus !== undefined ? { initiativeBonus: card.initiativeBonus } : {}),
     ...(card.resistances !== undefined ? { resistances: [...card.resistances] } : {}),
+    // 「只对非魔法攻击生效」的抗性（M25 / P1-2）：同样是纯 DamageType[]，浅拷一层即可
+    ...(card.nonmagicalResistances !== undefined
+      ? { nonmagicalResistances: [...card.nonmagicalResistances] }
+      : {}),
     ...(card.immunities !== undefined ? { immunities: [...card.immunities] } : {}),
     ...(card.vulnerabilities !== undefined ? { vulnerabilities: [...card.vulnerabilities] } : {}),
     ...(card.ranged !== undefined ? { ranged: { ...card.ranged } } : {}),
     // 法术 id 列表必须浅拷贝：同卡多只实例共用同一个数组，
     // 任何一处改动都会污染全部实例（与 resistances 同一口径）
     ...(card.spells !== undefined ? { spells: [...card.spells] } : {}),
+    // 特殊动作：对象数组，必须**逐层**拷（见 copyAction 注释）
+    ...(card.actions !== undefined ? { actions: card.actions.map(copyAction) } : {}),
+    // 生物类型（M25 / P2-2）：字符串，浅拷即可。它是「光明使者对亡灵」「龙卫对龙吐息」
+    // 两项效果的判定输入，**实例上必须读得到**，所以必须进白名单
+    ...(card.type !== undefined ? { type: card.type } : {}),
+    // 「不需要睡眠」（P2-19）——睡眠术的免疫子句判据。布尔，浅拷即可；
+    // **必须在白名单里**，否则卡上填了也传不到实例，等于「能力建好但路没修」
+    ...(card.sleepImmune !== undefined ? { sleepImmune: card.sleepImmune } : {}),
+    // 豁免加值（P1-10）：对象，**必须浅拷一层**（同 `ranged`/`resistances` 口径）——
+    // 同卡多只实例共用一个对象的话，任何一处改动会污染全部实例
+    ...(card.saveBonus !== undefined ? { saveBonus: { ...card.saveBonus } } : {}),
+    // 状态免疫（P1-11）：**数组必须浅拷**（同 `spells`/`immunities` 口径）——
+    // 同卡多只实例共用同一个数组，任何一处改动会污染全部实例。
+    // **必须在白名单里**，否则卡上填了也传不到实例 ⇒ 免疫拦截永远不生效（「能力建好但路没修」✗）
+    ...(card.conditionImmunities !== undefined
+      ? { conditionImmunities: [...card.conditionImmunities] }
+      : {}),
     ...(card.notes !== undefined ? { notes: card.notes } : {}),
   };
 }

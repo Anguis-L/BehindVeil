@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { ENCOUNTER_DIFFICULTY_LABELS } from '@behindveil/shared';
 import type { EncounterDifficulty, MobMode } from '@behindveil/shared';
+import { readAdminToken } from '../admin-token';
 import { useSessionStore } from '../stores/session';
 import {
   assessEncounterRequest,
@@ -69,7 +70,7 @@ async function assess(): Promise<void> {
   try {
     const res = await fetchEncounterAssessment(
       assessEncounterRequest(levels, difficulty.value, parseMonsterDrafts(monsterDrafts.value)),
-      { adminToken: store.adminToken },
+      { adminToken: readAdminToken() },
     );
     if (!res.ok || res.data === undefined) {
       encounterError.value = res.message ?? '遭遇评估失败';
@@ -106,7 +107,7 @@ async function resolveMob(): Promise<void> {
         mode: mobMode.value,
         damageExpr: damageExpr.value,
       }),
-      { adminToken: store.adminToken },
+      { adminToken: readAdminToken() },
     );
     if (!res.ok || res.data === undefined) {
       mobError.value = res.message ?? '怪群结算失败';

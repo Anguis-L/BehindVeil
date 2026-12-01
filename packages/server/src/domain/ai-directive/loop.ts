@@ -71,9 +71,9 @@ export const FEW_SHOT_EXAMPLES = [
   '```aidle',
   '{"op": "check", "target": "pc:alice", "skill": "察觉", "difficulty": "normal", "label": "翻查书桌"}',
   '```',
-  '攻击——用 check 加 kind:attack，dc 填目标护甲（没有 op:"attack" 这种写法）：',
+  '攻击——用 check 加 kind:attack，并给 defender（**挨打者**；target 是出手者；**没有 op:"attack" 这种写法**）；不要给 dc，目标值由服务端取目标 AC：',
   '```aidle',
-  '{"op": "check", "target": "pc:alice", "skill": "力量", "kind": "attack", "dc": 15, "label": "劈向地精"}',
+  '{"op": "check", "target": "pc:alice", "skill": "力量", "kind": "attack", "defender": "mon:goblin-1", "label": "劈向地精"}',
   '```',
   '造成伤害——面值由服务端掷骰，不要自己写数值：',
   '```aidle',
@@ -166,6 +166,11 @@ export interface AiTurnPorts {
    * 由 note 告知 KP 未写入。
    */
   applyNarrativeEffect?(input: NarrativeEffectInput): Promise<NarrativeEffectOutcome>;
+  /**
+   * **用掉一次性法术效果**（神导术/抵抗术，P2-12）：落板清除 + 播报「已用于本次检定」。
+   * 由 gateway 实现（它才有落板与播报通道）；**清了必须播**——否则就是静默失败的另一面。
+   */
+  consumeSpellEffect?(tokenId: string): Promise<void>;
   /** 组装当前 prompt：读盘消息 → 管线 → LlmMessage[]（每请求重建，回注自动入上下文） */
   buildMessages(): Promise<LlmMessage[]>;
   /** 持久化 + 广播 DiceMsg（房间串行队列内，TDD §5.4） */
@@ -247,12 +252,30 @@ export async function runAiTurn(
       ports.emitNarrationDelta(triggerSeq, chunk);
       emitted = end;
     };
-    /** 广播到下一个安全点：块外已完成行可发；未完成行去掉缩进后仍是 ```aidle 前缀的，可能是开栅栏雏形，保守等行完 */
+    /**
+     * 广播到下一个安全点：
+     * - 块外已完成行可发；
+     * - 末行未完成、去掉缩进后仍是 ```aidle 前缀的 ⇒ 可能是开栅栏雏形，保守等行完；
+     * - **末行已完成、但它是「整行 ```」⇒ 也可能是开栅栏雏形**（真实模型常把
+     *   `aidle` 写在下一行，见 scan.ts 的 pendingOpenFence）⇒ 同样先扣住，
+     *   否则那个 ``` 会先被广播出去、再也收不回来（handle() 的 emitTo 只前进不后退）。
+     */
     const flushSafeTail = (): void => {
       if (scanner.isInBlock) return;
       const nl = fullText.lastIndexOf('\n');
       const pending = fullText.slice(nl + 1);
-      if (!'```aidle'.startsWith(pending.trimStart())) {
+      const pendingTrim = pending.trimStart();
+
+      // 先判「整行 ```」：末行已完成（pending 为空/空白）且上一条完整行是裸 ```
+      if (pendingTrim === '') {
+        const prevNl = fullText.lastIndexOf('\n', nl - 1);
+        const lastLine = fullText.slice(prevNl + 1, nl);
+        if (lastLine.trim() === '```') {
+          emitTo(prevNl + 1);
+          return;
+        }
+      }
+      if (!'```aidle'.startsWith(pendingTrim)) {
         emitTo(fullText.length);
         return;
       }
@@ -287,6 +310,8 @@ export async function runAiTurn(
             roster: ports.roster,
             // 怪物发起攻击时用它的攻击加值（target=mon:<id>）
             ...(boardNow?.monsters !== undefined ? { monsters: boardNow.monsters } : {}),
+            // P2-12：附加骰（神导术 `+1d4` / 灾祸术 `-1d4`）的唯一读取口径要板
+            ...(boardNow !== undefined ? { board: boardNow } : {}),
             rulebook: ports.rulebook,
             random: ports.random,
           });
@@ -300,7 +325,26 @@ export async function runAiTurn(
             executedHere += 1;
             const text = directiveResultText(ev.directive, result.roll, result.pcName);
             effects.push(ports.emitDice(result.roll));
-            effects.push(ports.emitDirectiveResult(text));
+            /**
+             * P0-13：判定说明（如「攻击的目标值取目标 AC，KP 给的 dc 未采用」）拼进同一条
+             * 回注文案 —— **玩家看得见**，不静默。
+             */
+            effects.push(
+              ports.emitDirectiveResult(
+                result.notes !== undefined && result.notes.length > 0
+                  ? `${text}；${result.notes.join('；')}`
+                  : text,
+              ),
+            );
+            /**
+             * P2-12：一次性效果（神导术/抵抗术）**在结算方真的清掉**，不是「标记一下」。
+             * 清掉的同时由该端口**播报**「…的 +1d4 已用于本次检定」——清了却不告诉玩家，
+             * 下一次检定没加成时玩家会以为引擎坏了（静默失败的另一面）。
+             */
+            const consume = ports.consumeSpellEffect;
+            if (consume !== undefined && result.useSpellEffectTokenId !== undefined) {
+              effects.push(consume(result.useSpellEffectTokenId));
+            }
           }
         } else if (ev.directive.op === 'narrative') {
           // 叙事状态（M14 / T-M14-05）：scene/facts/beatId——**完全不掷骰、不产生数值**，

@@ -8,6 +8,7 @@ import {
   type DamageType,
 } from '@behindveil/shared';
 import { effectsOf, exhaustionPenalty } from './conditions.js';
+import { joinBonusExpr } from './bonus-expr.js';
 
 /**
  * 攻击判定与伤害结算（M19）。
@@ -47,10 +48,29 @@ export interface AttackInput {
   distanceFt: number;
   /** 攻击者触及范围（尺） */
   reachFt: number;
+  /**
+   * **近战武器**攻击的触及校验开关（P0-12）。
+   *
+   * ⚠️ 刻意**不**用 `reachFt` 当判据：`reachFt` 在法术攻击里另有语义——
+   * `cast.ts` 传 `reachFt: 5` 只服务「麻痹/昏迷目标 5 尺内命中自动重击」，**与射程无关**。
+   * 实测 `data/dnd2024/spells/mechanics.json` 有 **22 种 `attackKind: 'melee'` 的法术**，
+   * 其中 `thorn-whip` / `grasping-vine` / `steel-wind-strike` 是 **30 尺的近战法术攻击** ✓
+   * ⇒ 若拿 `reachFt` 判「够不够得着」，这 22 种会被整片误杀 ✗（同一个字段两套语义的病）。
+   *
+   * 传 `true` = 「这次近战武器攻击必须在此触及内」；**缺省 = 不做此项校验**
+   * （与 `environment` 同一惯例：未传时输出与旧实现逐字段一致 ✓，法术与旧调用方零影响 ✓）。
+   */
+  enforceMeleeReach?: boolean;
   /** 远程攻击的射程（尺）；近战不传 */
   ranged?: { normalFt: number; longFt: number };
   /** 攻击者 5 尺内是否有「能看到它且未失能」的敌人（远程近身劣势） */
   enemyWithin5ft?: boolean;
+  /**
+   * 攻击检定的**附加骰式**（祝福术 `1d4`，M25 / P2-10）：作为一条**独立骰**并入骰式，
+   * 不进 `attackBonus`——原文是「每次攻击都多掷一颗 d4」，掷的是骰不是加值。
+   * 缺省（不传）时输出与旧实现逐字段一致。
+   */
+  bonusExpr?: string;
 }
 
 /** 优势与劣势同时存在 → 抵消为普通（规则书「优劣不叠加」） */
@@ -108,6 +128,30 @@ export function planAttack(input: AttackInput): AttackPlan {
       rangedDisadvantage = true;
       reasons.push('近身短打（5 尺内有敌人）');
     }
+  }
+
+  // ②′ 近战触及（P0-12）：**只对声明了 `enforceMeleeReach` 的近战武器攻击**。
+  //
+  // 现场：PC 拿战锤（近战 5 尺）在 140 尺外点「攻击」，引擎照常掷骰并扣掉动作 ✗ ——
+  // 因为 `distanceFt` 与 `reachFt` 都在手上，却没有任何一处比较它们来决定「够不够得着」。
+  // 远程早有 ② 那条通道；缺的正是**近战这一支**。
+  //
+  // 为什么不直接写 `input.ranged === undefined`：法术的近战攻击也满足这一点，
+  // 而它们的 `reachFt` 语义是「自动重击半径」而非射程（见 `enforceMeleeReach` 注释）。
+  // ⇒ 必须由调用方显式声明「这是近战武器攻击」。
+  if (
+    input.enforceMeleeReach === true &&
+    input.ranged === undefined &&
+    input.distanceFt > input.reachFt
+  ) {
+    return {
+      blocked: `目标在 ${input.distanceFt} 尺外，超出触及范围（${input.reachFt} 尺）`,
+      expr: '1d20',
+      effectiveAc: input.defender.ac + coverBonus,
+      mode: 'normal',
+      reasons: [],
+      autoCritical: false,
+    };
   }
 
   // ③ 攻击者侧的优势/劣势
@@ -188,7 +232,7 @@ export function planAttack(input: AttackInput): AttackPlan {
     effectiveBonus === 0 ? '' : effectiveBonus > 0 ? `+${effectiveBonus}` : `${effectiveBonus}`;
 
   return {
-    expr: `1d20${bonusText}>=${effectiveAc}${suffix}`,
+    expr: `${joinBonusExpr(`1d20${bonusText}`, input.bonusExpr)}>=${effectiveAc}${suffix}`,
     effectiveAc,
     mode,
     reasons,
@@ -222,12 +266,44 @@ export interface DamageRulesInput {
   resistAll?: boolean;
   /** 目标当前临时生命值 */
   tempHp?: number;
+  /**
+   * 这次伤害是否来自**魔法武器/魔法效应**（M25 / P1-2）。
+   * 缺省 false（保守）：怪物攻击、徒手、法术都按非魔法处理。
+   */
+  magical?: boolean;
+  /**
+   * **只对非魔法攻击生效**的抗性（M25 / P1-2）：如怨灵/格里克「非魔法攻击的
+   * 钝击/穿刺/斩击」。`magical === true` 时整条忽略。
+   *
+   * 与 `resistances` 分开是刻意的：无条件抗性（如火抗）对 +1 武器照样生效，
+   * 两者混在一个数组里就没法区分——这正是怪物卡上一轮把这条抗性刻意留空的原因。
+   */
+  nonmagicalResistances?: readonly DamageType[];
+}
+
+/**
+ * 本次结算实际生效的抗性 = 无条件抗性 +（非魔法攻击时的）条件抗性。
+ *
+ * 单独抽出来是为了让「魔法武器穿透非魔法抗性」只有一处判定，
+ * 且非魔法分支的文案能说清「为什么减半」。
+ */
+function effectiveResistances(input: DamageRulesInput): {
+  list: readonly DamageType[];
+  /** 条件抗性（非魔法）确实被并入本次结算 */
+  fromNonmagical: boolean;
+} {
+  const base = input.resistances ?? [];
+  if (input.magical === true) return { list: base, fromNonmagical: false };
+  const conditional = input.nonmagicalResistances ?? [];
+  if (conditional.length === 0) return { list: base, fromNonmagical: false };
+  return { list: [...base, ...conditional], fromNonmagical: true };
 }
 
 /**
  * 伤害结算：免疫 → 抗性（减半向下取整）→ 易伤（翻倍）→ 临时生命值吸收。
  *
  * 顺序照规则书「生效顺序」：先数值修正（total 已含），再抗性，再易伤。
+ * 免疫与易伤只认无条件来源：免疫是「该类型对它无效」，与武器是否魔法无关。
  */
 export function applyDamageRules(input: DamageRulesInput): DamageResult {
   const steps: string[] = [];
@@ -238,11 +314,20 @@ export function applyDamageRules(input: DamageRulesInput): DamageResult {
     return { hpDamage: 0, tempAbsorbed: 0, steps: ['免疫该伤害类型，伤害为 0'] };
   }
 
+  const resistances = effectiveResistances(input);
+  const halvedByConditional =
+    resistances.fromNonmagical &&
+    type !== undefined &&
+    (input.nonmagicalResistances ?? []).includes(type);
   const hasResistance =
-    input.resistAll === true || (type !== undefined && (input.resistances ?? []).includes(type));
+    input.resistAll === true || (type !== undefined && resistances.list.includes(type));
   if (hasResistance) {
     const halved = Math.floor(dmg / 2);
-    steps.push(`抗性：${dmg} → ${halved}`);
+    steps.push(
+      halvedByConditional && input.resistAll !== true
+        ? `抗性（非魔法攻击）：${dmg} → ${halved}`
+        : `抗性：${dmg} → ${halved}`,
+    );
     dmg = halved;
   }
 

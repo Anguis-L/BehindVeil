@@ -97,7 +97,18 @@ const settings = {
 // AI 剧本：第一轮两条 generic 检定（带 dc），第二轮 resource（不掷骰）+ damage。
 // MockLlm 的 directive 步骤不带前后换行——连续指令块之间必须补 delta；
 // 轮次边界必须在 wrap-up delta 后补 stop，否则下一段会被卷进同轮续写（撞每轮 3 条上限）
+//
+// ⚠️ **开场切片（2026-10-31，修 m13/m9 那条老 flaky）**
+// `session:start` 在 ack 之后**主动排一轮 AI**说开场白（`socket.ts` 的 M24 修复）。
+// 那一轮与「测试用 saveStateBoard 直接播种状态板」**竞态**：
+// 它若先抢到空板 → 指令全落 `E-AI-01 名册查无 PC`，**并且把剧本的第一轮吃掉**，
+// 于是后面真正要验的那一轮再也等不到 `ai_directive_result` → `waitUntil(8000)` 耗尽
+// （证据：失败那次 `error:app` 里正是 `E-AI-01 名册查无 PC：pc:爱丽丝`，且它出现在 IC 广播之前）。
+// 修法**不是**加大超时：给开场轮一段**纯叙述、不带指令**的切片，让它无论拿到空板还是播了种的板
+// 都无害地消费掉自己那一轮——`enqueueAi` 本就串行，之后 IC 触发的那一轮拿到的就是原本的第一轮。
 const AI_SCRIPT: MockScriptStep[] = [
+  { delta: '（开场）海雾漫过栈桥，灯塔的灯还没有亮。\n' },
+  { stop: true },
   { delta: '灯室的油路堵着，先通开它，再爬上灯室看看。\n' },
   {
     directive: {
@@ -255,6 +266,13 @@ describe('示例模组「灰岬灯塔夜班」开箱即跑（T-M13-03 / G-M13）
     // 会话自足（FR-40）：规则书标识 + 配置快照都落在会话记录里
     expect(sessionAck.session?.rulebook).toBe('generic');
     expect(sessionAck.session?.genericRule).toMatchObject({ dice: '2d6', op: '>=' });
+
+    // 等开场轮**真的跑完**再往下走（等条件、不等时长）：见 `AI_SCRIPT` 的「开场切片」注释。
+    // 这一步让「开团自带的那一轮」与下面「播种状态板 / 发 IC」之间的竞态**确定性化**。
+    await waitUntil(
+      () => msgs.some((m) => typeof m.content === 'string' && m.content.includes('海雾漫过栈桥')),
+      '开场叙述',
+    );
 
     // 初始板：5e 卡（属性调整值即「灯芯规」的修正）+ Host 挂的灯油计数器
     const { saveStateBoard } = (await import(

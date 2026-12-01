@@ -1,0 +1,20 @@
+{
+  "id": "bugbear",
+  "name": "熊地精",
+  "cr": "1",
+  "ac": 16,
+  "hpExpr": "5d8+5",
+  "attackBonus": 4,
+  "damageExpr": "2d8+2",
+  "damageType": "piercing",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 2,
+  "notes": "高大凶暴，擅长偷袭；被围时会硬拼。钉头锤 +4 2d8+2 穿刺；标枪 +4（近 2d6+2、远 1d6+2，30/120 尺）——远程伤害式与卡上的近战不同，故未登记 ranged。蛮力（近战命中多一颗伤害骰，已计入）；突袭攻击（突袭且首轮命中 +2d6）；隐匿 +6、求生 +2；黑暗视觉 60。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "humanoid",
+  "saveBonus": { "str": 2, "dex": 2, "con": 1, "int": -1, "wis": 0, "cha": -1 }
+}

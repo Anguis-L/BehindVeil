@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -372,5 +372,97 @@ describe('路由分离：玩家端点免令牌', () => {
     expect((await secured.inject({ method: 'GET', url: '/rooms/nope/public' })).statusCode).toBe(
       404,
     );
+  });
+});
+
+/**
+ * P2-31：删除房间。
+ *
+ * 现场：全仓**没有任何一条路能删房间** ✗ ⇒ `data/rooms/` 只增不减
+ * （e2e 的 `DELETE /rooms/:id` 一直 404、被 `catch{}` 吞掉，积了 3 个泄漏房间）。
+ */
+describe('DELETE /rooms/:roomId（P2-31）', () => {
+  /** 目录还在不在（用 readdir 探，不引入 existsSync 的同步 IO） */
+  const dirExists = async (p: string): Promise<boolean> => {
+    try {
+      await readdir(p);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it('建房 + 开团 ⇒ 删除 ⇒ **204** 且 `data/rooms/<id>` 不存在', async () => {
+    const room = await newRoom('待删房');
+    const session = await newSession(room.id);
+    // 开团：把 activeSessionId 写进 room.json，并落一条消息（证明会话数据也在目录里）
+    await appendMessage(layout, room.id, session.id, icMsg(session.id, 1));
+    expect(await dirExists(layout.roomDir(room.id)), '前提：目录存在').toBe(true);
+
+    const res = await secured.inject({
+      method: 'DELETE',
+      url: `/rooms/${room.id}`,
+      headers: { 'x-admin-token': ADMIN_TOKEN },
+    });
+    expect(res.statusCode).toBe(204);
+    expect(res.body).toBe('');
+    expect(await dirExists(layout.roomDir(room.id)), '整目录必须被删掉').toBe(false);
+    // 列表里也没了
+    const rooms = (
+      await secured.inject({
+        method: 'GET',
+        url: '/rooms',
+        headers: { 'x-admin-token': ADMIN_TOKEN },
+      })
+    ).json() as Array<{ id: string }>;
+    expect(rooms.some((r) => r.id === room.id)).toBe(false);
+  });
+
+  it('删房 A **不影响** 房 B', async () => {
+    const a = await newRoom('房A');
+    const b = await newRoom('房B');
+    await newSession(b.id);
+
+    const res = await secured.inject({
+      method: 'DELETE',
+      url: `/rooms/${a.id}`,
+      headers: { 'x-admin-token': ADMIN_TOKEN },
+    });
+    expect(res.statusCode).toBe(204);
+    expect(await dirExists(layout.roomDir(a.id))).toBe(false);
+    expect(await dirExists(layout.roomDir(b.id)), 'B 的目录不许被误删').toBe(true);
+    const got = await secured.inject({
+      method: 'GET',
+      url: `/rooms/${b.id}`,
+      headers: { 'x-admin-token': ADMIN_TOKEN },
+    });
+    expect(got.statusCode).toBe(200);
+  });
+
+  it('不存在的房 ⇒ 404（不抛、不误伤）', async () => {
+    const res = await secured.inject({
+      method: 'DELETE',
+      url: '/rooms/nope-nope',
+      headers: { 'x-admin-token': ADMIN_TOKEN },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ code: 'E-ROOM-01' });
+  });
+
+  it('**路径穿越**：`..%2Fcards` 之类 ⇒ 404 且绝不逃出 rooms/（防误删）', async () => {
+    // Fastify 会把 %2F 解析进 :roomId；即使原样传进来，deleteRoom 的白名单也会拒
+    const res = await secured.inject({
+      method: 'DELETE',
+      url: '/rooms/..%2F..%2Fcards',
+      headers: { 'x-admin-token': ADMIN_TOKEN },
+    });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('权限：无令牌 ⇒ 401（与其它 DELETE 同口径）', async () => {
+    const room = await newRoom('别删我');
+    const res = await secured.inject({ method: 'DELETE', url: `/rooms/${room.id}` });
+    expect(res.statusCode).toBe(401);
+    expect(await dirExists(layout.roomDir(room.id)), '401 时不许删').toBe(true);
   });
 });

@@ -20,6 +20,16 @@ export const DND2024_CLASS_IDS = [
   'sorcerer',
   'druid',
   'paladin',
+  /**
+   * M25 / P0-5：补上 LMoP 官方预生成角色需要的两个职业。
+   *
+   * 入门套装 5 张官方卡是「战士 / **牧师** / **盗贼** / 法师 / 战士」——少了这两个，
+   * 40% 的官方卡连存都存不进去（`classId` 被 enum 拒）。
+   * 游荡者本体不施法（诡术师子职才施法，子职数据不在本轮范围）：它有职业数据，
+   * 但**没有法术位表、也没有职业法术列表**，这是规则事实不是数据缺失。
+   */
+  'cleric',
+  'rogue',
 ] as const;
 export type Dnd2024ClassId = (typeof DND2024_CLASS_IDS)[number];
 export const Dnd2024ClassIdSchema = z.enum(DND2024_CLASS_IDS);
@@ -36,7 +46,13 @@ export const ClassLevelRowSchema = z.object({
   pb: z.number().int().min(2).max(6),
   /** 该等级获得的特性名（中文，供展示与推荐） */
   features: z.array(z.string()).default([]),
-  /** 该等级的资源数值（如回气次数、武器精通数），含义随职业而定 */
+  /**
+   * 该等级的资源数值。抽取口径（对着职业特性表逐步核过，8 个职业一致）：
+   * 取「职业特性」列**之后**的所有列，按原列序只收**数值**单元格；原书印「—」
+   * 的列跳过——所以同一职业不同等级的数组长度会不同（圣武士 1 级是
+   * [准备法术, 一环位]，3 级起前面多出「引导神力」）。含义随职业而定，
+   * 列名见 `resourceLabels`。
+   */
   resources: z.array(z.number().int()).default([]),
 });
 export type ClassLevelRow = z.infer<typeof ClassLevelRowSchema>;
@@ -50,15 +66,103 @@ export const ClassDefinitionSchema = z.object({
   /** 生命值骰面数（d10 → 10） */
   hitDie: z.number().int().min(4).max(12),
   savingThrows: z.string().default(''),
+  /**
+   * 技能熟练。**两种可解析写法**（见 `parseSkillProficiencies`）：
+   * 枚举（`运动、察觉、历史`）或可选（`任选3项：特技、驯兽、…`）。
+   * ⚠️ 只写「任选3项（见第一章）」这种**指路的话**是不合格的：界面列不出清单，
+   * 解析会**响亮报错**（M25 / P2-13 就是这么发现诗人缺清单的）。
+   */
   skillProficiencies: z.string().default(''),
   armorTraining: z.string().default(''),
   weaponProficiencies: z.string().default(''),
   /** 施法职业的施法属性；战系为 undefined */
   spellcasting: z.object({ ability: z.string() }).optional(),
   levels: z.array(ClassLevelRowSchema).length(20),
+  /**
+   * `levels[].resources` 的**候选列名**，按职业表列序（该等级非数值的列被跳过，
+   * 所以不是逐位对应——`resources` 的位置随等级变化）。纯粹是数据自述，
+   * 服务端不消费；M25 之前生成的职业数据没有这个字段（默认空数组）。
+   */
+  resourceLabels: z.array(z.string()).default([]),
   source: z.string().default(''),
 });
 export type ClassDefinition = z.infer<typeof ClassDefinitionSchema>;
+
+/**
+ * 职业技能熟练的**可解析形状**（M25 / P2-13）。
+ *
+ * `skillProficiencies` 一直是**人话字符串**，但它其实有两种可机械解析的写法：
+ * - **枚举**：`运动、察觉、历史、游说`（字符串本身就是清单）；
+ * - **可选**：`选择2项：运动、洞悉、…` / `任选3项：特技、驯兽、…`（前缀说明选几项，后面是候选）。
+ *
+ * ## 为什么要解析它
+ * 界面要能**列出**「这个职业能选哪些、选几项」。而旧数据里诗人写的是
+ * **「任选3项（见第一章）」——一句指路的话、没有清单**，界面于是显示「没有可选技能」。
+ * 本仓口径是**不许静默**：解析不出清单就**响亮报错**，由调用方（界面/用例）显示出来。
+ *
+ * ## 5e 2024 原文（回核过）
+ * `00.development/refs/DND5e_chm_full/玩家手册2024/角色职业/吟游诗人/吟游诗人.htm` 的
+ * 「吟游诗人核心特质」表里，技能熟练写的是「**任选3项（见第一章）**」——
+ * 第一章的「技能 Skills」表恰好就是那 18 项，即**任意 3 项技能**（`bard.json` 里已列全）。
+ */
+export type SkillProficiencyShape =
+  { kind: 'fixed'; skills: string[] } | { kind: 'choose'; count: number; skills: string[] };
+
+export type SkillProficiencyParse =
+  { ok: true; value: SkillProficiencyShape } | { ok: false; message: string };
+
+/** 可选前缀：`选择2项：` / `任选3项：` / `从下列任选2项：`（冒号可有可无） */
+const CHOOSE_PREFIX = /^(?:从下列)?\s*(?:选择|任选)\s*(\d+)\s*项\s*[:：]\s*/;
+/** 清单项里不该有的东西（说明文字/括号/英文标点）：出现即视为「指路的话」，不是清单 */
+const BAD_ITEM = /[(（）)【】[\]《》]|见第/;
+
+/**
+ * 解析 `skillProficiencies`。规则很短，但有两条是**故意严格**的：
+ * 1. 空的字符串 → 报错（「这个职业没写技能熟练」和数据缺口不是一回事，但都必须可见）；
+ * 2. 项里出现括号/「见第…章」这类**说明文字** → 报错（那是指路的话，不是清单）。
+ */
+export function parseSkillProficiencies(text: string): SkillProficiencyParse {
+  const raw = text.trim();
+  if (raw === '') {
+    return { ok: false, message: '这个职业的 `skillProficiencies` 是空的，界面列不出可选技能。' };
+  }
+  const prefix = CHOOSE_PREFIX.exec(raw);
+  const listText = prefix === null ? raw : raw.slice(prefix[0].length);
+  const items = listText
+    .split(/[、,，]/)
+    .map((s) => s.trim())
+    .filter((s) => s !== '');
+  if (items.length === 0) {
+    return {
+      ok: false,
+      message: `「${raw}」只说了选几项、没给候选清单（例如「任选3项（见第一章）」）——请把候选技能逐个列出。`,
+    };
+  }
+  const bad = items.find((item) => BAD_ITEM.test(item) || item.length > 8);
+  if (bad !== undefined) {
+    return {
+      ok: false,
+      message: `技能清单里的「${bad}」不像技能名（像说明文字）——请只列技能名，用「、」分隔。`,
+    };
+  }
+  if (prefix !== null) {
+    const count = Number(prefix[1]);
+    if (!Number.isInteger(count) || count <= 0 || count > items.length) {
+      return {
+        ok: false,
+        message: `「任选 ${prefix[1]} 项」与候选数量（${items.length}）对不上。`,
+      };
+    }
+    return { ok: true, value: { kind: 'choose', count, skills: items } };
+  }
+  return { ok: true, value: { kind: 'fixed', skills: items } };
+}
+
+/** 反向：形状 → 人话（界面与文档用同一口径，避免两套说法） */
+export function skillProficiencyTextOf(shape: SkillProficiencyShape): string {
+  const list = shape.skills.join('、');
+  return shape.kind === 'fixed' ? list : `任选 ${shape.count} 项：${list}`;
+}
 
 /** 升级总表（XP 阈值 + 固定生命值） */
 export const ProgressionTableSchema = z.object({

@@ -1,0 +1,20 @@
+{
+  "id": "evil-mage",
+  "name": "邪恶法师",
+  "cr": "1",
+  "ac": 12,
+  "hpExpr": "5d8",
+  "attackBonus": 1,
+  "damageExpr": "1d8-1",
+  "damageType": "bludgeoning",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 2,
+  "notes": "远程放法术，近身就退。长棍 +1 1d8-1 钝击。豁免 INT+5 WIS+3；奥秘 +5 历史 +5；通用语/龙语/矮人语/精灵语。数据块含已准备法术：戏法 光亮术/法师之手/电爪，1 环 魅惑人类/魔法飞弹（4 次），2 环 定身人类/迷踪步（3 次），法术豁免 DC 13、法术攻击 +5——施法走 KP 手动施法路径，卡上未写 spells（引擎按攻击加值反推的施法 DC 与数据块的 13 不一致）。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "humanoid",
+  "saveBonus": { "str": -1, "dex": 2, "con": 0, "int": 5, "wis": 3, "cha": 0 }
+}

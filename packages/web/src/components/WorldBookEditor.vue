@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import type { WorldBookEntry } from '@behindveil/shared';
+import { readAdminToken } from '../admin-token.js';
+import { adminRequestOrThrow } from '../http.js';
 import { useSessionStore } from '../stores/session';
 import {
   POSITION_LABELS,
@@ -119,24 +121,14 @@ async function load(): Promise<void> {
   loading.value = true;
   error.value = '';
   try {
-    const res = await fetch(`/rooms/${store.roomId}/worldbook`, {
-      headers: store.adminToken ? { 'X-Admin-Token': store.adminToken } : {},
-    });
-    const payload: unknown = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw new Error(
-        typeof payload === 'object' &&
-          payload !== null &&
-          typeof (payload as { message?: unknown }).message === 'string'
-          ? (payload as { message: string }).message
-          : `读取失败（${res.status}）`,
-      );
-    }
-    const list = (payload as { entries?: unknown }).entries;
+    const payload = await adminRequestOrThrow<{ entries?: unknown; warnings?: unknown }>(
+      `/rooms/${store.roomId}/worldbook`,
+      {},
+      { adminToken: readAdminToken() },
+    );
+    const list = payload.entries;
     entries.value = Array.isArray(list) ? (list as WorldBookEntry[]) : [];
-    warnings.value = Array.isArray((payload as { warnings?: unknown }).warnings)
-      ? ((payload as { warnings: string[] }).warnings ?? [])
-      : [];
+    warnings.value = Array.isArray(payload.warnings) ? (payload.warnings as string[]) : [];
     draft.value = null;
     selectedIndex.value = null;
   } catch (err) {
@@ -152,27 +144,12 @@ async function save(): Promise<void> {
   error.value = '';
   notice.value = '';
   try {
-    const res = await fetch(`/rooms/${store.roomId}/worldbook`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(store.adminToken ? { 'X-Admin-Token': store.adminToken } : {}),
-      },
-      body: JSON.stringify({ entries: entries.value }),
-    });
-    const payload: unknown = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw new Error(
-        typeof payload === 'object' &&
-          payload !== null &&
-          typeof (payload as { message?: unknown }).message === 'string'
-          ? (payload as { message: string }).message
-          : `保存失败（${res.status}）`,
-      );
-    }
-    warnings.value = Array.isArray((payload as { warnings?: unknown }).warnings)
-      ? ((payload as { warnings: string[] }).warnings ?? [])
-      : [];
+    const payload = await adminRequestOrThrow<{ warnings?: unknown }>(
+      `/rooms/${store.roomId}/worldbook`,
+      { method: 'PUT', body: { entries: entries.value } },
+      { adminToken: readAdminToken() },
+    );
+    warnings.value = Array.isArray(payload.warnings) ? (payload.warnings as string[]) : [];
     notice.value = `已保存 ${entries.value.length} 条条目`;
   } catch (err) {
     error.value = err instanceof Error ? err.message : '保存失败';
@@ -192,20 +169,12 @@ async function loadModuleBook(): Promise<void> {
   moduleLoading.value = true;
   error.value = '';
   try {
-    const res = await fetch(`/modules/${encodeURIComponent(id)}/worldbook`, {
-      headers: store.adminToken ? { 'X-Admin-Token': store.adminToken } : {},
-    });
-    const payload: unknown = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw new Error(
-        typeof payload === 'object' &&
-          payload !== null &&
-          typeof (payload as { message?: unknown }).message === 'string'
-          ? (payload as { message: string }).message
-          : `读取模组世界书失败（${res.status}）`,
-      );
-    }
-    const list = (payload as { entries?: unknown }).entries;
+    const payload = await adminRequestOrThrow<{ entries?: unknown }>(
+      `/modules/${encodeURIComponent(id)}/worldbook`,
+      {},
+      { adminToken: readAdminToken() },
+    );
+    const list = payload.entries;
     moduleEntries.value = Array.isArray(list) ? (list as WorldBookEntry[]) : [];
   } catch (err) {
     moduleEntries.value = [];
@@ -232,7 +201,7 @@ onMounted(() => {
 
 <template>
   <div class="bv-wb">
-    <p v-if="store.role !== 'host'" class="bv-wb__hint">世界书编辑器仅 Host 可见。</p>
+    <p v-if="!store.canHost" class="bv-wb__hint">世界书编辑器仅 Host / 副 Host 可见。</p>
 
     <template v-else>
       <section class="bv-wb__block">

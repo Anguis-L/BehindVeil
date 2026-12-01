@@ -96,6 +96,28 @@ export function halveDamageOnSave(total: number, saveSuccess: boolean): number {
   return saveSuccess ? Math.floor(damage / 2) : damage;
 }
 
+/**
+ * **豁免成功时的伤害**（P0-14，三支齐全的唯一判据）。
+ *
+ * 规则书里「豁免」有两种后果，而 `halfOnSuccess` 只用一个布尔表达：
+ * - `true` ⇒ 「失败全额 / **成功半伤**（向下取整）」（如火球术）；
+ * - `false`（**含缺省**）⇒ 「失败 X」（原文常写「**否则**受到…」）⇒ **成功即完全免除** ✓。
+ *
+ * **`false` 不是「没声明」，而是「成功即免」** —— 缺省语义由两条既有注释定死：
+ * `MonsterActionSchema` 的「缺省视为 false」与 `SpellSaveSchema.halfOnSuccess` 的
+ * `.default(false)`。
+ *
+ * ## 为什么单独一个函数（P0-14 的教训）
+ * 这个三分在**两处**被判过，而两处**都只写了两支**（成功半伤 / 否则全额）⇒
+ * **「成功且非半伤」落进 `else` 打全额** ✗（实测：圣火术、诺西克腐化凝视）。
+ * 两处各写一个三元就是下一次分叉的种子 ⇒ 收成**一处**，两处都调它。
+ *
+ * 负值防护：上游数据坏了（负伤害）不许把它放大成负数 ✓。
+ */
+export function damageOnSuccessfulSave(raw: number, halfOnSuccess: boolean): number {
+  return halfOnSuccess ? Math.floor(Math.max(0, raw) / 2) : 0;
+}
+
 /** 陷阱类型：豁免型（默认）或攻击型 */
 export type TrapKind = 'save' | 'attack';
 

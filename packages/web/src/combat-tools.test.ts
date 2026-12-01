@@ -36,11 +36,13 @@ import {
  */
 
 describe('actionButtons', () => {
-  it('满资源时全部动作可用（14 项标准动作）', () => {
+  it('满资源时动作栏按钮全部可用（排除了 2 个有专属入口/纯陷阱的项）', () => {
     const list = actionButtons(emptyTurnSlots());
-    // `cast-bonus`（附赠动作施法）刻意不在按钮里：它走 combat:cast（要选法术/环阶/目标），
-    // 渲染成按钮会让玩家「扣掉附赠动作却什么也没发生」。
-    expect(list).toHaveLength(ACTION_KINDS.length - 1);
+    // 刻意不在动作栏的两种：
+    // - `cast-bonus`（附赠动作施法）走 combat:cast（要选法术/环阶/目标）；
+    // - `attack`（攻击）走 combat:attack（要选目标、由服务端掷骰）——动作栏里那个只扣动作不掷骰，
+    //   是纯陷阱（2026-11-01 Lead 实测白烧一次动作）。
+    expect(list).toHaveLength(ACTION_KINDS.length - 2);
     expect(list.some((b) => b.kind === 'cast-bonus')).toBe(false);
     expect(list.every((b) => b.enabled)).toBe(true);
     expect(list.every((b) => b.hint === '')).toBe(true);
@@ -53,12 +55,19 @@ describe('actionButtons', () => {
     expect(ACTION_KINDS).toContain('cast-bonus');
   });
 
+  it('攻击不出现在动作栏（攻击唯一入口是右侧攻击面板，防同名按钮白烧动作）', () => {
+    const list = actionButtons(emptyTurnSlots());
+    expect(list.map((b) => b.kind)).not.toContain('attack');
+    // 动作表里仍有 attack（服务端 spendTokenAction 认识它），只是不该给按钮
+    expect(ACTION_KINDS).toContain('attack');
+  });
+
   it('动作已用：动作类按钮全部不可用，并给出原因', () => {
     const slots: TurnSlots = { ...emptyTurnSlots(), actionUsed: true };
     const list = actionButtons(slots);
-    const attack = list.find((b) => b.kind === 'attack');
-    expect(attack?.enabled).toBe(false);
-    expect(attack?.hint).toBe('本回合动作已用完');
+    const dash = list.find((b) => b.kind === 'dash');
+    expect(dash?.enabled).toBe(false);
+    expect(dash?.hint).toBe('本回合动作已用完');
   });
 
   it('失能时全部不可用（哪怕资源槽是满的）', () => {

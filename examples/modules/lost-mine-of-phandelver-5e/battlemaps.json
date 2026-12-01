@@ -1,15 +1,15 @@
 {
   "version": 1,
-  "source": "Lost Mine of Phandelver 官方地图（格数按 1800px 宽 = 18 格折算，每格 5 尺）",
+  "source": "Lost Mine of Phandelver 官方 Player 地图。格数按印刷方格逐张实测（2026-10-31）：鸦爪巢穴/红标帮/雷树镇/鸦爪堡 30×21（格边 57.2–60.1px），潮音洞穴 37×51（48.3px）。尺/格取自图上印刷图例原文：鸦爪巢穴、鸦爪堡、红标帮 5 尺；雷树镇、潮音洞穴 10 尺。凡达林与剑湾为非逐格图。",
   "maps": [
     {
       "id": "cragmaw-hideout",
       "name": "鸦爪巢穴",
       "asset": "maps/Cragmaw Hideout (Player).webp",
-      "cols": 18,
-      "rows": 12,
+      "cols": 30,
+      "rows": 21,
       "ftPerCell": 5,
-      "hint": "地精巢穴：从西侧溪流入口往东一路推进，水坝可以放水冲走守卫"
+      "hint": "每格 5 尺（图例「1 square = 5 feet」），印刷方格 30×21。地精巢穴：从西侧溪流入口往东一路推进，水坝可以放水冲走守卫"
     },
     {
       "id": "phandalin",
@@ -18,43 +18,43 @@
       "cols": 18,
       "rows": 12,
       "ftPerCell": 5,
-      "hint": "城镇图：适合点选地点（石山旅店、巴瑟恩货栈、镇政厅）而不是逐格走动"
+      "hint": "非逐格战斗图：城镇图无印刷方格，尺/格口径不适用，格数仅作选区用。适合点选地点（石山旅店、巴瑟恩货栈、镇政厅）而不是逐格走动"
     },
     {
       "id": "redbrand-hideout",
       "name": "红标帮地下巢穴",
       "asset": "maps/Redbrand Hideout (Player).webp",
-      "cols": 18,
-      "rows": 12,
+      "cols": 30,
+      "rows": 21,
       "ftPerCell": 5,
-      "hint": "地城图：房间之间有密门与陷阱，适合标记危险格"
+      "hint": "每格 5 尺（图例「1 square = 5 feet」），印刷方格 30×21。地城图：房间之间有密门与陷阱，适合标记危险格"
     },
     {
       "id": "cragmaw-castle",
       "name": "鸦爪堡",
       "asset": "maps/Cragmaw Castle (Player).webp",
-      "cols": 18,
-      "rows": 12,
+      "cols": 30,
+      "rows": 21,
       "ftPerCell": 5,
-      "hint": "废墟要塞：多入口，适合从侧面潜入的战术布置"
+      "hint": "每格 5 尺（图例「1 square = 5 feet」），印刷方格 30×21。注意扫描件带约 42/26px 页边（格边 57.2px），平台按整图铺 30×21 无法表达页边，边缘最多差约 0.7 格。废墟要塞：多入口，适合从侧面潜入"
     },
     {
       "id": "thundertree",
       "name": "雷树镇废墟",
       "asset": "maps/Ruins of Thundertree (Player).webp",
-      "cols": 18,
-      "rows": 12,
-      "ftPerCell": 5,
-      "hint": "户外废墟：建筑之间是开阔地，远程与掩体差别明显"
+      "cols": 30,
+      "rows": 21,
+      "ftPerCell": 10,
+      "hint": "每格 10 尺（图例「1 square = 10 feet」，与潮音洞穴同口径），印刷方格 30×21。户外废墟：建筑之间是开阔地，远程与掩体差别明显"
     },
     {
       "id": "wave-echo-cave",
       "name": "潮音洞穴",
       "asset": "maps/Wave Echo Cave (Player).webp",
-      "cols": 18,
-      "rows": 24,
-      "ftPerCell": 5,
-      "hint": "大型地城：纵深感强，适合分区域推进（矿道 → 神殿 → 熔炉）"
+      "cols": 37,
+      "rows": 51,
+      "ftPerCell": 10,
+      "hint": "每格 10 尺（图例「square = 10 feet」），印刷方格 37×51。大型地城：纵深感强，适合分区域推进（矿道 → 神殿 → 熔炉）"
     },
     {
       "id": "sword-coast",
@@ -63,7 +63,7 @@
       "cols": 18,
       "rows": 24,
       "ftPerCell": 5,
-      "hint": "区域图：用于展示旅行路线与地点选择，不适合战术移动"
+      "hint": "非逐格战斗图：区域图为六边格（图例「One hex = 5 miles」），无 5 尺方格，尺/格口径不适用，格数仅供定位。用于展示旅行路线与地点选择"
     }
   ]
 }

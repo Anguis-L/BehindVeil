@@ -3,11 +3,13 @@ import {
   SPELL_SLOT_RESOURCE_NAMES,
   canCastAtLevel,
   targetingOf,
+  type CastTargetSide,
   type Dnd2024ClassId,
   type Resource,
   type Spell,
 } from '@behindveil/shared';
 import type { ApiResult, FetchDeps } from './dnd2024.js';
+import { adminRequestJson } from './http.js';
 
 /**
  * 施法界面的数据层（M24）。
@@ -262,21 +264,67 @@ export function formatCastResult(
 }
 
 /**
+ * 「这次施法没有可选目标」时，施法块自己该说的那句话（M25 / P1-6）。
+ *
+ * ## 为什么必须有这句
+ * 旧代码：目标下拉的条件是 `castNeedsTarget && castTargets.length > 0`，而按钮的禁用
+ * 条件是 `castNeedsTarget && castTarget === ''`——**需要目标但一个可用目标都没有**时，
+ * 下拉不渲染、按钮禁用、**页面上一个字都没有**。玩家只能对着一个灰按钮猜，
+ * 而旁边「附近没有可攻击的敌对目标」那句是**攻击块**的，不是这一块的。
+ *
+ * ## 为什么要分侧
+ * 「没有可指定的敌人」与「没有可指定的盟友」是两件事，给同一句话等于没说：
+ * 前者玩家该去结束遭遇/换个法术，后者玩家该确认自己还在场上、队友有没有令牌。
+ * `object` 侧（修复术/魔法武器这类）还要说清「棋盘上没有物件令牌」——
+ * 那不是玩家的操作问题，是本仓暂时没有的模型。
+ *
+ * 返回 `null` 表示**不需要提示**（有可选目标，或这道法术本来就不挑目标）。
+ */
+export function castTargetHintOf(input: {
+  spellName: string;
+  side: CastTargetSide;
+  /** 当前可选目标数（`castCandidates` 的结果长度） */
+  candidateCount: number;
+  /** 同阵营棋子总数（含倒下的，不含施法者自己） */
+  allyTotal: number;
+  /** 敌对棋子总数（含倒下的） */
+  enemyTotal: number;
+  /** 敌对且未倒下的数量 */
+  enemyAlive: number;
+}): string | null {
+  const { spellName, side, candidateCount } = input;
+  if (side === 'self' || candidateCount > 0) return null;
+
+  if (side === 'object') {
+    return `「${spellName}」的目标是**物件**（修复术、魔法武器、活化物品这类），棋盘上没有可指定的物件令牌——这类法术暂时只能由 Host 在管理面处理。`;
+  }
+  if (side === 'ally') {
+    if (input.allyTotal === 0) {
+      return `「${spellName}」需要有可指定的盟友（或你自己）：棋盘上现在没有同阵营的棋子。`;
+    }
+    // 同阵营还有别人却一个都列不出来，只可能是「只有你自己、而你已倒下」
+    return `「${spellName}」需要有可指定的盟友（或你自己），而你现在处于倒下状态——先让队友把你救起来。`;
+  }
+  // enemy
+  if (input.enemyTotal === 0) {
+    return `「${spellName}」需要有可指定的敌对棋子：棋盘上现在没有敌人（先让 Host 放怪或结束遭遇）。`;
+  }
+  if (input.enemyAlive === 0) {
+    return `「${spellName}」的目标是敌对棋子，而场上的敌人**都已倒下**——这类法术不指定倒下的目标。`;
+  }
+  return `「${spellName}」现在没有可指定的敌对棋子。`;
+}
+
+/**
  * 拉取法术库（`GET /dnd2024/spells`；需要管理令牌）。
  *
- * 与 `dnd2024.ts` 的其它接口同一约定：**用相对路径**（前端与 API 同源部署，
- * 不拼 baseUrl），因此测试里注入 `fetchImpl` 直接断言 URL 即可。
+ * 与其它管理面接口同一出口：`http.ts` 的 `adminRequestJson`
+ * （头拼装与错误翻译只有那一处实现；本文件原先内联的那份已删）。
+ *
+ * ⚠️ **行为变化（M25 / P2-18，有意为之）**：此前这里对非 401 的错误**只回状态码**
+ * （`请求失败（500）`），把服务端给的 `message` 丢了；现在统一成
+ * 「**服务端 message 优先**」——与其余 6 处同口径。
  */
 export async function fetchSpellLibrary(deps: FetchDeps): Promise<ApiResult<SpellLibraryResponse>> {
-  const doFetch = deps.fetchImpl ?? fetch;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (deps.adminToken !== '') headers['X-Admin-Token'] = deps.adminToken;
-  try {
-    const res = await doFetch('/dnd2024/spells', { headers });
-    if (!res.ok) return { ok: false, message: `请求失败（${res.status}）` };
-    const body = (await res.json()) as SpellLibraryResponse;
-    return { ok: true, data: body };
-  } catch {
-    return { ok: false, message: '法术库拉取失败' };
-  }
+  return adminRequestJson<SpellLibraryResponse>('/dnd2024/spells', {}, deps);
 }

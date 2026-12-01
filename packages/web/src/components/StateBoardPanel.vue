@@ -15,11 +15,25 @@ import type {
 } from '@behindveil/shared';
 import {
   CONDITION_OPTIONS,
-  conditionLabelOf,
   conditionsToSubmit,
+  labelAfterIdChange,
   toConditionRow,
   type ConditionRow,
 } from '../stateboard-edit';
+import {
+  buildFallPayload,
+  clampFallFeet,
+  fallAvailability,
+  fallFailureText,
+  fetchFall,
+  fetchRecoverStable,
+  formatFallResult,
+  formatStableRecoveryResult,
+  stableRecoveryAvailability,
+  stableRecoveryFailureText,
+  type FallTarget,
+} from '../combat-recovery-tools';
+import { readAdminToken } from '../admin-token';
 import PcSheetPanel from './PcSheetPanel.vue';
 
 /**
@@ -31,7 +45,8 @@ import PcSheetPanel from './PcSheetPanel.vue';
 
 const store = useSessionStore();
 
-const editable = computed(() => store.role === 'host' && store.stateBoard !== null);
+// 可编辑 = Host **或副 Host**（服务端的 `isHost` 口径同此；M25 / P2-3）
+const editable = computed(() => store.canHost && store.stateBoard !== null);
 
 /** Host 编辑草稿按规则书分型：两套卡的数值面不同，保存时各自并回 sheet */
 type PcDraft =
@@ -74,6 +89,17 @@ const openSheet = ref<string | null>(null);
 
 function toggleSheet(id: string): void {
   openSheet.value = openSheet.value === id ? null : id;
+}
+
+/**
+ * **名册按需补加载**（P2-26）：`store.roster` 此前只在 `SetupPanel` 挂载时加载
+ * （`loadSetupData`），而**状态板可以在没打开过开局准备的情况下直接打开** ⇒
+ * 那时 `store.roster` 是空的 ⇒ `PcSheetPanel` 拿不到服务端算好的 `derived`（被动察觉）。
+ *
+ * 这里只**补缺**：名册已加载就不重复请求（避免每次切标签都打一次管理面）。
+ */
+if (store.roomId && store.roster.length === 0) {
+  void store.loadSetupData();
 }
 
 watch(
@@ -125,6 +151,33 @@ function beginEdit(): void {
 
 function cancelEdit(): void {
   draft.active = false;
+}
+
+/**
+ * 服务端写完板后，**把本地草稿的数值同步成最新的**（P1-9）。
+ *
+ * 为什么必须做：`save()` 用的是 `draft.pcs[id]` 里的 HP（见 `mergeEditable`），
+ * 而草稿是**进编辑那一刻**的快照。若 Host 在编辑态里点了「稳定恢复」或
+ * 「结算坠落」，服务端已经把 HP 改掉了（恢复 ⇒ 1；坠落 ⇒ 掉血），
+ * 但草稿里的 HP 还是旧的 ⇒ Host 随后点「保存」会把**服务端刚算出的结果覆盖掉**
+ * （例如把恢复后的 1 点血又写回 0）。**这是本仓反复在杀的「静默成功/静默丢失」。**
+ *
+ * 只同步**数值面**（HP），不动 Host 正在编辑的其它字段（状态、资源、场景…）——
+ * 那些是 Host 自己的输入，不该被服务端广播冲掉。
+ */
+function syncDraftHpFromBoard(): void {
+  const board = store.stateBoard;
+  if (board === null || !draft.active) return;
+  for (const [id, pc] of Object.entries(board.pcs)) {
+    const edited = draft.pcs[id];
+    if (edited === undefined) continue;
+    // `sheet.hp` 是判别联合（5e 是 `{max,current}`、COC 是数字）⇒ 必须按规则书分流
+    if (pc.sheet.rulebook === 'dnd5e' && edited.rulebook === 'dnd5e') {
+      edited.hpCurrent = pc.sheet.hp.current;
+    } else if (pc.sheet.rulebook === 'coc7' && edited.rulebook === 'coc7') {
+      edited.hp = pc.sheet.hp;
+    }
+  }
 }
 
 /** 先攻看板（T-M12-03，FR-37）：全部操作都是 Host 手动点，无任何自动推进 */
@@ -270,7 +323,15 @@ function setConditionField(
   if (field === 'id') {
     const id = value as ConditionId | '';
     cond.id = id;
-    if (id !== '' && cond.label.trim() === '') cond.label = conditionLabelOf(id);
+    /**
+     * P2-24：**改 id 必须让标签跟上**（覆盖手改），判据只有一处
+     * （`labelAfterIdChange`，规则表写在它注释里）。
+     *
+     * 原来这里写的是「只在标签为空时填」✗ ⇒ 把 id 从 `paralyzed` 改成 `blinded` 之后，
+     * 那一行**标签仍写「麻痹」**：全桌看到的名字与引擎实际生效的状态不是同一个 ✗。
+     * **这是有意的覆盖，不是 bug —— 别再改回「只在空时填」。**
+     */
+    cond.label = labelAfterIdChange(id, cond.label);
     return;
   }
   if (field === 'rounds' || field === 'level') {
@@ -343,6 +404,142 @@ function num(value: number | string): number {
 }
 
 const pcEntries = computed(() => Object.entries(store.stateBoard?.pcs ?? {}));
+
+// ---- 稳定恢复 / 坠落伤害（P1-9）----
+//
+// 两个机制服务端早就绪了，但前端零入口 ⇒ 玩家与 Host 只能手打 HTTP。
+// 这里补上界面入口，**判定与排版都在 `combat-recovery-tools.ts`**（可测），
+// 本组件只负责收集输入、转发请求、把结果摆出来。
+//
+// 权限：这两个是 **Host 专用**的操作（服务端走管理面令牌）⇒ 界面只对 Host 显示。
+// 用 `store.canHost` 而不是 `role === 'host'`——副 Host 服务端本就放行（M25 / P2-3）。
+
+/** Host 专用区块的可见性（与本文件既有的 `editable` 同一口径） */
+const hostToolsVisible = computed(() => store.canHost && store.stateBoard !== null);
+
+// ---- 稳定恢复 ----
+
+/** 稳定恢复的结果行（成功/失败都放这儿，面板只念一句） */
+const recoveryLine = ref('');
+const recoveryBusy = ref(false);
+
+/** 每个 PC 的「能不能稳定恢复」判定（灰态原因逐条给，不让人猜） */
+const recoveryViews = computed(() => {
+  const board = store.stateBoard;
+  if (board === null) return {} as Record<string, { enabled: boolean; reason: string }>;
+  const out: Record<string, { enabled: boolean; reason: string }> = {};
+  for (const [id, pc] of Object.entries(board.pcs)) {
+    out[id] = stableRecoveryAvailability(pc.sheet);
+  }
+  return out;
+});
+
+/**
+ * 触发稳定恢复。
+ *
+ * 只送 `pc:<memberId>`——**小时数由服务端掷 1d4**（客户端传不得，服务端也会拒）。
+ */
+async function recoverStable(id: string): Promise<void> {
+  const board = store.stateBoard;
+  if (board === null || recoveryBusy.value) return;
+  const pc = board.pcs[id];
+  if (pc === undefined) return;
+  recoveryBusy.value = true;
+  recoveryLine.value = '';
+  try {
+    const res = await fetchRecoverStable(store.roomId, `pc:${id}`, {
+      adminToken: readAdminToken(),
+    });
+    if (!res.ok || res.data === undefined) {
+      recoveryLine.value = stableRecoveryFailureText(res.message);
+      return;
+    }
+    recoveryLine.value = formatStableRecoveryResult(res.data, pc.sheet.playerName);
+    // 服务端已落板 ⇒ 重新拉一次，本地 HP/死亡豁免才对得上
+    await store.fetchState();
+    syncDraftHpFromBoard();
+  } finally {
+    recoveryBusy.value = false;
+  }
+}
+
+// ---- 坠落伤害 ----
+
+/** 可作为坠落目标的令牌（PC + 桌上的怪物） */
+const fallTargets = computed<FallTarget[]>(() => {
+  const board = store.stateBoard;
+  if (board === null) return [];
+  const out: FallTarget[] = [];
+  for (const [id, pc] of Object.entries(board.pcs)) {
+    out.push({
+      tokenId: `pc:${id}`,
+      rulebook: pc.sheet.rulebook,
+      label: `${pc.sheet.playerName}（角色）`,
+    });
+  }
+  for (const monster of Object.values(board.monsters ?? {})) {
+    out.push({ tokenId: `mon:${monster.id}`, label: `${monster.name}（怪物）` });
+  }
+  return out;
+});
+
+/** 选中的坠落目标（默认第一个 PC） */
+const fallTargetId = ref('');
+/** 落差输入（尺） */
+const fallFeet = ref<number | string>(10);
+const fallLine = ref('');
+const fallBusy = ref(false);
+
+const fallTarget = computed<FallTarget | null>(
+  () => fallTargets.value.find((t) => t.tokenId === fallTargetId.value) ?? null,
+);
+/** 坠落按钮的可用性与原因（规则口径全在 `combat-recovery-tools.ts`） */
+const fallView = computed(() => fallAvailability(fallTarget.value));
+
+/** 目标列表变化时保持选中项有效（别让下拉指向一个已不存在的令牌） */
+watch(
+  fallTargets,
+  (targets) => {
+    if (targets.some((t) => t.tokenId === fallTargetId.value)) return;
+    fallTargetId.value = targets[0]?.tokenId ?? '';
+  },
+  { immediate: true },
+);
+
+/** 输入框失焦时把落差夹回 0–500 的整数（手感；提交前还会再严格校验一次） */
+function clampFallInput(): void {
+  fallFeet.value = clampFallFeet(fallFeet.value);
+}
+
+/**
+ * 触发坠落结算。
+ *
+ * 前端**不预判**「这次会不会受伤/倒地」——那是服务端的职责（每 10 尺 1d6、
+ * 上限 20d6、不足 10 尺无伤害也不倒地）。这里只把落差送上去、把回包念出来。
+ */
+async function resolveFall(): Promise<void> {
+  if (fallBusy.value) return;
+  const built = buildFallPayload(fallTarget.value?.tokenId ?? '', fallFeet.value);
+  if (!built.ok) {
+    fallLine.value = built.message;
+    return;
+  }
+  fallBusy.value = true;
+  fallLine.value = '';
+  try {
+    const res = await fetchFall(store.roomId, built.payload, { adminToken: readAdminToken() });
+    if (!res.ok || res.data === undefined) {
+      fallLine.value = fallFailureText(res.message);
+      return;
+    }
+    fallLine.value = formatFallResult(res.data, built.payload.feet);
+    // 服务端已落板（伤害 + 倒地状态）⇒ 重新拉一次
+    await store.fetchState();
+    syncDraftHpFromBoard();
+  } finally {
+    fallBusy.value = false;
+  }
+}
 
 // ---- 5e 渲染（T-M8-07）----
 
@@ -544,7 +741,7 @@ function hpPercent(current: number, max: number): number {
           :sheet="pc.sheet"
           :resources="pc.resources"
           :conditions="pc.conditions"
-          :admin-token="store.adminToken"
+          :derived="store.roster.find((r) => r.memberId === id)?.derived"
           @close="openSheet = null"
         />
 
@@ -759,7 +956,72 @@ function hpPercent(current: number, max: number): number {
             + 资源
           </button>
         </div>
+
+        <!--
+          稳定恢复（P1-9，Host 专用）：服务端掷 1d4 小时，恢复 1 点生命值。
+          灰态**写清为什么**（本仓规矩：不许让人对着灰按钮猜）——判定在
+          `combat-recovery-tools.ts`，与服务端 400 分支逐条对齐。
+        -->
+        <div v-if="hostToolsVisible" class="bv-board__pc-tools">
+          <button
+            class="bv-board__btn bv-board__btn--ghost"
+            type="button"
+            :disabled="!recoveryViews[id]?.enabled || recoveryBusy"
+            :title="
+              recoveryViews[id]?.enabled
+                ? '掷 1d4 小时，恢复 1 点生命值'
+                : recoveryViews[id]?.reason
+            "
+            @click="recoverStable(id)"
+          >
+            稳定恢复
+          </button>
+          <span v-if="!recoveryViews[id]?.enabled" class="bv-board__tool-hint">
+            {{ recoveryViews[id]?.reason }}
+          </span>
+        </div>
       </div>
+
+      <!--
+        坠落伤害（P1-9，Host 专用）：Host 声明落差，服务端掷骰、落伤、判倒地。
+        前端**不预判**会不会受伤/倒地——那是服务端的职责（每 10 尺 1d6、
+        上限 20d6、不足 10 尺无伤害也不倒地）。这里只送尺数、念回包。
+      -->
+      <template v-if="hostToolsVisible">
+        <h3 class="bv-board__section">坠落伤害（Host）</h3>
+        <div class="bv-board__fall">
+          <select v-model="fallTargetId" class="bv-board__input bv-board__fall-target">
+            <option v-for="t in fallTargets" :key="t.tokenId" :value="t.tokenId">
+              {{ t.label }}
+            </option>
+          </select>
+          <label class="bv-board__stat">
+            落差
+            <input
+              v-model="fallFeet"
+              class="bv-board__num"
+              type="number"
+              min="0"
+              max="500"
+              title="落差（尺）：服务端按每 10 尺 1d6 掷骰"
+              @blur="clampFallInput"
+            />
+            尺
+          </label>
+          <button
+            class="bv-board__btn"
+            type="button"
+            :disabled="!fallView.enabled || fallBusy"
+            :title="fallView.enabled ? '按这个落差结算坠落伤害' : fallView.reason"
+            @click="resolveFall"
+          >
+            {{ fallBusy ? '结算中…' : '结算坠落' }}
+          </button>
+        </div>
+        <p v-if="!fallView.enabled" class="bv-board__tool-hint">{{ fallView.reason }}</p>
+        <p v-if="fallLine !== ''" class="bv-board__tool-line">{{ fallLine }}</p>
+        <p v-if="recoveryLine !== ''" class="bv-board__tool-line">{{ recoveryLine }}</p>
+      </template>
 
       <div v-if="editable" class="bv-board__actions">
         <template v-if="!draft.active">
@@ -836,25 +1098,58 @@ function hpPercent(current: number, max: number): number {
   display: flex;
   flex-direction: column;
   gap: var(--bv-space-1);
+  /* 右栏只有 320px（含 padding），卡片必须能在其中收缩，不能按内容撑开 */
+  min-width: 0;
 }
+/*
+ * 摘要条：**第一行** 名字 + 系统徽标 + 详情按钮，**第二行** 职业（单行、尾部省略）。
+ *
+ * 病史（2026-11-01 Lead 试跑 r24-05-started.png）：此前名字与「职业」（预生成卡里是一整段
+ * 几百字的说明）同处一行且 `justify-content: space-between`，长文本抢走全部宽度，
+ * 名字被压成 min-content → **每行一个字**（「矮 人 牧 师」竖排）。
+ * 摘要就该是摘要：长描述归「详情」（点开是完整可读卡）。这里给名字 0 收缩下限、
+ * 职业单独占一行并在**尾部**省略，绝不把开头裁掉、也绝不靠缩字号硬塞。
+ */
 .bv-board__pc-head {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: var(--bv-space-2);
+  gap: 2px var(--bv-space-2);
+  min-width: 0;
 }
 .bv-board__pc-name {
+  flex: 1 1 auto;
+  min-width: 0;
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .bv-board__pc-job {
+  /* 第二行整行（flex-basis 100% 强制换行），单行、尾部省略 */
+  order: 3;
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--bv-text-tertiary);
 }
 .bv-board__pc-system {
-  margin-left: auto;
+  order: 2;
+  flex: 0 0 auto;
   padding: 0 var(--bv-space-1);
   border: 1px solid var(--bv-line-subtle);
   border-radius: var(--bv-radius-card);
   font-size: 10px;
   color: var(--bv-text-tertiary);
+}
+/* 「详情 / 收起详情」按钮不许被挤成竖排 */
+.bv-board__btn--detail {
+  order: 2;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .bv-board__pc-stats {
   display: flex;
@@ -1027,5 +1322,31 @@ function hpPercent(current: number, max: number): number {
   margin: 0;
   color: var(--bv-text-tertiary);
   font-size: 12px;
+}
+/* 稳定恢复 / 坠落伤害（P1-9）：Host 专用的小控件 */
+.bv-board__pc-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--bv-space-1);
+}
+.bv-board__tool-hint {
+  margin: 0;
+  color: var(--bv-text-tertiary);
+  font-size: 11px;
+}
+.bv-board__tool-line {
+  margin: 0;
+  color: var(--bv-text-secondary);
+  font-size: 12px;
+}
+.bv-board__fall {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--bv-space-2);
+}
+.bv-board__fall-target {
+  flex: 1 1 120px;
 }
 </style>

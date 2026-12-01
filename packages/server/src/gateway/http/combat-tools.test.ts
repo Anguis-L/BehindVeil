@@ -180,7 +180,10 @@ describe('管理面门控（与 dnd2024.ts 同口径）', () => {
       payload: ENCOUNTER_BODY,
     });
     expect(noToken.statusCode).toBe(401);
-    expect(noToken.json()).toMatchObject({ code: 'E-RULE-01' });
+    // 门禁是**跨路由的唯一实现**（M25 / P2-15）：code 统一为 `E-ROOM-01`。
+    // 这里原本断言 `E-RULE-01`——那正是「同一规则抄 16 份」漂出来的 7 种 code 之一
+    // （E-CARD-01 / E-LLM-01 / E-MOD-01 / E-MON-01 / E-PC-01 / E-RULE-01 / E-ROOM-01）。
+    expect(noToken.json()).toMatchObject({ code: 'E-ROOM-01' });
 
     const wrongToken = await secured.inject({
       method: 'POST',

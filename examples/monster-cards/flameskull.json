@@ -1,0 +1,35 @@
+{
+  "id": "flameskull",
+  "name": "火焰头骨",
+  "cr": "4",
+  "ac": 13,
+  "hpExpr": "9d4+18",
+  "attackBonus": 5,
+  "damageExpr": "3d6",
+  "damageType": "fire",
+  "speedFt": 40,
+  "attacksPerTurn": 2,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 3,
+  "resistances": ["lightning", "necrotic", "piercing"],
+  "immunities": ["cold", "fire", "poison"],
+  "ranged": {
+    "normalFt": 30,
+    "longFt": 30
+  },
+  "notes": "多重攻击：火焰射线 +5 两次，各 3d6 火焰（30 尺）。照明：15 尺微光或明亮可切换。魔法抗性：对抗法术的豁免有优势。复原：被摧毁 1 小时后满血复活，除非在残骸上洒圣水、施放驱散魔法或移除诅咒。状态免疫魅惑/恐慌/麻痹/中毒/倒地。步行 0、飞行 40（悬浮）。潮音洞穴 12 区。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "type": "undead",
+  "sleepImmune": true,
+  "saveBonus": {
+    "str": -5,
+    "dex": 3,
+    "con": 2,
+    "int": 3,
+    "wis": 0,
+    "cha": 0
+  },
+  "conditionImmunities": ["charmed", "frightened", "paralyzed", "poisoned", "prone"]
+}

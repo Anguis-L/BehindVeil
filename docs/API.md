@@ -7,7 +7,7 @@
 >
 > 本文只是给人看的导读，真正以那两份为准。
 
-**最近更新：2026-10-01**（M8：5e 角色卡判别联合、damage/heal/sanity 指令、Host 转让/副 Host）
+**最近更新：2026-10-31**（M25：短休/长休、升级写卡、名册同步进板、怪物特殊动作、魔法物品、战利品给与）
 
 ## 一句话：接口分成两条通道
 
@@ -34,6 +34,16 @@
 ✅ AI 数值指令：`damage` / `heal` / `sanity` 服务端掷骰并自动写状态板（M8）
 ✅ Host 转让 / 副 Host：`POST /rooms/{id}/host-transfer`、`PUT /rooms/{id}/co-host`（M8）
 ✅ AI 叙事流 `narration:delta` / `narration:done`、`ai:invoke`（M3 已实装）
+✅ 战术地图：建图 / 移动 / 揭示 / 传送 / 落标记 / 切图，令牌与尺格服务端算（M17）
+✅ 战斗：KP 回合 / 攻击 / 动作 / 施法 / 条件 / 死亡豁免 / 协助急救 / 遭遇边界与先攻（M18–M23）
+✅ **短休与长休**：`combat:short-rest` / `combat:long-rest`——生命骰、法术位重置、力竭、24 小时闸门全在服务端算（M25 / P0-1）
+✅ **休息会复原怨灵生命汲取的「生命上限削减」**（原文 `lasts until the target finishes a long rest`；短休不清，M25 / P1-1）
+✅ **升级写路径**：`POST .../level-up` 真的改 `level` / 熟练 / HP / 法术位（此前 `level` 全仓只读，LMoP 按幕升级全落空，M25 / P0-2）
+✅ **名册同步进板**：`POST .../sync-to-board`——开团后才绑的卡能进状态板（M25 / P0-7）
+✅ **怪物特殊动作**：毒息（30 尺锥 / DC 14 / 12d6 / 成功半伤 / 充能 5）、腐化凝视、眼波射线、生命汲取（含「降低生命上限，持续到长休」）（M25 / P1-1）
+✅ **魔法物品真的改数值**：`+N` 武器同时加攻击与伤害、`+N` 护甲加 AC，卸下复原；**魔法武器穿透「非魔法攻击抗性」**（M25 / P1-2）
+✅ **战利品给与**：Host 能在界面上把物品交给某个 PC（给与 / 取走 / 设为当前武器 / 穿上脱下）（M25 / P2-1）
+✅ **怪物卡库全部可从界面使用**：44 张全局示例卡（LMoP 28/28 覆盖）+ **模组可自带 `monster-cards/`**（全新部署不会再「一只怪都放不出来」）；放桌时 HP 由服务端 CSPRNG 现掷（M25 / P0-3、P2-5）
 
 还没轮到的（按里程碑排队，不提前做）：
 
@@ -49,6 +59,7 @@
 | POST | `/rooms` | 建房，**响应里带一次性 hostToken** |
 | GET | `/rooms` | 房间列表 |
 | GET | `/rooms/{id}` | 房间详情 |
+| DELETE | `/rooms/{id}` | **删除房间**（P2-31）：删掉整个 `data/rooms/{id}/`（房间文件 + 名册 + 全部会话的 messages/state/世界书/向量缓存）⇒ **204，不可恢复**（不备份）。`requireAdmin`。⚠️ 已知：`data/index/global.jsonl`（跨房间索引）**不随之清理**（派生数据、Windows 下句柄常开删不动；`/search` 可能命中已删房间的索引行，直到 `aidle-reindex` 全量重建）；`data/logs/audit-dice.jsonl`（骰子审计）**有意保留**。 |
 | POST | `/rooms/{id}/invite-reset` | 重置 6 位邀请码 |
 | PATCH | `/rooms/{id}/settings` | 改房间名 / 人数上限 / 默认会话设置 |
 | PATCH | `/rooms/{id}/sessions/{sid}/settings` | 改当前会话的运行时设置（温度 / 裁剪窗 / 世界书预算 / **nat20Rule**） |
@@ -57,9 +68,11 @@
 | POST | `/rooms/{id}/sessions/{sid}/end` | 结束某一场 |
 | PUT | `/rooms/{id}/active-session` | 切换当前活跃场次（接着上一场跑） |
 | GET | `/rooms/{id}/messages` | 翻历史消息（`beforeSeq` 向前翻页）—— **玩家端点，免令牌** |
-| GET | `/rooms/{id}/pcs` | 列出 PC 声明（M5） |
-| PUT | `/rooms/{id}/pcs/{memberId}` | 声明 / 覆盖 PC（cardId 或速建表 sheet 二选一，M5） |
-| DELETE | `/rooms/{id}/pcs/{memberId}` | 撤销 PC 声明（M5） |
+| GET | `/rooms/{id}/pcs` | 列出 PC 声明（M5）。每项带 **`derived`**（**服务端现算的只读派生值**，P2-26）：`derived.passivePerception` = **10 + 察觉修正**（只有 dnd5e 卡返回；COC7/generic 无此口径 ⇒ 不带该字段）。⚠️ 它**不进存档**、也**不是突袭判定**（`combat:start` 的 `surprise` 仍由 Host 手选，引擎有意不推导） |
+| PUT | `/rooms/{id}/pcs/{memberId}` | 声明 / 覆盖 PC（cardId 或速建表 sheet 二选一，M5）。**开团后**：该成员已在当前会话里 → **409**（名册改动对本场角色无影响 = 静默无效）；还没进会话（中途加入者）与未开团照旧放行（M25 / P2-21） |
+| DELETE | `/rooms/{id}/pcs/{memberId}` | 撤销 PC 声明（M5）。开团后对**已在会话里**的成员同样 **409**（同上，P2-21） |
+| POST | `/rooms/{id}/pcs/{memberId}/level-up` | **升级写卡**：`{ toLevel? }`。等级/PB/HP/法术位全部服务端算（M25 / P0-2） |
+| POST | `/rooms/{id}/pcs/{memberId}/sync-to-board` | **把名册里的角色同步进当前状态板**（中途加入的逃生门；已在板上回 409，M25 / P0-7） |
 | GET | `/cards` | 卡库列表（摘要） |
 | POST | `/cards` | 上传角色卡（PNG / JSON，走三步导入流） |
 | GET | `/cards/{cardId}` | 取角色卡全文 |
@@ -78,6 +91,11 @@
 | PUT | `/rooms/{id}/worldbook` | **全量保存**房间世界书（结构错误 400 且不落盘；语义隐患 200 + warnings，M11） |
 | GET | `/modules/{id}/worldbook` | 读模组世界书（**只读**，模组包是外部资产；要改就复制到房间层，M11） |
 | GET | `/search` | 跨房间消息检索：`?q=&roomId=&limit=`（M11；走 `data/index/global.jsonl`，结果含暗骰行） |
+| GET | `/monster-cards` | 怪物卡库（**有效视图**：全局 ∪ 所有已装载模组；`?moduleRef=` 收窄。M15 / M25 改为有效视图） |
+| POST | `/monster-cards` | 建一张怪物卡（43 个字段的模板，放桌时 HP 由服务端 CSPRNG 现掷） |
+| GET | `/monster-cards/{cardId}` | 取一张怪物卡；走**同一个解析函数**，所以「列表里看得见的详情不 404」 |
+| DELETE | `/monster-cards/{cardId}` | 删一张怪物卡（会同步移除板上的幽灵棋子） |
+| POST | `/rooms/{id}/monsters` | 把怪物卡放上桌：`{ cardId, count }`；实例走 `copyCardFields` 全套（`type`/`actions`/`damageType`…） |
 
 模组以目录形态放置（`data/modules/<id>/` + manifest + 三件套），zip 上传不在此列。
 
@@ -117,6 +135,22 @@
 | `state:update` | 改状态板（带乐观锁版本号，冲突回 E-ST-01 并广播最新版） | ✅ 可用（M5） |
 | `state:snapshot` | 打一张状态快照钉在 prompt 里；每 20 条消息会提醒 KP | ✅ 可用（M5） |
 | `ai:invoke` | 主动召唤 KP 说话（每人每轮 1 次） | ✅ 可用（M3） |
+| `map:create` / `map:move` / `map:reveal` / `map:travel` / `map:add-mark` / `map:switch` | 战术地图：建图 / 移动 / 揭示 / 传送 / 落标记 / 切图 | ✅ 可用（M17） |
+| `combat:kp-turn` / `combat:attack` / `combat:action` / `combat:cast` | KP 回合决策 / 攻击 / 动作 / 施法（法术位、专注、抗性服务端算） | ✅ 可用（M18–M24） |
+| `combat:condition` / `combat:death-save` / `combat:stabilize` | 施加或解除状态 / 死亡豁免 / 协助急救 | ✅ 可用（M19–M21） |
+| `combat:start` / `combat:end` / `combat:roll-initiative` | 遭遇边界与掷先攻（**推进回合一律 Host 手动**） | ✅ 可用（M23） |
+| `combat:short-rest` / `combat:long-rest` | **短休 / 长休**：生命骰、法术位重置、力竭、24 小时闸门全在服务端算 | ✅ 可用（M25 / P0-1） |
+| `item:use` | **使用消耗品**（治疗药水 2d4+2）：骰子服务端掷、HP 服务端落板、数量服务端减 | ✅ 可用（M25 / P2-6） |
+
+> **M25 的两条休息事件为什么重要**：在此之前 `Resource.resetOn` 只是「给主持人看的标签」，
+> 服务端**不做任何自动重置**——法术位花完就没了，而 LMoP 五幕里玩家必然要休息。
+> 现在短休花生命骰回血（`max(1, 1d{职业骰}+体质)`）、长休回满 HP + 重置法术位 + 力竭 −1，
+> 并靠时间戳拒绝「24 小时内第二次长休」（**不引入任何定时器**）。
+>
+> **`item:use` 为什么走 Socket 而不是 REST**：这条链路要房间串行队列 + 服务端掷骰落审计 +
+> `state:broadcast` + system 播报，只有网关里有（HTTP 管理面只写盘、不广播）。payload 里
+> **没有任何数值**——治疗量由 `rollDice(createCsprngRandom())` 掷出并落审计流水；
+> 权限是**角色本人 或 Host/副 Host**（0 血昏迷时普通玩家本人不能喝，得由 Host 灌药）。
 
 服务端 → 客户端：
 
@@ -202,8 +236,9 @@ curl -X POST http://127.0.0.1:8787/rooms/V1StGXR8_Z5j/sessions/s_01J9Z8Y7X6/end
 ## 角色卡：一套契约两种规则书（M8）
 
 - `PCSheet` 是按 `rulebook` 字段的判别联合：COC7 卡（str…san/skills）与 5e 卡（六维 abilities / 熟练加值 / AC / HP max+current / 熟练技能与豁免）。**旧数据不用迁移**：没有 `rulebook` 字段的存量卡和 state.json 一律按 coc7 解析。
-- 技能取值永远服务端现算：COC7 查 `skills[名]`；5e = `floor((属性−10)/2) + (熟练 ? 熟练加值 : 0)`，AI 和客户端都只传名字不传数值。中文/英文技能名都认（「察觉」= perception）。
-- 卡库面板有 COC7 / D&D 5e 两份速建表模板，粘贴 JSON 改数值即可声明。
+- 技能取值永远服务端现算：COC7 查 `skills[名]`；5e = `floor((属性−10)/2) + (熟练 ? 熟练加值 : 0)`，AI 和客户端都只传名字不传数值。中文/英文技能名都认（「察觉」= perception），且**中英文互通**：卡里写 `巧手`、AI 问 `sleightofhand` 也是同一个技能（两边都归一到规范键再比，M25 / P0-10）。
+- **5e 的技能名必须是 2024 版的 18 个**：官方中文名（特技 / 驯兽 / 奥秘 / 运动 / 欺瞒 / 历史 / 洞悉 / 威吓 / 调查 / 医药 / 自然 / 察觉 / 表演 / 游说 / 宗教 / 巧手 / 隐匿 / 求生）或英文 id（`sleightofhand` 等，写法不限大小写与空格）。旧译名 `杂技` / `洞察` / `说服` / `生存` / `医疗` 作为**别名**仍然认，但**写错的名字会被拒绝**（`PUT /rooms/{id}/pcs/{memberId}`、`POST /pc-cards` 回 `E-CARD-01` / `E-PC-01`，文案含那个名字与建议写法，例如 `戏法` → 巧手），**不会再静默当成「没有这个熟练项」**。注：`戏法` 不是技能——它是 cantrip 的说法（法术环阶 0）。
+- 卡库面板有 COC7 / D&D 5e 两份速建表模板，粘贴 JSON 改数值即可声明。界面「选择玩家卡」读的是**卡库**（`data/cards/`，chara_card_v3 + `extensions.aidle.pcSheet`）；`examples/pc-cards/` 那套 PC 卡库要用 `scripts/export-pc-cards-to-library.mjs` 导出成卡库卡才能在里面选到（两者由用例守同步）。
 
 ## AI 数值指令：伤害 / 治疗 / 理智（M8）
 

@@ -1,0 +1,20 @@
+{
+  "id": "cultist",
+  "name": "邪教徒",
+  "cr": "1/8",
+  "ac": 12,
+  "hpExpr": "2d8",
+  "attackBonus": 3,
+  "damageExpr": "1d6+1",
+  "damageType": "slashing",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 1,
+  "notes": "弯刀 +3 1d6+1 斩击。黑暗虔诚：对抗魅惑与恐慌的豁免有优势。欺瞒 +2、宗教 +2。雷树镇 13 区 6 名（含法夫里克 AC 12 / HP 9）；不想动手，只想不被打扰。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "type": "humanoid",
+  "saveBonus": { "str": 0, "dex": 1, "con": 0, "int": 0, "wis": 0, "cha": 0 }
+}

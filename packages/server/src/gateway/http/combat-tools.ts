@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { makeRequireAdmin } from './admin-gate.js';
 import { z } from 'zod';
 import { EncounterInputSchema, MobResolveInputSchema } from '@behindveil/shared';
 import { assessEncounter } from '../../domain/encounter/assess.js';
@@ -32,16 +33,7 @@ export interface CombatToolsRouteDeps {
 export function registerCombatToolsRoutes(app: FastifyInstance, deps: CombatToolsRouteDeps): void {
   const { adminToken } = deps;
 
-  const requireAdmin = async (
-    req: { headers: Record<string, unknown> },
-    reply: { code(statusCode: number): { send(payload: unknown): unknown } },
-  ): Promise<unknown> => {
-    if (adminToken === undefined) return undefined;
-    if (req.headers['x-admin-token'] !== adminToken) {
-      return reply.code(401).send({ code: 'E-RULE-01', message: '管理面需要 X-Admin-Token 令牌' });
-    }
-    return undefined;
-  };
+  const requireAdmin = makeRequireAdmin(adminToken);
 
   /** 遭遇构建评估：预算 / 花费 / 剩余 / 实际难度 / 可读提示 */
   app.post('/combat/encounter/assess', { preHandler: requireAdmin }, async (req, reply) => {

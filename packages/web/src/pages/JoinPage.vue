@@ -29,6 +29,28 @@ const adminTokenDraft = ref('');
 const creating = ref(false);
 const copied = ref(false);
 
+// 已有房间（P2-31）：列表 + 删除。管理面 GET /rooms —— 此前前端零调用 ⇒ 界面上根本没有房间列表。
+const roomsOpen = ref(false);
+const pendingDeleteId = ref<string | null>(null);
+const deletingId = ref<string | null>(null);
+
+async function toggleRooms(): Promise<void> {
+  roomsOpen.value = !roomsOpen.value;
+  if (roomsOpen.value) await store.loadRooms();
+}
+
+/** 二次确认后真的删：删成功从列表移除；若删的正是当前所在的房，则回首页（清座席） */
+async function confirmDeleteRoom(id: string): Promise<void> {
+  deletingId.value = id;
+  try {
+    const ok = await store.deleteRoomById(id);
+    if (ok && store.roomId === id) store.leaveRoom();
+  } finally {
+    deletingId.value = null;
+    pendingDeleteId.value = null;
+  }
+}
+
 // 座席恢复（2026-10-07）：刷新后凭 sessionStorage 原座重进；失败则回填邀请码与昵称
 onMounted(() => {
   void store.restoreSeat().then((res) => {
@@ -97,6 +119,7 @@ async function copyInvite(): Promise<void> {
     <section class="bv-join__card">
       <h1 class="bv-join__title">BehindVeil</h1>
       <p class="bv-join__subtitle">AI 当守秘人的多人文字跑团</p>
+      <p v-if="store.error" class="bv-join__error">{{ store.error }}</p>
 
       <div class="bv-join__modes" role="tablist">
         <button
@@ -236,6 +259,47 @@ async function copyInvite(): Promise<void> {
         <span class="bv-join__setup-note">让 AI 当 KP 之前，得先告诉它接哪个模型</span>
       </div>
 
+      <div class="bv-join__rooms">
+        <button class="bv-join__link" type="button" @click="toggleRooms">
+          {{ roomsOpen ? '收起已有房间' : '查看 / 删除已有房间' }}
+        </button>
+        <div v-if="roomsOpen" class="bv-join__roomlist">
+          <p v-if="store.roomsLoading" class="bv-join__hint">读取中…</p>
+          <p v-else-if="store.rooms.length === 0" class="bv-join__hint">还没有房间。</p>
+          <ul v-else class="bv-join__rooms-ul">
+            <li v-for="r in store.rooms" :key="r.id" class="bv-join__room">
+              <span class="bv-join__room-name">{{ r.name }}</span>
+              <span class="bv-join__room-meta">{{ r.activeSessionId ? '进行中' : '未开团' }}</span>
+              <template v-if="pendingDeleteId === r.id">
+                <span class="bv-join__room-confirm"
+                  >将删除该房间的全部会话、消息与状态板，不可恢复。</span
+                >
+                <button
+                  type="button"
+                  class="bv-join__danger"
+                  :disabled="deletingId === r.id"
+                  @click="confirmDeleteRoom(r.id)"
+                >
+                  {{ deletingId === r.id ? '删除中…' : '确定删除' }}
+                </button>
+                <button type="button" class="bv-join__ghost" @click="pendingDeleteId = null">
+                  取消
+                </button>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="bv-join__room-del"
+                @click="pendingDeleteId = r.id"
+              >
+                删除
+              </button>
+            </li>
+          </ul>
+          <p v-if="store.error" class="bv-join__error">{{ store.error }}</p>
+        </div>
+      </div>
+
       <ol class="bv-join__steps">
         <li><strong>新建房间</strong> → 拿到邀请码发给朋友</li>
         <li><strong>接一个 AI 模型</strong> → 它是守秘人的脑子</li>
@@ -257,6 +321,13 @@ async function copyInvite(): Promise<void> {
 }
 .bv-join__card {
   width: min(400px, calc(100vw - 32px));
+  /*
+   * border-box 不可省（2026-10-31 试跑发现）：本项目**没有全局 box-sizing reset**
+   * （tokens.css 里没有 `*` 规则），所以默认 content-box 下 width 是内容宽，
+   * 实际总宽 = min(400, 100vw-32) + padding 32×2 + border 1×2。
+   * 390px 屏上实测 424 > 390 → 卡片横向溢出 34px、右侧被裁、出现横向滚动条。
+   */
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: var(--bv-space-4);
@@ -422,5 +493,66 @@ async function copyInvite(): Promise<void> {
 }
 .bv-join__steps strong {
   color: var(--bv-text-secondary);
+}
+.bv-join__rooms {
+  margin-top: 8px;
+}
+.bv-join__roomlist {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--bv-border);
+  border-radius: 8px;
+}
+.bv-join__rooms-ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bv-join__room {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.bv-join__room-name {
+  font-weight: 600;
+  color: var(--bv-text-secondary);
+}
+.bv-join__room-meta {
+  font-size: 11px;
+  color: var(--bv-text-tertiary);
+}
+.bv-join__room-confirm {
+  flex: 1 1 100%;
+  font-size: 12px;
+  color: var(--bv-danger, #c0392b);
+}
+.bv-join__room-del,
+.bv-join__danger,
+.bv-join__ghost {
+  margin-left: auto;
+  font-size: 12px;
+  padding: 2px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.bv-join__room-del,
+.bv-join__ghost {
+  background: transparent;
+  border: 1px solid var(--bv-border);
+  color: var(--bv-text-secondary);
+}
+.bv-join__danger {
+  background: var(--bv-danger, #c0392b);
+  border: 1px solid var(--bv-danger, #c0392b);
+  color: #fff;
+}
+.bv-join__danger:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 </style>

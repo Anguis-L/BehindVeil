@@ -84,14 +84,17 @@ describe('abilityModifier / modifierText', () => {
 });
 
 describe('mayCastSpells', () => {
-  it('六职业都算可能施法（决定要不要拉法术库）', () => {
-    for (const c of ['wizard', 'bard', 'sorcerer', 'druid', 'paladin']) {
+  it('施法职业都算可能施法（决定要不要拉法术库）', () => {
+    // M25 补牧师：它是 LMoP 官方「矮人牧师」卡的核心，不进这张表就看不到法术书
+    for (const c of ['wizard', 'bard', 'sorcerer', 'druid', 'paladin', 'cleric']) {
       expect(mayCastSpells(c)).toBe(true);
     }
   });
 
   it('战系与未填职业不拉库', () => {
     expect(mayCastSpells('fighter')).toBe(false);
+    // 游荡者本体不施法：诡术师子职才是 1/3 施法者，子职施法不在本轮范围
+    expect(mayCastSpells('rogue')).toBe(false);
     expect(mayCastSpells(undefined)).toBe(false);
     expect(mayCastSpells('')).toBe(false);
   });
@@ -221,6 +224,55 @@ describe('pcSheetView（5e）', () => {
     expect(ids).toContain('resources');
   });
 
+  /**
+   * **P2-26**：被动察觉是**服务端算好的派生值**，前端只显示。
+   *
+   * 守两件事：① 服务端给了就在「熟练技能」里出现（**带来源说明**，可解释）；
+   * ② **服务端没给就不显示**（COC7 卡、或旧响应 ⇒ 零迁移），
+   * 而且**前端绝不自己算** —— 否则就是同一规则两份实现。
+   */
+  it('服务端给了 derived.passivePerception ⇒ 在「熟练技能」里显示（带来源）', () => {
+    const view = pcSheetView({
+      sheet: wizardSheet,
+      resources: wizardSlots(),
+      spells: lib,
+      spellsLoaded: true,
+      derived: { passivePerception: 13 },
+    });
+    const skills = view.sections.find((s) => s.id === 'skills');
+    const row = skills?.rows.find((r) => r.label === '被动察觉');
+    expect(row, '应出现「被动察觉」这一行').toBeDefined();
+    expect(row?.value).toBe('13');
+    // 可解释：说明它是 10 + 察觉修正，不是猜的
+    expect(row?.note).toContain('10 +');
+    expect(row?.note).toContain('不存档');
+  });
+
+  it('服务端没给 derived ⇒ **不显示**该行（零迁移；前端也不自己算）', () => {
+    const view = pcSheetView({
+      sheet: wizardSheet,
+      resources: wizardSlots(),
+      spells: lib,
+      spellsLoaded: true,
+    });
+    const skills = view.sections.find((s) => s.id === 'skills');
+    expect(skills?.rows.some((r) => r.label === '被动察觉')).toBe(false);
+  });
+
+  it('前端**不重算**：derived 给什么就显示什么（哪怕与卡面属性不符）', () => {
+    // 若前端自己算（WIS 16 + 熟练），会得到 10+3+2=15；这里故意给 9 ⇒ 必须显示 9
+    // （这证明「唯一实现」在服务端，前端只是展示）
+    const view = pcSheetView({
+      sheet: wizardSheet,
+      resources: wizardSlots(),
+      spells: lib,
+      spellsLoaded: true,
+      derived: { passivePerception: 9 },
+    });
+    const skills = view.sections.find((s) => s.id === 'skills');
+    expect(skills?.rows.find((r) => r.label === '被动察觉')?.value).toBe('9');
+  });
+
   it('属性行带调整值，熟练豁免有标记', () => {
     const view = pcSheetView({
       sheet: wizardSheet,
@@ -258,6 +310,17 @@ describe('pcSheetView（5e）', () => {
     expect(bow?.note).toContain('射程 80/320 尺');
   });
 
+  it('没有 equippedWeapon 的旧卡：按服务端口径把清单第一件标为已装备', () => {
+    // `weaponOf`（服务端）在 equippedWeapon 缺失/匹配不到时退回 `list[0]`；
+    // 展示若只认名字匹配，就会出现「服务端在用它、面板却没标已装备」的错位。
+    const sheet = { ...wizardSheet, equippedWeapon: undefined };
+    const view = pcSheetView({ sheet, resources: [], spells: [], spellsLoaded: true });
+    const weapons = view.sections.find((s) => s.id === 'weapons')?.rows ?? [];
+    expect(weapons[0]?.label).toBe('匕首');
+    expect(weapons[0]?.note).toContain('已装备');
+    expect(weapons[1]?.note ?? '').not.toContain('已装备');
+  });
+
   it('资源行标出长休恢复', () => {
     const view = pcSheetView({
       sheet: wizardSheet,
@@ -269,6 +332,55 @@ describe('pcSheetView（5e）', () => {
     expect(res[0]?.label).toBe('一环法术位');
     expect(res[0]?.value).toBe('4/4');
     expect(res[0]?.note).toBe('长休恢复');
+  });
+
+  /**
+   * 魔法物品（M25 / P1-2）：玩家要能一眼看出「身上有什么、加值从哪来」。
+   * 展示层只读角色卡字段，不算规则（+1 到底进不进结算由服务端算）。
+   */
+  it('+1 武器在武器行标出魔法加值', () => {
+    const sheet = {
+      ...wizardSheet,
+      weapons: [{ name: '塔隆', damageExpr: '1d8+3', damageType: 'slashing', magicBonus: 1 }],
+      equippedWeapon: '塔隆',
+    };
+    const view = pcSheetView({ sheet, resources: [], spells: [], spellsLoaded: true });
+    const row = (view.sections.find((s) => s.id === 'weapons')?.rows ?? []).find(
+      (r) => r.label === '塔隆',
+    );
+    expect(row?.value).toBe('1d8+3');
+    expect(row?.note).toContain('+1（魔法武器）');
+    expect(row?.note).toContain('已装备');
+  });
+
+  it('魔法物品分组列出已装备/未装备与 AC 加值', () => {
+    const sheet = {
+      ...wizardSheet,
+      items: [
+        { name: '龙卫', equipped: true, acBonus: 1, notes: '对龙类吐息豁免优势' },
+        { name: '防护戒指', equipped: false, acBonus: 1 },
+        { name: '治疗药水', equipped: true },
+      ],
+    };
+    const view = pcSheetView({ sheet, resources: [], spells: [], spellsLoaded: true });
+    const section = view.sections.find((s) => s.id === 'magicItems');
+    expect(section?.title).toBe('魔法物品');
+    const rows = section?.rows ?? [];
+    expect(rows.find((r) => r.label === '龙卫')?.value).toBe('AC +1');
+    expect(rows.find((r) => r.label === '龙卫')?.note).toContain('已装备');
+    expect(rows.find((r) => r.label === '龙卫')?.note).toContain('对龙类吐息豁免优势');
+    expect(rows.find((r) => r.label === '防护戒指')?.note).toContain('未装备（不生效）');
+    expect(rows.find((r) => r.label === '治疗药水')?.value).toBe('—');
+  });
+
+  it('没有 items 字段的旧卡：不渲染魔法物品分组', () => {
+    const view = pcSheetView({
+      sheet: wizardSheet,
+      resources: wizardSlots(),
+      spells: lib,
+      spellsLoaded: true,
+    });
+    expect(view.sections.map((s) => s.id)).not.toContain('magicItems');
   });
 
   it('法术书按环阶分组（这就是用户要的「法术列表」）', () => {

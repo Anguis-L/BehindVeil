@@ -1,6 +1,7 @@
 import { SCHEMA_VERSION, migrateArchive, type WorldBook } from '@behindveil/shared';
 import { JsonStore } from '../../adapters/storage/json-store.js';
 import type { DataLayout } from '../../adapters/storage/layout.js';
+import { loadModule } from '../module/library.js';
 import { validateWorldBook, type WorldBookLoadResult } from './validate.js';
 
 /**
@@ -63,6 +64,61 @@ export async function readRoomWorldBook(
 export interface WriteWorldBookResult {
   book: WorldBook;
   warnings: string[];
+}
+
+/**
+ * 房间世界书 + 模组世界书的**合并视图**（管线与预览的唯一读取口径）。
+ *
+ * 为什么需要（2026-10-31 实测缺陷）：M11 把模组层定为「只读、要改就复制到房间层」，
+ * 但管线 S3 只读 `data/rooms/<id>/worldbook.json`——**没有任何代码把模组自带的世界书
+ * 送进 prompt**。后果是模组包里精心写的条目（LMoP 33 条、含 27 条 kpOnly 模组真相）
+ * 一条也进不了上下文：S3 trace 实测 `entryCount: 0`，KP 只能靠 KP 卡里的那段人格硬撑。
+ * 而「复制到房间层」是**手工操作**，没人点过就等于没有——这不是用户该背的锅。
+ *
+ * 合并口径（与编辑器「复制到房间」的语义一致，避免两套优先级）：
+ * - **房间层优先**：同 uid 时房间层整条覆盖模组层（玩家改过的版本才是真相）；
+ * - 其余模组层条目按原 uid 并入；
+ * - 房间层独有的条目保留。
+ *
+ * 只读：模组包本身不被写（外部资产，D-08 不变）。
+ */
+export async function readEffectiveWorldBook(
+  layout: DataLayout,
+  roomId: string,
+  moduleId: string | undefined,
+): Promise<WorldBookLoadResult> {
+  const room = await readRoomWorldBook(layout, roomId);
+  if (moduleId === undefined) return room;
+
+  const moduleBook = await loadModuleWorldBook(layout, moduleId);
+  if (moduleBook === null) return room;
+
+  const merged = new Map<number, WorldBook['entries'][number]>();
+  for (const entry of moduleBook.entries) merged.set(entry.uid, entry);
+  // 房间层覆盖模组层同 uid 条目
+  for (const entry of room.book.entries) merged.set(entry.uid, entry);
+
+  const entries = [...merged.values()].sort((a, b) => a.uid - b.uid);
+  const result = validateWorldBook({ entries });
+  if (!result.ok || result.book === null) {
+    // 模组条目自身已在装载时校验过；合并后再校验一次是防「房间层与模组层
+    // 各自合法、合并后 uid 撞车」。撞车按房间层优先已经消解，这里只兜底。
+    throw new Error(`世界书合并校验未通过：\n${result.errors.join('\n')}`);
+  }
+  return { book: result.book, warnings: [...room.warnings, ...result.warnings] };
+}
+
+/**
+ * 只读载入模组自带世界书。模组不存在 / 装载失败 → null（不抛错：模组世界书缺席
+ * 不该让整个 prompt 预览或 AI 回合失败，与「模组装载失败回退默认 KP 卡」同口径）。
+ */
+async function loadModuleWorldBook(
+  layout: DataLayout,
+  moduleId: string,
+): Promise<WorldBook | null> {
+  const loaded = await loadModule(layout, moduleId).catch(() => null);
+  if (!loaded?.ok) return null;
+  return loaded.module.worldBook;
 }
 
 /**

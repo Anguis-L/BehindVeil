@@ -1,8 +1,11 @@
 import { appendFile, mkdir } from 'node:fs/promises';
+import { monsterSaveBonusOf } from '@behindveil/shared';
 import { Server, type Socket } from 'socket.io';
 import {
   CLIENT_EVENT_SCHEMAS,
+  CONDITION_LABELS,
   PROTOCOL_VERSION,
+  TOKEN_MON_PREFIX,
   SERVER_EVENT_SCHEMAS,
   StateBoardSchema,
   isClientEvent,
@@ -29,6 +32,7 @@ import {
   SPELL_LEVEL_LABELS,
   SPELL_SLOT_RESOURCE_NAMES,
   spellSlotLevelFor,
+  emptyNarrativeProgress,
   type CombatCastPayload,
 } from '@behindveil/shared';
 import type { FastifyInstance } from 'fastify';
@@ -46,6 +50,7 @@ import { DirectiveSuccessTracker } from '../domain/ai-directive/degrade.js';
 import type { DirectiveScanEvent } from '../domain/ai-directive/scan.js';
 import { runAiTurn, type NarrativeEffectOutcome } from '../domain/ai-directive/loop.js';
 import { narrativeGuidanceOf } from '../domain/narrative/input.js';
+import { resolveNarrativeProgress } from '../domain/narrative/progress.js';
 import type {
   AddMapMarkPayload,
   CombatActionPayload,
@@ -78,9 +83,21 @@ import { abilityModifier } from '../domain/dnd2024/progression.js';
 import { buildCombatSituation } from '../domain/combat/assessment.js';
 import { renderCombatCue, type CombatCue } from '../domain/combat/cue.js';
 import { applyDamageRules, critDamageExpr, planAttack } from '../domain/combat/attack.js';
-import { conditionsOf } from '../domain/combat/condition-source.js';
+import { isMagicalWeapon } from '../domain/combat/magic-items.js';
+import {
+  conditionsOf,
+  spellEffectsOf,
+  withConditions,
+  withSpellEffects,
+} from '../domain/combat/condition-source.js';
+import { conditionImmunityOf } from '../domain/combat/condition-immunity.js';
+import { monsterImmunityNotices } from '../domain/combat/condition-immunity-notice.js';
 import { effectsOf, tickConditionRounds } from '../domain/combat/conditions.js';
-import { burningTick, suffocationExhaustionGain } from '../domain/combat/hazards.js';
+import {
+  burningTick,
+  damageOnSuccessfulSave,
+  suffocationExhaustionGain,
+} from '../domain/combat/hazards.js';
 import { assessEncounter } from '../domain/encounter/assess.js';
 import { resolveMobAttack } from '../domain/mob/resolve.js';
 import { applyResolvedDamage, resolveAttack } from '../domain/combat/resolve-attack.js';
@@ -92,7 +109,38 @@ import {
   stabilizeSucceeds,
   STABILIZE_DC,
 } from '../domain/combat/death.js';
+import { hitDicePoolOf, planLongRest, planShortRest } from '../domain/combat/rest.js';
 import { chooseOption, generateOptions, attacksPerTurnOf } from '../domain/combat/tactics.js';
+import {
+  applyRechargeRolls,
+  applySpecialActionRolls,
+  mergeTacticalOptions,
+  planSpecialAction,
+  specialActionOptions,
+  specialActionStatusPatch,
+  type RolledResult,
+} from '../domain/combat/special-actions.js';
+import {
+  extraDamageOnHit,
+  isDragonBreath,
+  saveAdvantageAgainst,
+  STAFF_RECHARGE_EXPR,
+  staffChargesToRecharge,
+  wearsItem,
+} from '../domain/combat/item-effects.js';
+import { dnd5eSaveModifier, skillValidationErrorOfSheet } from '../domain/rulebook/dnd5e.js';
+import {
+  applySpellEffects,
+  attackBonusExprOf,
+  clearSpellEffects,
+  conditionExpiresAt,
+  mergeConditions,
+  planLesserRestoration,
+  planSpellEffects,
+  saveBonusExprOf,
+  spellModelStatusOf,
+  spellSaveAdvantageSourcesOf,
+} from '../domain/combat/spell-effects.js';
 import { spendTokenAction, spendTokenReaction, slotsOf } from '../domain/combat/action-economy.js';
 import {
   beginConcentration,
@@ -125,6 +173,12 @@ import {
   sanityLossPatch,
 } from '../domain/stateboard/engine-writes.js';
 import { createStateBoardRoster } from '../domain/stateboard/roster.js';
+import {
+  consumableEffectOf,
+  consumableUseError,
+  consumeAt,
+  potionNotice,
+} from '../domain/stateboard/item-use.js';
 import { loadBattleMapPresets, loadModule } from '../domain/module/library.js';
 import { appendMessage, readMessagesAfter } from '../domain/session/messages.js';
 import { addMember, readMembers, updateMemberRole } from '../domain/session/members.js';
@@ -148,12 +202,15 @@ import type {
   ActionKind,
   CombatConditionPayload,
   CombatEndPayload,
+  CombatLongRestPayload,
   CombatRollInitiativePayload,
+  CombatShortRestPayload,
   CombatStartPayload,
   CombatSurpriseSide,
   ConditionState,
   BattleMapState,
   DiceRollPayload,
+  ItemUsePayload,
   Monster,
   MsgSendPayload,
   RoomJoinPayload,
@@ -394,6 +451,21 @@ function sessionRuleBook(session: Session | null): RuleBook {
   });
 }
 
+/**
+ * P2-30：回滚时**要不要把状态板恢复到快照内容**。
+ *
+ * - `boardChanged === true` ⇒ 这一步改过板 ⇒ 恢复快照（原行为）；
+ * - `boardChanged === false` ⇒ 只改了剧情进度 ⇒ **不恢复板**（否则抹掉快照之后的
+ *   非叙事板变化）；
+ * - **`undefined`（旧快照没有该字段）⇒ 按 `true`**（零迁移 + 保守：保持原行为）。
+ *
+ * ⚠️ 它只决定「**板内容取谁**」；`state:broadcast` **无论哪种都照发**（前端靠版本号变化
+ * 判定回滚成功并重拉进度）—— 详见 `handleNarrativeRevert` 里的长注释。
+ */
+export function snapshotRestoresBoard(snap: { boardChanged?: boolean }): boolean {
+  return snap.boardChanged !== false;
+}
+
 export interface GatewayDeps {
   layout: DataLayout;
   /** 启动恢复出的各会话 lastSeq：新消息 seq 从这里续（T-M0-04 → T-M1-05） */
@@ -467,6 +539,11 @@ interface JoinAck {
   role?: MemberRole;
   activeSessionId?: string | null;
   lastSeq?: number;
+  /**
+   * 副 Host 的 memberId（M25 / P2-3）。前端 `canHost` 靠它认出「role 仍是 player、
+   * 但服务端已同权」的那种成员——没有这个字段，副 KP 的界面永远拿不到 Host 面板。
+   */
+  coHostMemberId?: string | null;
   /** 提案增量（openapi 未列）：进房即带回名册 */
   members?: Member[];
   code?: ErrorCode;
@@ -527,8 +604,27 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     Array<{
       board: StateBoard;
       progress: import('@behindveil/shared').NarrativeProgress | undefined;
+      /**
+       * 这一步**是否改过状态板**（P2-30）。
+       *
+       * `handleNarrativeRevert` 原来**无条件整板恢复**（`...snap.board`）✗ ⇒
+       * 把「快照之后、回滚之前」发生的**非叙事板变化**（Host 改令牌、战斗扣血…）一起抹掉 ✗。
+       * 只改进度的推进（`boardChanged:false`）**不该退板** ✓。
+       *
+       * **optional 且缺省按 `true`**（零迁移 + 保守）：旧快照没有该字段 ⇒ 保持原行为 ✓。
+       */
+      boardChanged?: boolean;
     }>
   >();
+  /**
+   * 给 AI 的**一次性**提示（P1-13）：`sessionId → 提示文本`。
+   *
+   * 为什么不用 `emitDirectiveResult`：那会落一条 `ai_directive_result` SystemMsg ⇒ **玩家看得见** ✗，
+   * 而提示里带 `b-hideout-outer` 这类**模组内部 slug**（E-AI-01 细节只走 KP 端，玩家无感 ✓）。
+   * 机制与 `combatCueText` 同款：`buildMessages` 里作为一条 system 消息追加，
+   * **不落盘**、**用一次即清**（否则它会一直粘在上下文里，变成过时指令 ✗）。
+   */
+  const narrativeHints = new Map<string, string>();
   /** 骰子审计流水（T-M4-01）：所有掷骰先落审计再广播 */
   const auditor = createDiceAuditor(layout);
   const random = createCsprngRandom();
@@ -661,8 +757,17 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       case 'combat:stabilize':
         await handleCombatStabilize(socket, payload as CombatStabilizePayload, ack);
         return;
+      case 'combat:short-rest':
+        await handleCombatShortRest(socket, payload as CombatShortRestPayload, ack);
+        return;
+      case 'combat:long-rest':
+        await handleCombatLongRest(socket, payload as CombatLongRestPayload, ack);
+        return;
       case 'combat:condition':
         await handleCombatCondition(socket, payload as CombatConditionPayload, ack);
+        return;
+      case 'item:use':
+        await handleItemUse(socket, payload as ItemUsePayload, ack);
         return;
       case 'combat:start':
         await handleCombatStart(socket, payload as CombatStartPayload, ack);
@@ -710,6 +815,12 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
    * 房间级变更此前只以 system 消息入流，已连接客户端的成员栏与「尚未开团」态
    * 不随之刷新。join / leave / session:start / Host 转让四个生命周期点调用，
    * 客户端以 payload 为准整体覆盖成员栏与活跃会话。
+   *
+   * ⚠️ 两个字段是**两层**，别混（M25 / P2-20 的层次混用缺陷就是混了这两个）：
+   * - `members` = **持久化名册**（`members.json`）：**离开不会把人删掉**；
+   * - `onlineMemberIds` = **当前有活连接**的成员（内存态 `roomMembers`）：**最后一条连接断开就移除**。
+   *   界面曾有「选择接任成员（**在线**）」下拉却列名册 ⇒ 离线者也出现在「在线」列表里、
+   *   点了被 400。修法是**服务端把在线态如实下发**（它是权威），前端**只渲染不推断**。
    */
   async function emitRoomSync(roomId: string): Promise<void> {
     const [room, members] = await Promise.all([
@@ -718,7 +829,21 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     ]);
     emitChecked(io.to(`room:${roomId}`), 'room:sync', {
       members,
+      /**
+       * 在线成员（M25 / P2-20）：直接来自 `roomMembers` —— 它**语义就是「在线」**，不是近似：
+       * 加入即 `add`（见 room:join），断线时**只有该成员最后一条连接关闭**才 `delete`
+       * （`handleDisconnect` 里「同一成员还有其他连接在线，不算离开」那条早退），
+       * 且**纯内存、不落盘**（进程重启后为空 = 没人在线，符合事实；单进程部署不会分裂）。
+       * 服务端本就把它当权威用在：满员判定、Host 转让目标校验、副 Host 目标校验。
+       *
+       * 注意它与 `coHostMemberId` **不是一回事**：后者是**身份**（落盘 room.json，
+       * 副 Host 断线后身份仍在），这里说的是**连接**。
+       */
+      onlineMemberIds: [...(roomMembers.get(roomId) ?? [])],
       activeSessionId: room?.activeSessionId ?? null,
+      // 副 Host 身份（M25 / P2-3）：前端所有 Host 面板都以它判定 `canHost`。
+      // 少了这一项，被指定的副 KP 在界面上永远等不到权限（服务端却已经放行）。
+      coHostMemberId: room?.coHostMemberId ?? null,
     });
   }
 
@@ -952,6 +1077,8 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       role,
       activeSessionId,
       lastSeq,
+      // 副 Host 身份（M25 / P2-3）：进房即带回，前端才谈得上 `canHost`
+      coHostMemberId: roomFile.coHostMemberId ?? null,
       // 提案增量（openapi 未列）：进房即带回名册，供前端成员栏渲染
       members: await readMembers(layout, roomFile.id),
     });
@@ -1305,6 +1432,37 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       }
 
+      // P0-10 接线：技能名校验（与其余 5 条写入路径同一口径）。
+      // `state:update` 是 Host 在状态板上直接改卡；技能名写错以前会**静默失效**
+      // （未知技能被当成「没有这个熟练项」）。这里**给人话、不落板**。
+      const sheetSkillReject = Object.values(data.patch.pcs ?? {})
+        .map((pc) => (pc.sheet === undefined ? null : skillValidationErrorOfSheet(pc.sheet)))
+        .find((msg) => msg !== null);
+      if (sheetSkillReject !== null && sheetSkillReject !== undefined) {
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'system',
+          subtype: 'notice',
+          content: `⚠️ 状态板更新被拒：${sheetSkillReject}`,
+        });
+        return;
+      }
+
+      // **怪物状态免疫提醒（P1-11）——不拦，但必须说** ✓
+      //
+      // 与上面那条 `sheetSkillReject` 的差别：**技能名写错是错，免疫不是**。
+      // `state:update` 是 Host 的**显式覆盖**（整块覆盖语义）；**免疫是规则、不是权限** ——
+      // Host 恰恰是那个可以在自己桌面上说「这次算例外」的人，平台不该替他做决定。
+      // 但「不拦」≠「不说」：**规则被覆盖这件事必须可见**，否则就是平台装作没这回事。
+      // ⇒ 走 `persistAndDeliver` 的 `system/notice`（**界面可见**，不是 console）。
+      const immunityNotes = monsterImmunityNotices(board, board.map, data.patch);
+      for (const note of immunityNotes) {
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'system',
+          subtype: 'notice',
+          content: `⚠️ ${note}（已按你的手改落上）`,
+        });
+      }
+
       // 回合推进钩子：状态轮数递减（M21 / T-M21-08）+ 燃烧/窒息结算（M22 / T-M22-02）。
       // 只在这处 Host **真正推进**时结算——改名字/改事实不白扣回合；也没有任何
       // 定时器路径（ADR-3-06 / M14 决议 3：推进只来自 Host 的 state:update）。
@@ -1586,6 +1744,10 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         monsters: Object.values(board.monsters ?? {}).map((m) => ({
           id: m.id,
           ...(m.speedFt !== undefined ? { speedFt: m.speedFt } : {}),
+          // 体型（M25 / P1-9）：实例上有（卡→实例那一环是通的 ✓），必须带进令牌/落点，
+          // 否则青龙/枭熊/食人魔在板上只占 1 格 ⇒ 距离与掩体全错。
+          // 三处（板面同步 syncTokens / 建图 initMap / 切图 rebuildTokens）**同一口径**。
+          ...(m.size !== undefined ? { size: m.size } : {}),
         })),
         hazards: spec.hazards ?? [],
         pois: spec.pois ?? [],
@@ -1653,6 +1815,10 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         Object.values(board.monsters ?? {}).map((m) => ({
           id: m.id,
           ...(m.speedFt !== undefined ? { speedFt: m.speedFt } : {}),
+          // 体型（M25 / P1-9）：实例上有（卡→实例那一环是通的 ✓），必须带进令牌/落点，
+          // 否则青龙/枭熊/食人魔在板上只占 1 格 ⇒ 距离与掩体全错。
+          // 三处（板面同步 syncTokens / 建图 initMap / 切图 rebuildTokens）**同一口径**。
+          ...(m.size !== undefined ? { size: m.size } : {}),
         })),
       );
       const moved = moveToken(synced, data.tokenId, data.to, {
@@ -1725,19 +1891,26 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       if (trap && trap.dc !== undefined && trap.saveAbility !== undefined) {
         const key = data.tokenId.startsWith('pc:') ? data.tokenId.slice('pc:'.length) : '';
         const sheet = key !== '' ? mapLock.next.pcs[key]?.sheet : undefined;
-        // 豁免修正：属性调整值 +（熟练 ? 熟练加值 : 0）。掩体 / 力竭 / 自动失败交给 resolveSave。
+        // 豁免修正走**唯一推导**（`dnd5eSaveModifier`：属性调整 + 熟练 + **物品豁免加值**，
+        // 如防护戒指 +1，M25 / P2-7）。这里曾经内联算——内联就是漏掉物品加值的那个口子。
+        // 怪物（P1-10）：踩陷阱的也可以是怪 ⇒ 走卡上的豁免加值（缺省仍是 +0 ✓）。
+        const trapMonster = data.tokenId.startsWith('mon:')
+          ? mapLock.next.monsters?.[data.tokenId.slice('mon:'.length)]
+          : undefined;
         const base =
           sheet !== undefined && sheet.rulebook === 'dnd5e'
-            ? abilityModifier(sheet.abilities[trap.saveAbility]) +
-              (sheet.proficientSaves.includes(trap.saveAbility) ? sheet.proficiencyBonus : 0)
-            : 0;
+            ? dnd5eSaveModifier(sheet, trap.saveAbility)
+            : (monsterSaveBonusOf(trapMonster, trap.saveAbility) ?? 0);
         const pcConditions = conditionsOf(mapLock.next, mapLock.next.map ?? synced, data.tokenId);
+        // 祝福术等：豁免额外一颗骰（P2-10）——踩陷阱的是**防守方**
+        const trapBonus = saveBonusExprOf(mapLock.next, mapLock.next.map ?? synced, data.tokenId);
         const savePlan = resolveSave({
           base,
           ability: trap.saveAbility,
           conditions: pcConditions,
           dc: trap.dc,
           cover: 'none',
+          ...(trapBonus !== undefined ? { bonusExpr: trapBonus } : {}),
         });
         // 自动失败（麻痹/震慑/石化/昏迷）或不可选为目标（全掩体）：不掷骰，按豁免失败全额结算。
         const autoFailReason = savePlan.autoFail ?? savePlan.blocked;
@@ -1762,6 +1935,11 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
               ? `豁免成功 ${savedRoll.total}≥${trap.dc}`
               : `豁免失败 ${savedRoll.total}<${trap.dc}`,
           );
+        }
+        // 一次性效果（神导术/抵抗术，P2-12）：这次豁免**掷了骰**就是把它用掉了 → 清掉 + 播报
+        // （自动失败/不可选为目标时没掷骰 → 不算用掉）
+        if (autoFailReason === undefined) {
+          await consumeUsedSpellEffects(me.roomId, sessionId, [data.tokenId]);
         }
         if (
           (!passed || trap.halfOnSuccess === true) &&
@@ -2023,12 +2201,20 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         ? board.monsters?.[data.targetTokenId.slice('mon:'.length)]
         : undefined;
 
+      // 祝福术等：**攻击者**身上的效果给攻击检定额外一颗骰（P2-10）
+      const attackerBonusExpr = attackBonusExprOf(board, board.map, attackerId);
       const resolution = resolveAttack({
+        ...(attackerBonusExpr !== undefined ? { bonusExpr: attackerBonusExpr } : {}),
         attacker: {
           conditions: attackerConditions,
           attackBonus: attackBonusOf(board, attackerId),
           ...(attackerDamageExpr !== undefined ? { damageExpr: attackerDamageExpr } : {}),
           ...(weapon?.damageType !== undefined ? { damageType: weapon.damageType } : {}),
+          // 魔法武器（M25 / P1-2）：+1 武器的攻击加值/伤害加值已由
+          // attackBonusOf / damageExprOf 带进来（见 battlemap/opportunity.ts），
+          // 这里只补「这次攻击算不算魔法攻击」——决定目标「非魔法攻击抗性」是否让路。
+          // 怪物拿不到武器 → 非魔法（缺省口径）。
+          ...(isMagicalWeapon(weapon) ? { magical: true } : {}),
         },
         defender: {
           conditions: defenderConditions,
@@ -2037,6 +2223,11 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
           dodging: targetToken.slots?.dodging === true,
           ...(targetMonster?.resistances !== undefined
             ? { resistances: targetMonster.resistances }
+            : {}),
+          // 「只对非魔法攻击生效」的抗性（M25 / P1-2）：交给 resolveAttack → applyDamageRules，
+          // 由它按攻击方 `magical` 决定是否让路（本层不预先剔除，判定只有一处）。
+          ...(targetMonster?.nonmagicalResistances !== undefined
+            ? { nonmagicalResistances: targetMonster.nonmagicalResistances }
             : {}),
           ...(targetMonster?.immunities !== undefined
             ? { immunities: targetMonster.immunities }
@@ -2048,7 +2239,24 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         // 掩体来自目标令牌的 cover 字段（T-M20-12）；没有该字段 = 无掩体（老行为不变）
         cover: targetToken.cover ?? 'none',
         distanceFt,
+        /**
+         * **5 = 当前唯一口径**：`PcWeaponSchema`（`shared/src/domain.ts`）**没有 `reachFt`**，
+         * `web/src/item-tools.ts` 的武器白名单也不收它（`item-tools.test.ts` 还明确断言
+         * 卡上写的 `reachFt` 会被 dropped）⇒ PC 侧今天只可能是 5 尺。
+         * **长柄武器（10 尺）将来要加 `PcWeaponSchema.reachFt`**，并在这里改成
+         * `weapon?.reachFt ?? 5` —— 不要把长柄静默按 5 处理 ✗。
+         */
         reachFt: 5,
+        /**
+         * 近战武器攻击必须够得着（P0-12）：战锤在 140 尺外点「攻击」曾能照常掷骰并扣动作 ✗。
+         * 远程早有 `ranged` 那支；缺的是近战这一支。**法术不受影响** —— `cast.ts` 的
+         * `reachFt: 5` 另有语义（5 尺自动重击），它不传这个标志 ✓。
+         * ⚠️ 前端**不做**按钮禁用：攻击面板只发「打谁」，武器是服务端 `weaponOf` 选的，
+         * 前端要判就得复制这套选择逻辑 = 第二处口径 ✗。⇒ 靠服务端拒绝 + 可读文案（下面
+         * `resolution.blocked` 会显示在 `error` 里）。**`blocked` 在 `spendTokenAction` 之前**
+         * ⇒ 动作不会被白扣 ✓。
+         */
+        enforceMeleeReach: true,
         ...(weapon?.rangeFt !== undefined ? { ranged: weapon.rangeFt } : {}),
         ...(enemyWithin5ft ? { enemyWithin5ft: true } : {}),
       });
@@ -2125,6 +2333,73 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             notes.push(`造成 ${planned.applied} 点伤害（${planned.before}→${planned.after}）`);
             if (applied !== undefined && applied.steps.length > 0) {
               notes.push(applied.steps.join('；'));
+            }
+
+            /**
+             * 光明使者的额外光耀（M25 / P2-2）。
+             *
+             * **为什么不拼进武器伤害表达式**：拼进去会让这 1d6 光耀跟着本体（钝击/穿刺）
+             * 一起过同一次 `applyDamageRules`——骷髅易伤钝击却不动光耀、怨灵免疫黯蚀但
+             * 不免疫光耀；合成一份 total 就把两种伤害类型的抗性/免疫/易伤混算了。
+             * 所以这里是**第二条独立骰 + 独立抗性结算 + 独立落板**（重击时额外骰同样翻倍，
+             * 与「武器伤害骰在重击时翻倍」同一口径）。
+             */
+            const attackerPc = attackerId.startsWith('pc:')
+              ? board.pcs[attackerId.slice('pc:'.length)]
+              : undefined;
+            const targetMonster = data.targetTokenId.startsWith('mon:')
+              ? board.monsters?.[data.targetTokenId.slice('mon:'.length)]
+              : undefined;
+            const extras = extraDamageOnHit({
+              weapon:
+                attackerPc !== undefined && attackerPc.sheet.rulebook === 'dnd5e'
+                  ? weaponOf(board, attackerId)
+                  : undefined,
+              targetType: targetMonster?.type,
+            });
+            for (const extra of extras) {
+              const extraExpr = isCrit ? critDamageExpr(extra.expr) : extra.expr;
+              const extraRoll = rollDice(extraExpr, { random, rulebook });
+              const extraDice = await recordDice(me.roomId, sessionId, extraRoll, {
+                hidden: false,
+              });
+              await persistAndDeliver(me.roomId, sessionId, {
+                type: 'dice',
+                roll: extraDice,
+                hidden: false,
+              });
+              const extraApplied = applyDamageRules({
+                total: extraRoll.total,
+                damageType: extra.type,
+                ...(targetMonster?.resistances !== undefined
+                  ? { resistances: targetMonster.resistances }
+                  : {}),
+                ...(targetMonster?.immunities !== undefined
+                  ? { immunities: targetMonster.immunities }
+                  : {}),
+                ...(targetMonster?.vulnerabilities !== undefined
+                  ? { vulnerabilities: targetMonster.vulnerabilities }
+                  : {}),
+              });
+              const extraPlanned = planDamage(board, data.targetTokenId, 'damage', {
+                ...({} as ParsedRoll),
+                total: extraApplied.hpDamage,
+              });
+              if (extraPlanned.ok) {
+                const nextExtra = await commitBoard(
+                  me.roomId,
+                  sessionId,
+                  board,
+                  extraPlanned.patch,
+                );
+                if (nextExtra !== null) {
+                  board = nextExtra;
+                  damageDealt += extraPlanned.applied;
+                  notes.push(
+                    `${extra.reason}：${extraExpr} = ${extraRoll.total}，造成 ${extraPlanned.applied} 点（${extraPlanned.before}→${extraPlanned.after}）`,
+                  );
+                }
+              }
             }
             // 受伤维持专注（规则书：体质豁免 DC = max(10, 伤害一半)，上限 30）
             const mapNow = board.map;
@@ -2221,6 +2496,155 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
   }
 
   /**
+   * 把一次治疗落到状态板（M24 补漏，2026-10-31）。
+   *
+   * 修的是什么：`cast.ts` 的 `TargetResolution` 早就带 `healing?: { expr }`，
+   * 但**网关从来不读它**——`handleCombatCast` 只处理 attack / save / auto 三种结算，
+   * 于是 7 个治疗法术（疗伤术/治愈真言/治疗祷言/活力灵光/群体治愈真言/群体疗伤术/
+   * 再生术）在真实路径上**一次都没给任何人回过血**。世界书里写着「治疗药水 2d4+2」，
+   * 玩家施疗伤术却什么都不发生——这比没有功能更糟，因为它看起来像功能坏了。
+   *
+   * 与 `landSpellDamage` 同一套落板口径（`planDamage` → `commitBoard`），
+   * 只是 kind 是 'heal'：`hpPatch` 会做 clamp 到 max、脱离昏迷、**清零死亡豁免**
+   * （`healResetsDeathSaves`）。怪物没有 HP 上限之外的恢复概念，`planDamage`
+   * 对 `mon:` + heal 返回 `heal-on-monster`，这里如实报出而不是静默吞掉。
+   */
+  /**
+   * 用掉「一次性」法术效果（神导术/抵抗术，P2-12）：**清掉 + 播报**。
+   *
+   * 两条路**共用这一处实现**：KP 检定走 `runAiTurn` 的 `consumeSpellEffect` 端口；
+   * 豁免这条路（陷阱 / 特殊动作 / 法术豁免 / 专注豁免）走网关侧的四个调用点。
+   * 清除一律经 `condition-source.ts` 的 `withSpellEffects`（PC 进状态板、怪物挂令牌），
+   * 文案取效果自己的 `label`（**不维护第二张法术名单**）。
+   *
+   * **清了必须播**：清了却不告诉玩家，下一次检定没加成时会以为引擎坏了（静默失败的另一面）。
+   */
+  async function consumeUsedSpellEffects(
+    roomId: string,
+    sessionId: string,
+    tokenIds: readonly string[],
+  ): Promise<void> {
+    let board = stateBoards.get(sessionId);
+    for (const tokenId of tokenIds) {
+      if (board === undefined) return;
+      const currentEffects = spellEffectsOf(board, board.map, tokenId);
+      const used = currentEffects.filter((e) => e.expiresOn === 'used');
+      if (used.length === 0) continue;
+      const patch = withSpellEffects(
+        board,
+        board.map,
+        tokenId,
+        clearSpellEffects(currentEffects, 'used').spellEffects ?? [],
+      );
+      if (patch === null) continue;
+      const lock = applyStatePatch(board, patch, board.version);
+      if (!lock.ok) continue;
+      board = lock.next;
+      stateBoards.set(sessionId, board);
+      await saveStateBoard(layout, roomId, sessionId, board);
+      const labels = used
+        .map((e) => {
+          const expr = e.checkBonusExpr ?? e.saveBonusExpr ?? e.attackSaveBonusExpr ?? '';
+          return `${e.label} 的 ${expr} 已用于本次检定`;
+        })
+        .join('；');
+      await persistAndDeliver(roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: `✨ ${labels}`,
+      });
+    }
+  }
+
+  /**
+   * P2-19：**到期档统一管住条件**——清掉「按 `spellId` 反查、到期档命中本次 `when`」的条件。
+   *
+   * 唯一判据是 `conditionExpiresAt`（`spell-effects.ts`）；**短休与长休共用这一个入口**，
+   * 不在两支各写一遍。**没有 `spellId` 的旧条件（Host 手写）与 `rounds` 型条件都不动**（零迁移）。
+   * 返回清掉的条数（供播报）。
+   */
+  async function expireSpellConditions(
+    roomId: string,
+    sessionId: string,
+    when: 'short_rest' | 'long_rest',
+  ): Promise<number> {
+    let board = stateBoards.get(sessionId);
+    if (board === undefined) return 0;
+    let cleared = 0;
+    // 类型取自函数签名本身（`board.map` 是 schema 推断类型，与手写类型不完全同构）
+    const mapOf = board.map as Parameters<typeof conditionsOf>[1];
+    const tokenIds = [
+      ...Object.keys(board.pcs).map((key) => `pc:${key}`),
+      ...(board.map?.tokens.map((t) => t.id) ?? []),
+    ];
+    for (const tokenId of tokenIds) {
+      const current = conditionsOf(board, mapOf, tokenId);
+      const doomed = current.filter((c) => conditionExpiresAt(c, when));
+      if (doomed.length === 0) continue;
+      const patch = withConditions(
+        board,
+        mapOf,
+        tokenId,
+        current.filter((c) => !doomed.includes(c)),
+      );
+      if (patch === null) continue;
+      const lock = applyStatePatch(board, patch, board.version);
+      if (!lock.ok) continue;
+      board = lock.next;
+      stateBoards.set(sessionId, board);
+      await saveStateBoard(layout, roomId, sessionId, board);
+      cleared += doomed.length;
+    }
+    return cleared;
+  }
+
+  /**
+   * 这个令牌对应的**怪物卡**有没有「不需要睡眠」（P2-19）：**只读数据，不写死生物类型**
+   * （亡灵/精灵是「不需要睡眠」，不是引擎里的名单）。PC 侧没有种族字段 → 一律 `false`（本轮不覆盖）。
+   */
+  function sleepImmuneOf(board: StateBoard, tokenId: string): boolean {
+    if (!tokenId.startsWith(TOKEN_MON_PREFIX)) return false;
+    return board.monsters?.[tokenId.slice(TOKEN_MON_PREFIX.length)]?.sleepImmune === true;
+  }
+
+  async function landSpellHealing(
+    roomId: string,
+    sessionId: string,
+    board: StateBoard,
+    targetTokenId: string,
+    amount: number,
+    notes: string[],
+  ): Promise<{ board: StateBoard; applied: number }> {
+    if (amount <= 0) {
+      notes.push('治疗量为 0，未落板');
+      return { board, applied: 0 };
+    }
+    const planned = planDamage(board, targetTokenId, 'heal', {
+      ...({} as ParsedRoll),
+      total: amount,
+    });
+    if (!planned.ok) {
+      // heal-on-monster 是真实可能发生的（KP 让怪物「自愈」），要能看出原因
+      notes.push(
+        planned.reason === 'heal-on-monster'
+          ? '怪物没有治疗结算通道，治疗未落板'
+          : '目标已不在状态板上，治疗未结算',
+      );
+      return { board, applied: 0 };
+    }
+    const next = await commitBoard(roomId, sessionId, board, planned.patch);
+    if (next === null) {
+      notes.push('状态板冲突，治疗未结算');
+      return { board, applied: 0 };
+    }
+    // 「引擎」这个**定性词**并进落板播报本身（P2-11 裁决）：
+    // 每一类提示各一条、且只有一条——`ℹ️ 叙述性` / `⚠️ 尚未实现` 说的是「引擎没应用数值」；
+    // 「引擎应用了数值」由这条落板播报承担，不需要再补一条状态播报说同一件事。
+    notes.push(`引擎已恢复 ${planned.applied} 点生命值（${planned.before}→${planned.after}）`);
+    return { board: next, applied: planned.applied };
+  }
+
+  /**
    * 把状态板 + 地图里的一个令牌摘成施法目标（M24）。
    *
    * 与 `handleCombatAttack` 收集攻击目标的同一口径：AC、状态、掩体、回避、抗性全部
@@ -2248,6 +2672,15 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       ...(monster?.vulnerabilities !== undefined
         ? { vulnerabilities: monster.vulnerabilities }
         : {}),
+      // 豁免加值（P1-10）：卡上直写最终值（源头＝LMoP 附录），**透传给法术结算**。
+      // `cast.ts` 早就支持这个字段（`saveModifierOf`），只是**从没人传过** ⇒ 怪物一直按 +0 比 ✗。
+      // 缺省不传 ⇒ `cast.ts` 按 0（怪物侧旧卡行为不变 ✓）。
+      // 豁免加值（P1-10）：卡上直写最终值（源头＝LMoP 附录），**透传给法术结算**。
+      // `cast.ts` 早就支持这个字段（`saveModifierOf`），只是**从没人传过** ⇒ 怪物一直按 +0 比 ✗。
+      // ⚠️ 这一条**不走 `monsterSaveBonusOf`**（不是判据分叉）：它把**整张** `saveBonus` 交给
+      // `cast.ts`，由那个域**原有的** `saveModifierOf` 按能力查表 —— 同一个字段、同一套语义 ✓。
+      // 反向验证时要注意：拆 `monsterSaveBonusOf` **不会**让这条路径变红 ✓（要拆就拆这一行）。
+      ...(monster?.saveBonus !== undefined ? { saveBonus: monster.saveBonus } : {}),
     };
   }
 
@@ -2277,19 +2710,29 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     if (token?.concentration === undefined || damageTaken <= 0) return { board };
 
     const conditions = conditionsOf(board, map, tokenId);
-    // 体质豁免修正：属性调整值 +（该属性熟练 ? 熟练加值 : 0）；怪物没有角色卡，按 0 算
+    // 体质豁免修正走**唯一推导**（含物品豁免加值，如防护戒指 +1，M25 / P2-7）；
+    // 怪物没有角色卡，按 0 算
     let base = 0;
     if (tokenId.startsWith('pc:')) {
       const sheet = board.pcs[tokenId.slice('pc:'.length)]?.sheet;
       if (sheet !== undefined && sheet.rulebook === 'dnd5e') {
-        base =
-          abilityModifier(sheet.abilities.con) +
-          (sheet.proficientSaves.includes('con') ? sheet.proficiencyBonus : 0);
+        base = dnd5eSaveModifier(sheet, 'con');
       }
+    } else if (tokenId.startsWith('mon:')) {
+      // 怪物（P1-10）：卡上直写最终值；缺省仍是 0（旧卡行为不变 ✓）
+      base = monsterSaveBonusOf(board.monsters?.[tokenId.slice('mon:'.length)], 'con') ?? 0;
     }
 
     const dc = concentrationSaveDc(damageTaken);
-    const plan = resolveSave({ base, ability: 'con', conditions, dc });
+    // 祝福术等：专注豁免也是「豁免」→ 额外一颗骰（P2-10）
+    const conBonusExpr = saveBonusExprOf(board, map, tokenId);
+    const plan = resolveSave({
+      base,
+      ability: 'con',
+      conditions,
+      dc,
+      ...(conBonusExpr !== undefined ? { bonusExpr: conBonusExpr } : {}),
+    });
 
     // 不能掷骰的情况（失能等）：失能本就该终止专注，直接清掉
     if (plan.expr === '') {
@@ -2309,6 +2752,8 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     await persistAndDeliver(roomId, sessionId, { type: 'dice', roll: dice, hidden: false });
 
     const succeeded = roll.check?.outcome === 'success' || roll.check?.outcome === 'critical';
+    // 一次性豁免效果（抵抗术，P2-12）：专注豁免也是豁免 → 掷过骰就用掉了
+    await consumeUsedSpellEffects(roomId, sessionId, [tokenId]);
     const outcome = resolveConcentrationDamage(token, damageTaken, succeeded, roll.total);
     if (outcome === undefined) return { board };
 
@@ -2519,6 +2964,12 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       // 否则等于白送一次护盾术。非 Host 传了也一律忽略。
       const reactionEvent = isHost ? data.reactionEvent : undefined;
       const resolution = resolveCast({
+        // 祝福术等（P2-10）：法术攻击的附加骰属于施法者、法术豁免的属于目标——
+        // 这里把「唯一读取口径」交给纯函数层，由它按各自令牌取
+        bonusExprOf: (tokenId: string, kind: 'attack' | 'save') =>
+          kind === 'attack'
+            ? attackBonusExprOf(board, board.map, tokenId)
+            : saveBonusExprOf(board, board.map, tokenId),
         spell,
         caster: {
           spellcastingMod: castingMod,
@@ -2627,6 +3078,12 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         : (casterPc?.sheet.playerName ?? casterKey);
       const rolled: string[] = [];
       let totalDamage = 0;
+      let totalHealing = 0;
+      /**
+       * 每个目标的豁免结果（M25 / P2-9）：`hold person` / `blindness` 这类法术
+       * **只有豁免失败才施加状态**。自动失败/全掩体那条分支不写这里 → 后面按「失败」取默认值 ✓。
+       */
+      const saveOutcomes = new Map<string, boolean>();
 
       for (const targetResolution of resolution.targets) {
         const targetName = targetResolution.name;
@@ -2679,7 +3136,21 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         // 豁免
         if (targetResolution.save !== undefined) {
           const sv = targetResolution.save;
-          if (sv.expr === '') {
+          /**
+           * P2-19：睡眠术的原文子句——**不需要睡眠的生物（例如精灵）或免疫力竭者自动成功**。
+           * 判据来自**卡上的数据** `sleepImmune` ✓（引擎不写死亡灵/精灵这类名单 ✓）；
+           * 免疫**优先于**「失能导致自动失败」（规则上它就是自动成功 ✓）。
+           */
+          const saveStatus = spellModelStatusOf({ id: spell.id, name: spell.name });
+          const autoSucceeds =
+            saveStatus.kind === 'modeled' &&
+            saveStatus.mapping.autoSucceedIf === 'sleep-immune' &&
+            sleepImmuneOf(board, targetResolution.tokenId);
+          if (autoSucceeds) {
+            saveOutcomes.set(targetResolution.tokenId, false);
+            // 播报**说明原因**（可读，别静默）：这一句会随 `rolled` 进玩家侧的施法提示
+            rolled.push(`${targetName} 自动通过豁免（不需要睡眠）→ ${spell.name} 不生效`);
+          } else if (sv.expr === '') {
             // 自动失败或全掩体：不许掷骰
             const reason = sv.autoFail ?? sv.blocked ?? '无法豁免';
             rolled.push(`${targetName} ${reason}`);
@@ -2715,32 +3186,53 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             });
             const succeeded =
               saveRoll.check?.outcome === 'success' || saveRoll.check?.outcome === 'critical';
+            // P2-9：记下结果，供「豁免失败才施加状态」的法术使用（如定身类人 → 麻痹）
+            saveOutcomes.set(targetResolution.tokenId, !succeeded);
             rolled.push(
               `${targetName} 豁免${succeeded ? '成功' : '失败'}（${saveRoll.total} vs DC ${sv.dc}）`,
             );
+            /**
+             * **P0-14**：豁免成功时的伤害有**三种**结果，而这里原来只写了两支 ✗：
+             * ```ts
+             * succeeded && sv.halfOnSuccess ? Math.floor(dmgRoll.total / 2) : dmgRoll.total
+             * ```
+             * ⇒ 「成功且 `halfOnSuccess` 缺省（= **成功即免**）」落进 `else` 打了**全额** ✗
+             * （实测：圣火术 3 级牧师打地精，**豁免成功却造成 2 点伤害**）。
+             * 判据改为 `damageOnSuccessfulSave`（**与怪物动作那条同一处** ✓，见 `hazards.ts`）。
+             *
+             * ⚠️ **成功即免时**：**不掷伤害骰、不落骰卡**（按 5e 桌上口径）——
+             * 掷了却掉 0 血，玩家会以为结算错了（「看着像 bug 的正确行为」）。
+             * 改由一条**可读播报**承担（`rolled` 里那句），不静默 ✓。
+             */
             if (sv.damageExpr !== undefined) {
-              const dmgRoll = rollDice(sv.damageExpr, { random, rulebook });
-              const dmgDice = await recordDice(me.roomId, sessionId, dmgRoll, { hidden: false });
-              await persistAndDeliver(me.roomId, sessionId, {
-                type: 'dice',
-                roll: dmgDice,
-                hidden: false,
-              });
-              // 规则书：豁免成功半伤（向下取整）
-              const rawTotal =
-                succeeded && sv.halfOnSuccess ? Math.floor(dmgRoll.total / 2) : dmgRoll.total;
-              const applied = applyDamageRules({ ...(sv.damageRules ?? {}), total: rawTotal });
-              const landed = await landSpellDamage(
-                me.roomId,
-                sessionId,
-                board,
-                targetResolution.tokenId,
-                applied.hpDamage,
-                rolled,
-                rulebook,
-              );
-              board = landed.board;
-              totalDamage += landed.applied;
+              const immuneBySave = succeeded && sv.halfOnSuccess !== true;
+              if (immuneBySave) {
+                rolled.push(`${targetName} 豁免成功，未受伤害（${spell.name}）`);
+              } else {
+                const dmgRoll = rollDice(sv.damageExpr, { random, rulebook });
+                const dmgDice = await recordDice(me.roomId, sessionId, dmgRoll, { hidden: false });
+                await persistAndDeliver(me.roomId, sessionId, {
+                  type: 'dice',
+                  roll: dmgDice,
+                  hidden: false,
+                });
+                // 豁免成功 = 三支里的「半伤」；失败 = 全额。**不再有「成功却全额」这一支** ✓
+                const rawTotal = succeeded
+                  ? damageOnSuccessfulSave(dmgRoll.total, sv.halfOnSuccess === true)
+                  : Math.max(0, dmgRoll.total);
+                const applied = applyDamageRules({ ...(sv.damageRules ?? {}), total: rawTotal });
+                const landed = await landSpellDamage(
+                  me.roomId,
+                  sessionId,
+                  board,
+                  targetResolution.tokenId,
+                  applied.hpDamage,
+                  rolled,
+                  rulebook,
+                );
+                board = landed.board;
+                totalDamage += landed.applied;
+              }
             }
           }
         }
@@ -2769,6 +3261,356 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
           board = landed.board;
           totalDamage += landed.applied;
         }
+
+        // 治疗（疗伤术/治愈真言/治疗祷言/活力灵光/群体治愈真言/群体疗伤术/再生术）
+        //
+        // 2026-10-31 补漏：`healing` 字段一直存在于 TargetResolution，但此前从未被
+        // 这里读取，所以 7 个治疗法术在真实路径上一次都没回过血。治疗量同样是
+        // **服务端掷骰**（CSPRNG + 审计流水），客户端不能传数值。
+        if (targetResolution.healing !== undefined) {
+          const healRoll = rollDice(targetResolution.healing.expr, { random, rulebook });
+          const healDice = await recordDice(me.roomId, sessionId, healRoll, { hidden: false });
+          await persistAndDeliver(me.roomId, sessionId, {
+            type: 'dice',
+            roll: healDice,
+            hidden: false,
+          });
+          const landed = await landSpellHealing(
+            me.roomId,
+            sessionId,
+            board,
+            targetResolution.tokenId,
+            healRoll.total,
+            rolled,
+          );
+          board = landed.board;
+          totalHealing += landed.applied;
+        }
+      }
+
+      /**
+       * 法术效果落板（M25 / P2-9）。
+       *
+       * 为什么在这儿：`cast.ts` 只解析「攻击/豁免/直接伤害/治疗」，**没有**「效果本身是
+       * 数字或状态」这一层（房规 R3 把它们交给 KP 叙事）。对 `bless`/`mage armor`/
+       * `hold person` 这类**规则上就是数值**的法术，交给 KP 等于要求 LLM 凭空产生数值——
+       * 所以由服务端按 `spell-effects.ts` 的映射表落板（表上没有的一律走 R3，行为不变）。
+       *
+       * 效果落在**目标**身上（虔诚护盾/法师护甲/援助术都是「目标」法术）；`save` 类法术
+       * 只有**豁免失败**才施加状态（`saveOutcomes` 里记着，自动失败/全掩体按失败取默认）。
+       */
+      const spellStatus = spellModelStatusOf(spell);
+
+      /**
+       * ③ 专注型效果的**提前结束**（M25 / P2-9）。
+       *
+       * 重施法术打断原有专注时，**同时清掉那条专注型法术效果**（如虔诚护盾的 AC +2）——
+       * 这是 `expiresOn:'concentration'` 目前**唯一被接线**的提前结束路径。
+       * 另外两条路（诚实写清，不留「永远清不掉的效果」）：
+       * - **长休**：清全部（已接线，`planLongRest` 之前那一段）；
+       * - **Host 手动清**：`spellEffects` 在状态板上，Host 用状态板编辑（`state:update`）
+       *   把该 pc 的 `spellEffects` 设成 `[]` 或删掉即可。
+       * **仍未接线**：受伤打断专注那条（`rollConcentrationOnDamage`，它现在只处理令牌、
+       * 不处理 pc 的 patch）——记为 follow-up。
+       */
+      if (broken !== undefined && casterKey !== '') {
+        const brokenPc = board.pcs[casterKey];
+        const cleared = clearSpellEffects(brokenPc?.spellEffects, 'concentration');
+        if (
+          brokenPc !== undefined &&
+          cleared.clearedHpMaxBonus === 0 &&
+          brokenPc.spellEffects !== undefined
+        ) {
+          const kept = cleared.spellEffects;
+          const lock = applyStatePatch(
+            board,
+            {
+              pcs: {
+                [casterKey]: {
+                  ...brokenPc,
+                  ...(kept === undefined ? { spellEffects: undefined } : { spellEffects: kept }),
+                },
+              },
+            },
+            board.version,
+          );
+          if (lock.ok) {
+            board = lock.next;
+            stateBoards.set(sessionId, lock.next);
+            await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+            notes.push(`原有专注${broken.spellName}终止 → 清除了它的专注型法术效果`);
+          }
+        }
+        /**
+         * P2-16：**条件型法术**（定身类人 → 麻痹、恐惧术 → 恐慌……）落的是 `conditions`，
+         * 上面那一支只清 `spellEffects`（AC / 生命上限 / 附加骰）——于是
+         * **「法术已经结束，麻痹还挂着」**（先红后绿的用例 `P2-16` 钉住）。
+         *
+         * 清法：施加条件时写入 `condition.spellId`（**只新增的字段**），这里按它清。
+         * 两个容器都走 `condition-source.ts` 的唯一读写口径（读 `conditionsOf`、写 `withConditions`），
+         * **不手写 `pc:`/`mon:` 前缀**。
+         */
+        if (broken.spellId !== undefined) {
+          const stripToken = async (targetId: string): Promise<void> => {
+            const current = conditionsOf(board, board.map ?? map, targetId);
+            if (!current.some((c) => c.spellId === broken.spellId)) return;
+            const patch = withConditions(
+              board,
+              board.map ?? map,
+              targetId,
+              current.filter((c) => c.spellId !== broken.spellId),
+            );
+            if (patch === null) return;
+            const lock = applyStatePatch(board, patch, board.version);
+            if (!lock.ok) return;
+            board = lock.next;
+            stateBoards.set(sessionId, lock.next);
+            await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+          };
+          for (const key of Object.keys(board.pcs)) await stripToken(`pc:${key}`);
+          for (const token of board.map?.tokens ?? []) await stripToken(token.id);
+          notes.push(`原有专注${broken.spellName}终止 → 清除了它落下的状态`);
+        }
+      }
+      const spellExplanations: string[] = [];
+      if (spellStatus.kind === 'modeled') {
+        const payload = data as {
+          targetTokenIds?: string[];
+          targetTokenId?: string;
+          effectChoice?: string;
+        };
+        const targetIds =
+          resolution.targets.length > 0
+            ? resolution.targets.map((t) => t.tokenId)
+            : (payload.targetTokenIds ??
+              (payload.targetTokenId !== undefined ? [payload.targetTokenId] : [casterId]));
+        for (const tokenId of targetIds) {
+          /**
+           * 施法者（用于法师护甲的 `13 + 敏捷`）与**目标**分开：
+           * 目标可能是**怪物**——怪物的状态挂在地图令牌上（`token.conditions`），
+           * 而 AC / 生命上限那类效果只有 PC 有角色卡可落。
+           *
+           * 2026-10-31 修的实测缺陷：这里原本只找 `board.pcs[key]` 并 `continue` 掉非 PC，
+           * 于是「对地精放定身类人」**豁免失败也什么都没落**——而 hold person /
+           * blindness 恰恰是对敌人施放的法术。落板容器改走 `condition-source.ts` 的
+           * `withConditions`（读侧 `conditionsOf` 的孪生），不再手写前缀判断。
+           */
+          const targetKey = tokenId.startsWith('pc:') ? tokenId.slice('pc:'.length) : '';
+          const targetPc = targetKey === '' ? undefined : board.pcs[targetKey];
+          const mapNow = board.map ?? map;
+          const casterPc = casterKey === '' ? undefined : board.pcs[casterKey];
+          const dexMod =
+            targetPc !== undefined && targetPc.sheet.rulebook === 'dnd5e'
+              ? abilityModifier(targetPc.sheet.abilities.dex)
+              : casterPc !== undefined && casterPc.sheet.rulebook === 'dnd5e'
+                ? abilityModifier(casterPc.sheet.abilities.dex)
+                : 0;
+          const plan = planSpellEffects({
+            spellId: spell.id,
+            spellName: spell.name,
+            saveFailed: saveOutcomes.get(tokenId) ?? true,
+            ...(payload.effectChoice !== undefined ? { effectChoice: payload.effectChoice } : {}),
+            casterDexMod: dexMod,
+          });
+          if (plan === null) continue;
+          /**
+           * ⓪ **终止状态**（P2-14：次等复原术 / 防护毒素）——「解哪一个」由
+           * `planLesserRestoration` 决定（施法时 `conditionId` 指定 → 否则按**原文列举顺序**兜底，
+           * 确定、不随机）；落板走 `withConditions` 这个唯一写入口（PC 进状态板、怪物挂令牌）。
+           */
+          if (plan.removesConditions !== undefined) {
+            const removableIds = plan.removesConditions;
+            const currentConditions = conditionsOf(board, mapNow, tokenId);
+            /**
+             * `'all'` = **全部压制**（安定心神：魅惑与恐慌两种都压制，不是二选一）；
+             * 默认 `'one'` = 原文「终止**一种**状态」，由施法者选 / 按原文列举顺序兜底。
+             */
+            if (plan.removesMode === 'all') {
+              const hit = currentConditions.filter((c) => removableIds.includes(c.id as never));
+              if (hit.length > 0) {
+                const patch = withConditions(
+                  board,
+                  mapNow,
+                  tokenId,
+                  currentConditions.filter((c) => !hit.includes(c)),
+                );
+                if (patch !== null) {
+                  const lock = applyStatePatch(board, patch, board.version);
+                  if (lock.ok) {
+                    board = lock.next;
+                    stateBoards.set(sessionId, lock.next);
+                    await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+                  }
+                }
+                spellExplanations.push(
+                  `压制了目标身上的 ${hit
+                    .map((c) => CONDITION_LABELS[c.id as never] ?? c.id)
+                    .join('、')} 状态`,
+                );
+              } else {
+                spellExplanations.push(`${spell.name}：目标身上没有可压制的状态`);
+              }
+              continue;
+            }
+            const decision = planLesserRestoration(
+              currentConditions,
+              plan.removesConditions,
+              data.conditionId,
+            );
+            if (decision.rejected !== undefined) {
+              // 说清为什么没解（**不静默**）；但**不**因此吞掉整条法术——防护毒素还有效果要落
+              spellExplanations.push(`${spell.name}：${decision.rejected}`);
+            } else if (decision.removed !== undefined) {
+              const patch = withConditions(
+                board,
+                mapNow,
+                tokenId,
+                currentConditions.filter((c) => c.id !== decision.removed),
+              );
+              if (patch !== null) {
+                const lock = applyStatePatch(board, patch, board.version);
+                if (lock.ok) {
+                  board = lock.next;
+                  stateBoards.set(sessionId, lock.next);
+                  await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+                }
+              }
+              spellExplanations.push(
+                `终止了目标身上的 ${CONDITION_LABELS[decision.removed] ?? decision.removed} 状态` +
+                  (decision.remaining.length > 0
+                    ? `（仍可解：${decision.remaining
+                        .map((id) => CONDITION_LABELS[id] ?? id)
+                        .join('、')}，可用 conditionId 指定）`
+                    : ''),
+              );
+            } else {
+              spellExplanations.push(`${spell.name}：目标身上没有可解除的状态`);
+            }
+          }
+
+          if (plan.conditions.length === 0 && plan.effect === undefined) {
+            // 移除类法术的说明已在上面按「实际解掉了什么」播过，不再重复一笔带过的那句
+            if (plan.removesConditions === undefined) spellExplanations.push(plan.explanation);
+            continue;
+          }
+
+          /** ① 状态：PC 进状态板、怪物进令牌（同一个写入口 `withConditions`） */
+          if (plan.conditions.length > 0) {
+            const current = conditionsOf(board, mapNow, tokenId);
+            /**
+             * **怪物状态免疫（P1-11）**：该免疫的状态**不许落**，且**必须给人话**（不许静默）。
+             *
+             * 判据收敛在 `domain/combat/condition-immunity.ts`（**不在这里手写比对**）——
+             * 「施加状态」有三个入口，判据只该有一份。
+             * 数据出处：模组卡上的 `conditionImmunities`（`00.development/lmop-zh/b*.md`
+             * 的「状态免疫」行，11 块有值）；**缺省 = 无免疫**（不是「未知」）⇒ 旧卡行为逐字不变。
+             */
+            const monsterOf = tokenId.startsWith('mon:')
+              ? board.monsters?.[tokenId.slice('mon:'.length)]
+              : undefined;
+            const allowed = plan.conditions.filter((c) => {
+              const immune = conditionImmunityOf(monsterOf, c.id);
+              if (immune !== null) {
+                // 不静默：逐条播报「它免疫这个」
+                spellExplanations.push(`${spell.name}：${immune}`);
+                return false;
+              }
+              return true;
+            });
+            if (allowed.length > 0) {
+              // P2-16：给落的每条状态打上**来源法术 id**（规范 id）——专注被打断时按它清
+              // （见上面 `broken.spellId` 那一支）。只新增字段，老存档读回 undefined 行为不变。
+              const tagged = allowed.map((c) => ({ ...c, spellId: spellStatus.mapping.id }));
+              const patch = withConditions(
+                board,
+                mapNow,
+                tokenId,
+                mergeConditions(current, tagged) as typeof current,
+              );
+              if (patch !== null) {
+                const lock = applyStatePatch(board, patch, board.version);
+                if (lock.ok) {
+                  board = lock.next;
+                  stateBoards.set(sessionId, lock.next);
+                  await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+                }
+              }
+            }
+          }
+
+          /** ② AC / 生命上限：只有 PC 有角色卡可落（怪物用卡上的 `ac`，本轮不改） */
+          if (plan.effect !== undefined && targetPc !== undefined && targetKey !== '') {
+            const lock = applyStatePatch(
+              board,
+              { pcs: { [targetKey]: applySpellEffects(targetPc, plan) } },
+              board.version,
+            );
+            if (lock.ok) {
+              board = lock.next;
+              stateBoards.set(sessionId, lock.next);
+              await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+            }
+          }
+          /**
+           * ③ **非 PC** 目标（怪物）身上的持续效果：写到它的**令牌**上（P2-12）。
+           *
+           * 为什么单开一支：AC / 生命上限只有 PC 有角色卡可落（上一支），
+           * 但**附加骰**（`bane` 的 `-1d4`）要挂在**敌人**身上——怪物就挂地图令牌。
+           * 容器由 `condition-source.ts` 的 `withSpellEffects` 决定（读 `spellEffectsOf`），
+           * **不手写 `pc:` / `mon:` 前缀**（那边注释里写明历史上正是这样漏掉了状态）。
+           */
+          if (plan.effect !== undefined && (targetPc === undefined || targetKey === '')) {
+            const nextEffects = [
+              ...spellEffectsOf(board, mapNow, tokenId).filter((e) => e.id !== plan.effect?.id),
+              plan.effect,
+            ];
+            const patch = withSpellEffects(board, mapNow, tokenId, nextEffects);
+            if (patch !== null) {
+              const lock = applyStatePatch(board, patch, board.version);
+              if (lock.ok) {
+                board = lock.next;
+                stateBoards.set(sessionId, lock.next);
+                await saveStateBoard(layout, me.roomId, sessionId, lock.next);
+              }
+            }
+          }
+
+          spellExplanations.push(plan.explanation);
+        }
+      }
+
+      /**
+       * 「引擎没应用数值」必须**可见**（本项目「不许静默失败」的直接推论）。
+       * 三种情形要分开播——说成同一句话，等于把「设计如此」「我们没做」「已经做了」
+       * 混为一谈：
+       * - `narrative-by-design`（detect magic / light）：**由 KP 叙事表达**是正确行为；
+       * - `numeric-not-modeled`（shield / guidance）：**规则上有数值，但引擎尚未实现**；
+       * - `modeled-healing`（cure wounds 等 7 条）：**已经做了**——模型在 `cast.ts` 的
+       *   `healing` 分支。它绝不能落进「叙述性」那一支，否则同一屏会出现
+       *   「引擎不产生数值」+「恢复 11 点生命值（0→11）」两句互相矛盾的话（P0-9）。
+       */
+      if (spellStatus.kind === 'narrative-by-design') {
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'system',
+          subtype: 'notice',
+          content: `ℹ️ ${spell.name}：叙述性法术——引擎不产生数值，效果由 KP 叙事表达`,
+        });
+      } else if (spellStatus.kind === 'numeric-not-modeled') {
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'system',
+          subtype: 'notice',
+          content: `⚠️ ${spell.name}：这个法术在规则上**是有数值的**，但引擎尚未实现——本回合不会改动任何数值，效果由 KP 裁决`,
+        });
+      } else if (spellStatus.kind === 'modeled-healing') {
+        // **不再单独播报**（P2-11）：治疗量由落板播报承担，而那句里已经带了「引擎」这个定性词
+        // （见 `landSpellHealing`）。这里保留分支只为**不落进上面「叙述性」那一支**——
+        // 否则就是 P0-9 那句「刚回血却说引擎不产生数值」。
+      } else if (spellExplanations.length > 0) {
+        await persistAndDeliver(me.roomId, sessionId, {
+          type: 'system',
+          subtype: 'notice',
+          content: `✨ ${spell.name}：${spellExplanations.join('；')}`,
+        });
       }
 
       resultOut = {
@@ -2778,6 +3620,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         concentration: resolution.concentration,
         targets: resolution.targets.map((t) => t.name),
         damage: totalDamage,
+        healing: totalHealing,
         steps: notes,
         rolls: rolled,
       };
@@ -2990,6 +3833,504 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
     }
     const out = outcome as { ok: boolean; note: string } | null;
     ack?.({ ok: out?.ok ?? false, message: out?.note ?? '' });
+  }
+
+  /**
+   * 使用消耗品（M25 / P2-6）：治疗药水（2d4+2）。
+   *
+   * ## 为什么存在
+   * LMoP 全篇反复发放治疗药水（巢穴 8 区 ×2、国王寝居 ×3、伽拉埃尔报酬 ×3……），
+   * 而本仓此前**没有任何「使用物品」的路径**——玩家拿着一瓶药水什么都做不了。
+   * 1 级团（首战就可能被毒牙的吐息**过量伤害即死**）唯一的即时回血手段就是它。
+   *
+   * ## 数值（服务端权威）
+   * `2d4+2` 回核 `LMoP-原文-英文.md:2035`「You regain 2d4 + 2 hit points when you
+   * drink this potion.」；骰子走 `rollDice(createCsprngRandom())` + `recordDice`
+   * 落审计流水。**payload 里没有治疗量**（`ItemUseSchema` 只有 tokenId + 下标）——
+   * 客户端传不了数值，这是服务端权威的第一条。
+   *
+   * ## 权限：**角色本人 + Host/副 Host**
+   * 玩家自己的药水必须能自己喝（与「休息只能 Host 裁决」不同，这不是桌上裁决，
+   * 是角色自己的动作）；Host/副 Host 可以替任何人用（含给昏迷的队友**灌药**）。
+   * 普通玩家对**别人**的角色：拒绝并给人话。
+   *
+   * ## 边界（语义写在这里，别让后来人猜）
+   * - **0 血昏迷**：**普通玩家**不能自己喝（昏迷中无法动作），必须由 Host/副 Host 灌；
+   *   Host/副 Host 不在此限（灌药本就是「由他人执行」的动作，他们就在替桌上执行——
+   *   否则单人开团时 KP 自己倒下那瓶药永远用不出去）。灌下去后 `planDamage(..., 'heal')`
+   *   的既有链条会自动**脱离昏迷并清零死亡豁免**（`healResetsDeathSaves`）——正是救命药该有的样子。
+   * - **死亡**：拒绝。药水不是复活手段（LMoP 里那是 `revivify` 卷轴那条线）；
+   *   而且 `hpPatch` 的 heal 分支**不会**清 `deathSaves.dead`，允许了也只是把血加上去。
+   * - **喝到上限**：`planDamage(..., 'heal')` clamp 到 `hp.max`；播报里**点明**溢出多少点
+   *   被截断（不静默丢信息）。
+   * - **最后一瓶**：条目**从清单消失**（`consumeAt`），并由**系统播报**留一句
+   *   「最后一瓶已用尽」——清单语义是「身上有什么」，一排 ×0 的空瓶没有可达操作。
+   */
+  async function handleItemUse(socket: Socket, data: ItemUsePayload, ack: Ack): Promise<void> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return;
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return;
+    }
+    const wanted = data.tokenId ?? tokenIdOfPc(me.memberId);
+    if (!wanted.startsWith('pc:')) {
+      const message = '只有角色能使用物品（tokenId 形如 pc:<memberId>）';
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    const key = wanted.slice('pc:'.length);
+    if (key === '') {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: 'tokenId 缺少角色键' });
+      return;
+    }
+    const isSelf = key === me.memberId;
+    const isHostLike = me.role === 'host' || me.memberId === room.coHostMemberId;
+    if (!isSelf && !isHostLike) {
+      const message = '只能给自己的角色用物品；给他人用药请让 Host / 副 Host 操作';
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+
+    const session = await readSession(layout, me.roomId, sessionId);
+    const rulebook = sessionRuleBook(session);
+    let failure: { message: string } | null = null;
+    let done: {
+      message: string;
+      rollTotal: number;
+      healed: number;
+      countAfter: number;
+      vanished: boolean;
+    } | null = null;
+
+    await enqueue(me.roomId, async () => {
+      const board = await boardFor(me.roomId, sessionId);
+      const pc = board.pcs[key];
+      if (pc === undefined) {
+        failure = { message: `状态板上找不到角色：pc:${key}` };
+        return;
+      }
+      const sheet = pc.sheet;
+      if (sheet.rulebook !== 'dnd5e') {
+        failure = { message: '只有 5e 角色卡有 HP，可以使用消耗品' };
+        return;
+      }
+      // 物品与角色状态的门禁（顺序即优先级：**已死** → 没有这件 → 不是消耗品 → 用光了）。
+      // **放在昏迷判定之前**：死亡是硬停，比「你昏迷了」更能说明问题。
+      const items = sheet.items;
+      const err = consumableUseError(items, data.itemIndex, {
+        dead: sheet.deathSaves?.dead === true,
+      });
+      if (err !== null) {
+        failure = { message: err.message };
+        return;
+      }
+      // 昏迷：**普通玩家**不能自己喝（要 Host/副 Host 灌药）——语义见函数注释。
+      // Host/副 Host 不在此限：灌药本就是「由他人执行」的动作，而他们就在替桌上执行；
+      // 否则单人开团（没有副 KP）时，KP 自己手下的人物倒了那瓶药永远用不出去。
+      if (sheet.hp.current <= 0 && isSelf && !isHostLike) {
+        failure = { message: '你已经昏迷，无法自己喝药——需要 Host / 副 Host 替你灌药' };
+        return;
+      }
+      const effect = consumableEffectOf(items?.[data.itemIndex]?.itemId);
+      if (effect === null) {
+        // consumableUseError 已经挡住非消耗品；这里只是类型收窄的兜底，仍给人话
+        failure = { message: '这件物品没有已实现的「使用」效果' };
+        return;
+      }
+
+      // ① 掷骰（服务端 CSPRNG + 审计流水；治疗量不进 payload）
+      const roll = rollDice(effect.expr, { random, rulebook });
+      const dice = await recordDice(me.roomId, sessionId, roll, { hidden: false });
+      await persistAndDeliver(me.roomId, sessionId, { type: 'dice', roll: dice, hidden: false });
+
+      // ② 落血 + 消耗**同一次**落板（原子：HP 与数量不会只改一半）
+      const planned = planDamage(board, `pc:${key}`, 'heal', {
+        ...({} as ParsedRoll),
+        total: roll.total,
+      });
+      if (!planned.ok) {
+        failure = {
+          message:
+            planned.reason === 'heal-on-monster'
+              ? '怪物没有「喝药水回复」这条路径'
+              : planned.reason === 'rulebook-mismatch'
+                ? '只有 5e 角色卡可以使用消耗品'
+                : '状态板上找不到这个角色（可能刚被移除）',
+        };
+        return;
+      }
+      const consumed = consumeAt(items, data.itemIndex);
+      const entry = planned.patch.pcs?.[key];
+      if (entry === undefined) {
+        failure = { message: '状态板补丁缺少目标角色，未落板' };
+        return;
+      }
+      const nextSheet = { ...entry.sheet, items: consumed.items };
+      // planned.ok 已经保证是 5e 卡，这里再窄一次只为读 hp.max（联合类型上 hp 是 number | {max}）
+      const hpMax = nextSheet.rulebook === 'dnd5e' ? nextSheet.hp.max : 0;
+      const next = await commitBoard(me.roomId, sessionId, board, {
+        pcs: { [key]: { ...entry, sheet: nextSheet } },
+      });
+      if (next === null) {
+        failure = { message: '状态板已被他人更新，药水没有用掉——请以最新版为准重试' };
+        return;
+      }
+
+      // ③ 播报（含溢出截断与「最后一瓶已用尽」两句话）
+      const message = potionNotice({
+        who: planned.name,
+        itemName: consumed.used.name,
+        faces: roll.kept,
+        rollTotal: roll.total,
+        hpBefore: planned.before,
+        hpAfter: planned.after,
+        hpMax,
+        countAfter: consumed.countAfter,
+        vanished: consumed.vanished,
+      });
+      await persistAndDeliver(me.roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: message,
+      });
+      done = {
+        message,
+        rollTotal: roll.total,
+        healed: planned.applied,
+        countAfter: consumed.countAfter,
+        vanished: consumed.vanished,
+      };
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    const out = done as {
+      message: string;
+      rollTotal: number;
+      healed: number;
+      countAfter: number;
+      vanished: boolean;
+    } | null;
+    ack?.({
+      ok: out !== null,
+      message: out?.message ?? '',
+      rollTotal: out?.rollTotal,
+      healed: out?.healed,
+      countAfter: out?.countAfter,
+      vanished: out?.vanished,
+    });
+  }
+
+  /**
+   * 短休 / 长休的公共前置（M25 / P0-1）：在场地权限 + 开团会话 + 目标角色键。
+   *
+   * 休息是**桌上决定**，不是玩家单方面宣布——权限与 `combat:stabilize` /
+   * `combat:start` 同口径（Host 与副 Host）。缺省目标 = 调用者自己的角色。
+   * 返回 `{ ok: false }` 表示已经回过包（拒绝），调用方直接 return。
+   */
+  async function restTargetOf(
+    socket: Socket,
+    tokenId: string | undefined,
+    ack: Ack,
+  ): Promise<{ ok: false } | { ok: true; roomId: string; sessionId: string; key: string }> {
+    const me = presence.get(socket.id);
+    if (!me) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未加入房间' });
+      return { ok: false };
+    }
+    const room = await readRoomFile(layout, me.roomId);
+    if (me.role !== 'host' && me.memberId !== room?.coHostMemberId) {
+      const message = '仅 Host/副 Host 可裁决休息';
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return { ok: false };
+    }
+    const sessionId = room?.activeSessionId;
+    if (!room || !sessionId) {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: '尚未开团' });
+      return { ok: false };
+    }
+    const wanted = tokenId ?? tokenIdOfPc(me.memberId);
+    if (!wanted.startsWith('pc:')) {
+      const message = '休息只适用于角色（tokenId 形如 pc:<memberId>）';
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return { ok: false };
+    }
+    const key = wanted.slice('pc:'.length);
+    if (key === '') {
+      ack?.({ ok: false, code: 'E-ROOM-01', message: 'tokenId 缺少角色键' });
+      return { ok: false };
+    }
+    return { ok: true, roomId: me.roomId, sessionId, key };
+  }
+
+  /**
+   * 短休（1 小时，M25 / P0-1）：Host / 副 Host only。
+   *
+   * 客户端**只说花几颗生命骰**；骰面按职业数据（`data/dnd2024/classes/*.json` 的
+   * `hitDie`）、CON 调整值、每颗回血量的「最少 1 点」下限、上限截断、以及
+   * `resetOn === 'short_rest'` 的资源重置全在服务端算（CODING_STANDARDS §2.2）。
+   * 骰子走 `rollDice(..., createCsprngRandom())` 并 `recordDice` 落审计流水，
+   * 与其他掷骰同一条链路——没有审计号的骰子进不了消息流。
+   */
+  async function handleCombatShortRest(
+    socket: Socket,
+    data: CombatShortRestPayload,
+    ack: Ack,
+  ): Promise<void> {
+    const target = await restTargetOf(socket, data.tokenId, ack);
+    if (!target.ok) return;
+    const { roomId, sessionId, key } = target;
+    const session = await readSession(layout, roomId, sessionId);
+    const rulebook = sessionRuleBook(session);
+
+    let failure: { message: string } | null = null;
+    let summary = '';
+    await enqueue(roomId, async () => {
+      const board = await boardFor(roomId, sessionId);
+      const pc = board.pcs[key];
+      if (pc === undefined) {
+        failure = { message: `状态板上找不到角色：pc:${key}` };
+        return;
+      }
+      const sheet = pc.sheet;
+      if (sheet.rulebook !== 'dnd5e') {
+        failure = { message: '只有 5e 角色卡可以休息' };
+        return;
+      }
+
+      const level = sheet.level ?? 1;
+      const pool = hitDicePoolOf(pc, level);
+      const remaining = pool.total - pool.used;
+      if (data.hitDice > remaining) {
+        failure = { message: `生命骰不足：本次要花 ${data.hitDice} 颗，只剩 ${remaining} 颗` };
+        return;
+      }
+
+      // 生命骰面只认职业数据（权威源）。解析不到就拒绝花骰，兜底编一个面数等于伪造数值。
+      let hitDie: number | null = null;
+      if (data.hitDice > 0) {
+        const classId = sheet.classId;
+        const dnd = await loadDnd2024Data(layout);
+        hitDie = classId === undefined ? null : (dnd.classes.get(classId)?.hitDie ?? null);
+        if (hitDie === null) {
+          failure = { message: '无法确定生命骰面（角色卡缺 classId，或职业数据未装载）' };
+          return;
+        }
+      }
+
+      // `Nd{面}` 一次掷出 N 颗：颗数即骰数，不会出现「声明 3 颗只掷 2 颗」的错配
+      let faces: number[] = [];
+      if (hitDie !== null) {
+        const roll = rollDice(`${data.hitDice}d${hitDie}`, {
+          random: createCsprngRandom(),
+          rulebook,
+        });
+        const dice = await recordDice(roomId, sessionId, roll, { hidden: false });
+        await persistAndDeliver(roomId, sessionId, { type: 'dice', roll: dice, hidden: false });
+        faces = roll.kept;
+      }
+
+      const planned = planShortRest({
+        key,
+        pc,
+        level,
+        hitDie,
+        conMod: abilityModifier(sheet.abilities.con),
+        faces,
+      });
+      if (!planned.ok) {
+        failure = { message: planned.message };
+        return;
+      }
+      /**
+       * P2-14：**短休**清除 `expiresOn: 'short_rest'` 的效果（防护毒素：原文 1 小时、非专注；
+       * 5e 的短休下限就是 1 小时 → 既不假装有秒表（ADR-3-06）、又不比原文多留）。
+       * 如实标注：队伍**一直不短休**时它会比原文留得久。
+       */
+      const shortCleared = clearSpellEffects(pc.spellEffects, 'short_rest');
+      const clearedCount =
+        (pc.spellEffects?.length ?? 0) - (shortCleared.spellEffects?.length ?? 0);
+      const restPatch =
+        clearedCount === 0
+          ? planned.patch
+          : {
+              ...planned.patch,
+              pcs: {
+                ...(planned.patch.pcs ?? {}),
+                [key]: {
+                  ...(planned.patch.pcs?.[key] ?? pc),
+                  ...(shortCleared.spellEffects === undefined
+                    ? { spellEffects: undefined }
+                    : { spellEffects: shortCleared.spellEffects }),
+                },
+              },
+            };
+      const next = await commitBoard(roomId, sessionId, board, restPatch);
+      if (next === null) {
+        failure = { message: '状态板已被他人更新，请重试' };
+        return;
+      }
+      summary = planned.summary + (clearedCount > 0 ? `；${clearedCount} 个法术效果到期` : '');
+      /**
+       * P2-19：**到期档也管条件**（`charm-person` 的 1 小时魅惑就在这一档上）。
+       *
+       * ⚠️ 必须放在**这次休息落板之后**：`expireSpellConditions` 自己读**最新**的板再落板；
+       * 放在前面的话，休息自己的 patch（基于旧板）会把它覆盖掉——实测踩到过。
+       */
+      const expiredConditions = await expireSpellConditions(roomId, sessionId, 'short_rest');
+      if (expiredConditions > 0) summary += `；${expiredConditions} 个法术带来的状态到期`;
+      await persistAndDeliver(roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: `${sheet.playerName}：${summary}`,
+      });
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true, message: summary });
+  }
+
+  /**
+   * 长休（8 小时，M25 / P0-1）：Host / 副 Host only。
+   *
+   * 回满 HP、清临时血与死亡豁免、恢复一半生命骰、力竭 -1、重置
+   * `resetOn === 'long_rest'` 的资源（法术位在此回满），并记下长休时间戳。
+   * 「24 小时内只能受益一次」是拿该时间戳与 now 比较后拒绝——**没有定时器**，
+   * 服务端不会自行推进桌上时间（ADR-3-06）。本事件不掷骰，故不产生审计流水。
+   */
+  async function handleCombatLongRest(
+    socket: Socket,
+    data: CombatLongRestPayload,
+    ack: Ack,
+  ): Promise<void> {
+    const target = await restTargetOf(socket, data.tokenId, ack);
+    if (!target.ok) return;
+    const { roomId, sessionId, key } = target;
+    // 规则书用于长休里法杖充能的掷骰（P2-8）；短休那支本来就有，长休这支之前没读
+    const session = await readSession(layout, roomId, sessionId);
+    const rulebook = sessionRuleBook(session);
+
+    let failure: { message: string } | null = null;
+    let summary = '';
+    await enqueue(roomId, async () => {
+      const board = await boardFor(roomId, sessionId);
+      const pc = board.pcs[key];
+      if (pc === undefined) {
+        failure = { message: `状态板上找不到角色：pc:${key}` };
+        return;
+      }
+      const sheet = pc.sheet;
+      if (sheet.rulebook !== 'dnd5e') {
+        failure = { message: '只有 5e 角色卡可以休息' };
+        return;
+      }
+
+      /**
+       * 法杖每日充能（M25 / P2-8）：原文是「每日黄昏 / 黎明恢复 **1d6+4** 发」，
+       * 本仓无定时器（ADR-3-06）→ **映射到长休**（近似，见 `item-effects.ts` 的说明）。
+       *
+       * **骰子在这里掷**（服务端 CSPRNG + `recordDice` 审计流水号）——`rest.ts` 的 doctrine
+       * 是「只算 patch，骰子由调用方掷」，所以掷完把面值传进去，由它 clamp 到 `max`。
+       * 只掷**未满**的法杖（满的掷了也只是噪音）。
+       */
+      const staffTargets = staffChargesToRecharge({
+        ...(sheet.weapons !== undefined ? { weapons: sheet.weapons } : {}),
+        ...(sheet.items !== undefined ? { items: sheet.items } : {}),
+      });
+      const staffRechargeRolls: number[] = [];
+      for (const _target of staffTargets) {
+        const rolled = rollDice(STAFF_RECHARGE_EXPR, { random, rulebook });
+        const dice = await recordDice(roomId, sessionId, rolled, { hidden: false });
+        await persistAndDeliver(roomId, sessionId, { type: 'dice', roll: dice, hidden: false });
+        staffRechargeRolls.push(rolled.total);
+      }
+
+      /**
+       * 长休清除法术效果（M25 / P2-9）。
+       *
+       * `spellEffects` 是会话态，长休是它**唯一已接线的**过期末源（本仓 ADR-3-06 禁定时器）。
+       * `clearSpellEffects(..., 'long_rest')` 清掉全部（含专注型那条）。
+       *
+       * ⚠️ **已知偏离**：专注型效果（虔诚护盾）原文只持续 10 分钟，而「专注结束那一刻」的
+       * 清理由专注链路负责——**本轮只接了长休这一条**，所以它最多留到下一次长休，
+       * **比原文强**。这是 follow-up（不是漏）：接线点在 `endConcentration` 那条路径上，
+       * 需要它同时处理 patch（现在只处理令牌）。
+       *
+       * 援助术**真的**加过 `hp.max`（与 `hpMaxReduction` 同口径），所以这里先把那几点
+       * 退回去，再交给 `planLongRest` 按**退回后的上限**回满——不在补丁上做二次手术。
+       */
+      const clearedSpells = clearSpellEffects(pc.spellEffects, 'long_rest');
+      const rollback = clearedSpells.clearedHpMaxBonus;
+      const sheetForRest =
+        sheet.rulebook === 'dnd5e' && rollback > 0
+          ? {
+              ...sheet,
+              hp: {
+                max: Math.max(1, sheet.hp.max - rollback),
+                current: Math.max(0, sheet.hp.current - rollback),
+              },
+            }
+          : sheet;
+      const { spellEffects: _droppedSpellEffects, ...pcWithoutSpells } = pc;
+      const pcForRest = { ...pcWithoutSpells, sheet: sheetForRest };
+
+      const planned = planLongRest({
+        key,
+        pc: pcForRest,
+        level: sheet.level ?? 1,
+        nowMs: Date.now(),
+        staffRechargeRolls,
+      });
+      if (!planned.ok) {
+        failure = { message: planned.message };
+        return;
+      }
+      const next = await commitBoard(roomId, sessionId, board, planned.patch);
+      if (next === null) {
+        failure = { message: '状态板已被他人更新，请重试' };
+        return;
+      }
+      /**
+       * P2-19：长休也走**同一个**条件到期入口（不在两支各写一遍清条件）。
+       * 放在**落板之后**——与短休同因：它自己读最新板，避免被休息自己的 patch 覆盖。
+       */
+      const expiredConditions = await expireSpellConditions(roomId, sessionId, 'long_rest');
+      summary =
+        planned.summary +
+        (expiredConditions > 0 ? `；${expiredConditions} 个法术带来的状态到期` : '');
+      await persistAndDeliver(roomId, sessionId, {
+        type: 'system',
+        subtype: 'notice',
+        content: `${sheet.playerName}：${summary}`,
+      });
+    });
+
+    if (failure !== null) {
+      const message = (failure as { message: string }).message;
+      ack?.({ ok: false, code: 'E-ROOM-01', message });
+      emitError(socket, 'E-ROOM-01', message);
+      return;
+    }
+    ack?.({ ok: true, message: summary });
   }
 
   /**
@@ -3406,6 +4747,63 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
   }
 
   /**
+   * 怪物回合开始时的充能掷骰（M25 / P1-1）。
+   *
+   * 规则口径：充能动作用掉后，怪物在其**每个回合开始**掷 d6，≥ `recharge.min` 即恢复。
+   * 所以这一步必须在**候选生成之前**做——掷出来了这一回合才能用（这正是「毒牙这次
+   * 会不会吐息」的悬念所在）。
+   *
+   * 与其它掷骰同一口径：CSPRNG + `recordDice` 落审计流水 + 广播骰卡；
+   * 「已花掉」的清单记在实例的 `rechargeSpent` 上（会话态，**重载不白送**）。
+   */
+  async function rollRechargeAtTurnStart(
+    roomId: string,
+    sessionId: string,
+    board: StateBoard,
+    monsterKey: string,
+    rulebook: RuleBook,
+  ): Promise<StateBoard> {
+    const monster = board.monsters?.[monsterKey];
+    const spent = monster?.rechargeSpent ?? [];
+    if (monster === undefined || spent.length === 0) return board;
+
+    const faces: Array<{ actionId: string; face: number }> = [];
+    for (const actionId of spent) {
+      const action = monster.actions?.find((a) => a.id === actionId);
+      if (action?.recharge === undefined) continue;
+      const roll = rollDice('1d6', { random, rulebook: rulebook, kind: 'ability' });
+      const audit = await recordDice(roomId, sessionId, roll, { hidden: false });
+      await persistAndDeliver(roomId, sessionId, { type: 'dice', roll: audit, hidden: false });
+      faces.push({ actionId, face: roll.total });
+    }
+    if (faces.length === 0) return board;
+
+    const { spent: nextSpent, recovered } = applyRechargeRolls(monster, faces);
+    // 空数组是「没有任何动作在充能」的**正确**表示（不是噪音字段），直接落板
+    const nextMonster = { ...monster, rechargeSpent: nextSpent };
+    const nextBoard = await commitBoard(roomId, sessionId, board, {
+      monsters: { [monsterKey]: nextMonster },
+    });
+    if (nextBoard === null) return board;
+
+    const detail = faces
+      .map(
+        (f) =>
+          `${monster.actions?.find((a) => a.id === f.actionId)?.name ?? f.actionId} 掷出 ${f.face}`,
+      )
+      .join('、');
+    await persistAndDeliver(roomId, sessionId, {
+      type: 'system',
+      subtype: 'notice',
+      content:
+        recovered.length > 0
+          ? `${monster.name}：充能恢复（${detail}）——${recovered.length} 个动作本回合可用`
+          : `${monster.name}：充能未就绪（${detail}）`,
+    });
+    return nextBoard;
+  }
+
+  /**
    * KP 战斗回合（M18）：Host 触发，服务端为一只怪物做决策并执行。
    *
    * 分工（这是整个模型的关键）：
@@ -3467,6 +4865,18 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       }
 
+      // 充能掷骰（M25 / P1-1）：怪物回合开始时先掷——掷出来了这一回合才能用那招
+      if (actorId.startsWith('mon:')) {
+        board = await rollRechargeAtTurnStart(
+          me.roomId,
+          sessionId,
+          board,
+          actorId.slice('mon:'.length),
+          combatRulebook,
+        );
+        map = board.map ?? map;
+      }
+
       const situation = buildCombatSituation(board, map, actorId);
       if (situation === null) {
         failure = { message: `找不到这个棋子：${actorId}` };
@@ -3477,7 +4887,37 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return;
       }
       const actorCell = map.tokens.find((tk) => tk.id === actorId)!.cell;
-      const options = generateOptions({ situation, map, board, actorCell });
+      /**
+       * 怪物实例（特殊动作的载体）。`actions` 是放桌时从卡拷贝的，所以这里不必回读卡库。
+       * 特殊动作候选与普通候选**同一列表、同一打分**——KP 选哪个就是哪个（Host 可用
+       * `optionId` 改选，协议不用改）。
+       */
+      const monsterForTurn = actorId.startsWith('mon:')
+        ? board.monsters?.[actorId.slice('mon:'.length)]
+        : undefined;
+      /**
+       * 合并普通候选与特殊动作候选，并**按同一排序口径重排**。
+       *
+       * 为什么必须重排：`chooseOption` 取的是 `options[0]`（它依赖列表已按分数降序，
+       * 见 `tactics.ts` 的「稳定排序」注释）。只把特殊动作**追加**在末尾的话，分数再高
+       * 也不会被选中——真实路径实测：82 分的毒息输给 74 分的近战攻击，于是「毒牙会吐息」
+       * 这件事在没人点改选时永远不会发生。
+       * 排序规则与 `generateOptions` 逐字一致：分数降序、同分保持生成顺序。
+       */
+      // 排序与「候选最多 8 条」的口径都在 `mergeTacticalOptions` 里（含「同分时特殊动作排后」
+      // 的显式规则）——这里不自己再写一遍排序，免得两处口径漂移
+      const options = mergeTacticalOptions(
+        generateOptions({ situation, map, board, actorCell }),
+        monsterForTurn === undefined
+          ? []
+          : specialActionOptions({
+              monster: monsterForTurn,
+              actorTokenId: actorId,
+              board,
+              map,
+              enemies: situation.enemies,
+            }),
+      );
       const option =
         data.optionId !== undefined
           ? (options.find((o) => o.id === data.optionId) ?? null)
@@ -3561,6 +5001,173 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         }
       }
 
+      /**
+       * ②′ 特殊动作（M25 / P1-1）：吐息 / 凝视 / 眼波 / 生命汲取。
+       *
+       * **与 ③ 的攻击循环互斥**：`kind==='special'` 走这一支，`attacksPerTurn` 的多次攻击
+       * 走下一支，两者不会同时发生——吐息是「替代整个攻击动作」，不是额外一击
+       *（毒牙的三次攻击是啮咬 + 两次爪击，与吐息二选一）。
+       *
+       * 掷骰全部按 `planSpecialAction` 给的顺序走服务端 CSPRNG + 审计流水，
+       * 伤害走既有落血路径（`landSpellDamage`：抗性/临时血/昏迷/专注一条龙），
+       * 状态与「生命上限削减」走 `specialActionStatusPatch`。
+       */
+      if (
+        option.kind === 'special' &&
+        option.actionId !== undefined &&
+        monsterForTurn !== undefined
+      ) {
+        const action = monsterForTurn.actions?.find((a) => a.id === option.actionId);
+        if (action === undefined) {
+          notes.push(`动作数据缺失：${option.actionId}`);
+        } else {
+          /**
+           * 龙卫的优势（M25 / P2-2）。
+           *
+           * **原文只覆盖「具有龙类型生物的吐息武器」的豁免**——比「对龙」窄。判定只有
+           * 一处入口 `isDragonBreath`（`type==='dragon'` **且** 动作声明 `breath:true`），
+           * 这里只负责把「哪些 PC 穿了龙卫」算成 tokenId → 'advantage'，交给纯函数
+           * `planSpecialAction` 透传进 `resolveSave`（它本来就有 `mode` 入口）。
+           * 用 `adv` 后缀体现在骰式里（`2d20kh1`），**Host 与日志能看见**，不是只置一个标记位。
+           */
+          const saveModes: Record<string, 'normal' | 'advantage' | 'disadvantage'> = {};
+          if (isDragonBreath(monsterForTurn, action)) {
+            for (const [key, pc] of Object.entries(board.pcs)) {
+              if (pc.sheet.rulebook === 'dnd5e' && wearsItem(pc.sheet.items, 'dragonguard')) {
+                saveModes[`pc:${key}`] = 'advantage';
+              }
+            }
+          }
+          /**
+           * P2-14：**防护毒素**——原文「为**避免陷入或结束中毒状态**所做的豁免具有优势」。
+           *
+           * `cause` **只由效应来源给出**：这个动作的伤害类型是 `poison` 才算中毒来源
+           * （`damageType: 'poison'`）。**不是**「凡毒伤一律给优势」——那比原文强。
+           * 判定入口仍是 `saveAdvantageAgainst`（在龙卫那一档**旁边新增的一档**，
+           * signed by 你批的 B.1），**不新造第二条判定路径**。
+           */
+          if (action.damage?.type === 'poison') {
+            for (const [key, pc] of Object.entries(board.pcs)) {
+              const tokenId = `pc:${key}`;
+              if (saveModes[tokenId] !== undefined) continue;
+              const sheet = pc.sheet;
+              const warded = saveAdvantageAgainst({
+                saverItems: sheet.rulebook === 'dnd5e' ? sheet.items : undefined,
+                source: monsterForTurn,
+                action,
+                saverSpellEffects: spellSaveAdvantageSourcesOf(board, map, tokenId),
+                cause: 'poison',
+              });
+              if (warded) saveModes[tokenId] = 'advantage';
+            }
+          }
+          const planned = planSpecialAction({
+            action,
+            actorTokenId: actorId,
+            board,
+            map,
+            targetTokenIds: option.targetTokenId !== undefined ? [option.targetTokenId] : [],
+            saveModes,
+          });
+          if (!planned.ok) {
+            notes.push(`${action.name} 未能执行：${planned.message}`);
+          } else {
+            const rolled: RolledResult[] = [];
+            for (const roll of planned.plan.rolls) {
+              const parsed = rollDice(roll.expr, {
+                random,
+                rulebook: combatRulebook,
+                kind:
+                  roll.purpose === 'attack'
+                    ? 'attack'
+                    : roll.purpose === 'save' || roll.purpose === 'rider-save'
+                      ? 'save'
+                      : undefined,
+              });
+              const audit = await recordDice(me.roomId, sessionId, parsed, { hidden: false });
+              await persistAndDeliver(me.roomId, sessionId, {
+                type: 'dice',
+                roll: audit,
+                hidden: false,
+              });
+              const check = parsed.check;
+              rolled.push({
+                total: parsed.total,
+                ...(check !== null
+                  ? {
+                      success: check.outcome === 'success' || check.outcome === 'critical',
+                      ...(check.outcome === 'critical' ? { critical: true } : {}),
+                    }
+                  : {}),
+              });
+            }
+
+            const resolved = applySpecialActionRolls({ plan: planned.plan, rolled, board });
+            notes.push(resolved.summary);
+            // 一次性豁免效果（抵抗术，P2-12）：本次**掷过豁免**的目标用掉了它 → 清掉 + 播报
+            await consumeUsedSpellEffects(
+              me.roomId,
+              sessionId,
+              resolved.outcomes.map((o) => o.tokenId),
+            );
+
+            const statusApplies: Array<{
+              tokenId: string;
+              condition?: (typeof action)['condition'];
+              hpMaxReduction?: number;
+            }> = [];
+            for (const outcome of resolved.outcomes) {
+              // 全角空格用 \u3000 转义：直接写 U+3000 会被 no-irregular-whitespace 判错
+              for (const step of outcome.steps) notes.push(`\u3000${step}`);
+              // 上限削减按「本次实际受到的伤害」记（含临时血吸收），而不是按掷出的面值
+              let damageTaken = outcome.finalDamage ?? 0;
+              if (damageTaken > 0) {
+                const landed = await landSpellDamage(
+                  me.roomId,
+                  sessionId,
+                  board,
+                  outcome.tokenId,
+                  damageTaken,
+                  notes,
+                  combatRulebook,
+                );
+                board = landed.board;
+                damageTaken = landed.applied;
+              }
+              if (outcome.condition !== undefined || outcome.hpMaxReduction !== undefined) {
+                statusApplies.push({
+                  tokenId: outcome.tokenId,
+                  ...(outcome.condition !== undefined ? { condition: outcome.condition } : {}),
+                  ...(outcome.hpMaxReduction !== undefined ? { hpMaxReduction: damageTaken } : {}),
+                });
+              }
+            }
+            const statusPatch = specialActionStatusPatch(board, statusApplies);
+            if (Object.keys(statusPatch).length > 0) {
+              const withStatus = await commitBoard(me.roomId, sessionId, board, statusPatch);
+              if (withStatus === null) notes.push('状态板冲突，状态未落板');
+              else board = withStatus;
+            }
+
+            // 充能动作用掉了：记进 `rechargeSpent`，下一回合开始时掷 d6 才有机会恢复
+            if (action.recharge !== undefined) {
+              const spentNow = [...(monsterForTurn.rechargeSpent ?? []), action.id];
+              const withSpent = await commitBoard(me.roomId, sessionId, board, {
+                monsters: {
+                  [monsterForTurn.id]: { ...monsterForTurn, rechargeSpent: spentNow },
+                },
+              });
+              if (withSpent !== null) {
+                board = withSpent;
+                notes.push(
+                  `${action.name} 进入充能（回合开始掷 d6，≥${action.recharge.min} 恢复）`,
+                );
+              }
+            }
+          }
+        }
+      }
+
       // ② 攻击（命中与伤害都由服务端掷，走既有审计通道）
       //
       // 多动作（M19 续作）：怪物卡的 attacksPerTurn 决定这一回合连续攻击几次
@@ -3605,6 +5212,9 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                   Math.abs(actorCellNow.row - targetCellNow.row),
                 ) * board.map.grid.ftPerCell
               : 0;
+          // 灾祸术等（P2-12）：**攻击者**身上的附加骰——负骰同样**带符号**进骰式，
+          // 不是折成一个固定加值（审计里要看得见那颗 d4）
+          const actorBonusExpr = attackBonusExprOf(board, map, actorId);
           const plan = planAttack({
             attacker: { conditions: actorConditions, attackBonus: situation.actor.attackBonus },
             defender: {
@@ -3617,6 +5227,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             cover: targetToken?.cover ?? 'none',
             distanceFt,
             reachFt: situation.actor.reachFt,
+            ...(actorBonusExpr !== undefined ? { bonusExpr: actorBonusExpr } : {}),
           });
           if (plan.blocked !== undefined) {
             notes.push(`无法攻击 ${targetName}：${plan.blocked}`);
@@ -3665,6 +5276,15 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                 : {}),
               ...(defenderMon?.resistances !== undefined
                 ? { resistances: defenderMon.resistances }
+                : {}),
+              // 「只对非魔法攻击生效」的抗性（M25 / P1-2）：怪物之间的攻击是非魔法的，
+              // 所以这里不需要传 `magical`（缺省即非魔法，条件抗性照常生效）。
+              //
+              // **法术路径刻意不传这一项**（上方 cast 分支的 applyDamageRules）：
+              // 法术不是「非魔法武器攻击」，拿它去比对会给怪物凭空加抗性。
+              // 看到「守方有三处传参点却只传两处」时，不要顺手补第三处。
+              ...(defenderMon?.nonmagicalResistances !== undefined
+                ? { nonmagicalResistances: defenderMon.nonmagicalResistances }
                 : {}),
               ...(defenderMon?.immunities !== undefined
                 ? { immunities: defenderMon.immunities }
@@ -3824,6 +5444,10 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         Object.values(board.monsters ?? {}).map((m) => ({
           id: m.id,
           ...(m.speedFt !== undefined ? { speedFt: m.speedFt } : {}),
+          // 体型（M25 / P1-9）：实例上有（卡→实例那一环是通的 ✓），必须带进令牌/落点，
+          // 否则青龙/枭熊/食人魔在板上只占 1 格 ⇒ 距离与掩体全错。
+          // 三处（板面同步 syncTokens / 建图 initMap / 切图 rebuildTokens）**同一口径**。
+          ...(m.size !== undefined ? { size: m.size } : {}),
         })),
       );
       const lock = applyStatePatch(board, { map: rebuilt, mapLibrary: library }, board.version);
@@ -4144,34 +5768,69 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       emitError(socket, 'E-ROOM-01', '尚未开团，没有可回滚的叙事状态');
       return;
     }
-    const snaps = narrativeSnapshots.get(sessionId);
-    const snap = snaps?.pop();
-    if (!snap) {
-      emitError(socket, 'E-ST-01', '没有可回滚的叙事推进（尚未发生过 KP 状态写入）');
-      return;
-    }
 
+    /**
+     * ⚠️ **弹快照必须在房间队列内**（2026-11-03 修）。
+     *
+     * 原来这里在 `enqueue` **之外**弹（`snaps.pop()`），而 `applyNarrativeEffect`
+     * 是**在队列内**压的 ⇒ 两边的时序没有共同的排序依据 ⇒
+     * **回滚可能弹到「还没压进来的那一步」之前的快照 ⇒ 退过头一步**。
+     *
+     * 实测症状（2026-11-03 全量门禁红）：`socket-ai.test.ts`
+     * 「广播到达的那一刻快照已就位 ⇒ 立刻回滚只退一步」期望退到 `b-outer`，
+     * 实际退到了 `{actId: null, beatId: null}`（退了两步）。
+     * 单独重跑必绿、满载时红 ⇒ 典型竞态。
+     *
+     * ⇒ **压与弹都在同一个房间队列里** ⇒ 顺序由队列保证 ⇒
+     * 「弹出来的快照必然对应「最后一次已完成的推进」✓」。
+     */
     await enqueue(me.roomId, async () => {
-      // 版本号保持单调递增（乐观锁语义不变），内容回落到快照
+      const snaps = narrativeSnapshots.get(sessionId);
+      const snap = snaps?.pop();
+      if (!snap) {
+        emitError(socket, 'E-ST-01', '没有可回滚的叙事推进（尚未发生过 KP 状态写入）');
+        return;
+      }
+      // 版本号保持单调递增（乐观锁语义不变）；**板内容取谁**由 `boardChanged` 决定（P2-30）。
       const current = await boardFor(me.roomId, sessionId);
+      /**
+       * P2-30：`boardChanged === false`（这一步只改了剧情进度）⇒ **不恢复板** ——
+       * 否则会把「快照之后、回滚之前」的非叙事板变化（Host 改令牌、战斗扣血…）一起抹掉 ✗。
+       *
+       * ⚠️⚠️ **不能因为「板没变」就省掉 `state:broadcast`** ✗ —— 这条最容易被「优化」掉：
+       * > **`state:broadcast` 照发，但「板内容取谁」由 `boardChanged` 决定** ✓ ——
+       * > **不是「发不发」由它决定** ✗。
+       * `NarrativePanel.vue`（task-61）**靠 `state:broadcast` 的版本号变化**判定「回滚成功」
+       * 并重拉进度；这里不广播 ⇒ 版本不变 ⇒ **界面还显示旧节点、确认框也不收起** ✗
+       * —— 那就是「**点了没反应**」，比报错更难查（与 task-63 里「写板前压快照留空快照」
+       * 是**同一类**失败：静默、无反馈）。
+       * ⇒ 所以两种情形都写一条板（`boardChanged=false` 时内容 = `current`，只把 version+1），
+       * **内容来源不同，广播照旧** ✓。
+       *
+       * **旧快照没有 `boardChanged`（`undefined`）⇒ 按 `true` 处理**（零迁移 + 保守：保持原行为）✓。
+       */
+      const boardChanged = snapshotRestoresBoard(snap);
       const restored = StateBoardSchema.parse({
-        ...snap.board,
+        ...(boardChanged ? snap.board : current),
         version: current.version + 1,
         updatedAt: new Date().toISOString(),
       });
       await saveStateBoard(layout, me.roomId, sessionId, restored);
       stateBoards.set(sessionId, restored);
       emitChecked(io.to(`room:${me.roomId}`), 'state:broadcast', { stateBoard: restored });
-      if (snap.progress !== undefined) {
-        await updateNarrativeProgress(layout, me.roomId, sessionId, {
-          ...snap.progress,
-          updatedBy: 'host',
-        });
-      }
+      // 进度：快照里有就写它；**快照里是 undefined（这次是「第一次推进」）⇒ 清回空进度** ✓
+      // （否则「第一次推进」这一格永远退不回去 —— 同一个按钮的另一个失效面）
+      await updateNarrativeProgress(layout, me.roomId, sessionId, {
+        ...(snap.progress ?? emptyNarrativeProgress()),
+        updatedBy: 'host',
+      });
       await persistAndDeliver(me.roomId, sessionId, {
         type: 'system',
         subtype: 'notice',
-        content: 'Host 撤销了最近一次叙事推进（状态板与剧情进度已回退一步）',
+        // 文案按「板到底退没退」精确区分 —— 别让玩家以为板也退了 ✗
+        content: boardChanged
+          ? 'Host 撤销了最近一次叙事推进（状态板与剧情进度已回退一步）'
+          : 'Host 撤销了最近一次叙事推进（仅回退了剧情进度）',
       });
     });
   }
@@ -4379,6 +6038,14 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             getBoard: () => stateBoards.get(sessionId),
             // 引擎写板在房间队列内对**当前板**现算（同一轮多条效果依次累加，不吃过期快照）；
             // 乐观锁冲突（Host 编辑抢先）→ 广播最新版对齐 + KP 告警，效果丢弃
+            /**
+             * P2-12：一次性法术效果（神导术/抵抗术）被**用掉**时清除 + 播报。
+             * 清除走 `condition-source.ts` 的唯一写入口 `withSpellEffects`
+             * （PC 进状态板、怪物挂令牌）；文案取效果自己的 `label`（**不维护法术名单**）。
+             */
+            consumeSpellEffect: async (consumedTokenId) => {
+              await consumeUsedSpellEffects(roomId, sessionId, [consumedTokenId]);
+            },
             applyHpEffect: async (key, kind, roll) => {
               let applied: { before: number; after: number } | null = null;
               await enqueue(roomId, async () => {
@@ -4491,30 +6158,57 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
             // settings.autoApplyFacts===false 时降级为「只记录不入板」。
             // 落板前把上一版板子存进 narrativeSnapshots，供 Host 一键回滚（也回滚进度）。
             applyNarrativeEffect: async (input) => {
-              const sessionNow = await readSession(layout, roomId, sessionId);
-              const autoApply = sessionNow?.settings.autoApplyFacts !== false;
               let outcome: NarrativeEffectOutcome = { ok: true, note: '', applied: false };
               await enqueue(roomId, async () => {
+                /**
+                 * ⚠️ **会话必须在队列内读**（2026-11-03 修）。
+                 *
+                 * 原来这里在 `enqueue` **之外**读 `sessionNow`，于是两个叙事指令
+                 * **并发**进入时（AI 回合会续写，一次请求里可能有多个 narrative op）
+                 * 两者读到**同一份陈旧会话** ⇒ 快照里存的 `prevProgress` 是旧的 ⇒
+                 * 回滚退到了错误的那一步。
+                 *
+                 * 实测症状（2026-11-03 全量门禁红一次）：`socket-ai.test.ts`
+                 * 「带 scene/facts 的推进照旧能回滚」期望退到 `b-outer`，
+                 * 实际退到了 `{actId: null, beatId: null}`（退过头一步）。
+                 * 单独重跑必绿、满载时红 ⇒ 典型竞态。
+                 *
+                 * ⇒ **板与进度都在队列内现读现算**，快照压的就是「这一步之前」的真相 ✓。
+                 */
+                const sessionNow = await readSession(layout, roomId, sessionId);
+                const autoApply = sessionNow?.settings.autoApplyFacts !== false;
                 const board = await boardFor(roomId, sessionId);
                 const prevProgress = sessionNow?.narrativeProgress;
 
-                // 进度先算：beatId 可直接推，actId 给了就用，否则由 beat 的 actId 推导
+                // 进度先算（P1-13）：**判据全在 `resolveNarrativeProgress`**，这里只接线。
+                // 修之前这里直接照抄 AI 给的 id ⇒ 进度指向不存在的节点，且会把真节点误标已访问。
                 const modLoaded = sessionNow
                   ? await loadModule(layout, sessionNow.moduleRef).catch(() => null)
                   : null;
                 const guidance = narrativeGuidanceOf(
                   modLoaded?.ok ? modLoaded.module.kpCard : DEFAULT_KP_CARD,
                 );
-                const beat = input.beatId
-                  ? guidance?.beats.find((b) => b.id === input.beatId)
-                  : undefined;
-                const nextActId = input.actId ?? beat?.actId ?? prevProgress?.actId ?? null;
-                const nextBeatId = input.beatId ?? prevProgress?.beatId ?? null;
-                const visited = [...(prevProgress?.visited ?? [])];
-                // 切到新节点时，把上一个节点记为已完成（KP 声明「推进了」的语义）
-                const prevBeat = prevProgress?.beatId;
-                if (prevBeat && prevBeat !== nextBeatId && !visited.includes(prevBeat)) {
-                  visited.push(prevBeat);
+                const progress = resolveNarrativeProgress({
+                  guidance,
+                  prev: prevProgress,
+                  ...(input.actId !== undefined ? { actId: input.actId } : {}),
+                  ...(input.beatId !== undefined ? { beatId: input.beatId } : {}),
+                });
+                const nextActId = progress.actId;
+                const nextBeatId = progress.beatId;
+                const visited = progress.visited;
+                if (progress.warning !== undefined) {
+                  /**
+                   * 拒写/纠偏时**两件事一起做**（不静默）：
+                   * ① 给 KP 一条可读告警（E-AI-01 玩家无感）；
+                   * ② 给 AI 一条**只它可见**的提示（`buildMessages` 追加 system，用一次即清）——
+                   *    玩家不该看到 `b-hideout-outer` 这类模组内部 slug（那是 E-AI-01 的边界）。
+                   * 机制复用 `combatCueText` 同款（per-session 变量 → system 消息），不新造通道。
+                   */
+                  for (const socketId of alertTargets()) {
+                    emitError(io.to(socketId), 'E-AI-01', `叙事进度未写入：${progress.warning}`);
+                  }
+                  narrativeHints.set(sessionId, `【叙事进度纠正】${progress.warning}`);
                 }
 
                 const patch = narrativePatch(board, input.scene, input.facts);
@@ -4523,6 +6217,73 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                   outcome = { ok: true, note: '', applied: false };
                   return;
                 }
+
+                /**
+                 * 回滚快照（P1-14）：**必须在这里压 —— 所有写操作都成功之后、且只在真的写了东西时。**
+                 *
+                 * ⚠️ **不要挪回 `if (patch.ok)` 里面** ✗：`narrative` op 有两块互相独立的写入 ——
+                 * **板面**（scene/facts，受 `patch.ok` 管）与 **进度**（actId/beatId，在下面
+                 * `updateNarrativeProgress`，**与 `patch.ok` 无关**）。而「只挪节点、不改场景」
+                 * 恰恰是**最常见**的推进 ✗ ⇒ 放在 `if (patch.ok)` 里时，这种推进**不留快照**
+                 * ⇒ `narrative:revert` 必报「没有可回滚的叙事推进」✗（task-61 的按钮在最该用时失效）。
+                 *
+                 * ⚠️ **也不要挪到 `narrativePatch` 之后、写板之前** ✗：写板可能**版本冲突失败**，
+                 * 那样会**为一步没落地的改动留下快照** ⇒ 按一次回滚界面毫无反应（比报错更难查）。
+                 * 放在这里 ⇒ 版本冲突走失败分支早退、`!autoApply` 早退、`nothing-to-apply` 早退
+                 * **都到不了这行** ✓ —— **只有这一步真的写了板或进度才压** ✓。
+                 *
+                 * `board` 是 `applyStatePatch` 的**入参（旧对象，未被修改）** ✓（它是不可变的，
+                 * 返回的是新对象 `lock.next`）⇒ 快照里存的就是「这一步之前」的板 ✓。
+                 *
+                 * ⚠️ **必须在广播 `state:broadcast` 之前压**（2026-11-03 修）。
+                 *
+                 * 原来快照压在这步之后 ⇒ 板已经广播出去了、进度也写完了，**快照才进栈**。
+                 * 于是存在一个窗口：**广播已到、前端已显示新进度，但快照还没压** ——
+                 * Host 在这个窗口里点「回滚」⇒ 弹出的快照是**上一次**的 ⇒ **退过头一步**。
+                 *
+                 * 实测症状（2026-11-03 全量门禁红一次）：`socket-ai.test.ts`
+                 * 「带 scene/facts 的推进照旧能回滚」期望退到 `b-outer`（退一步），
+                 * 实际退到了 `{actId: null, beatId: null}`（退了两步）。
+                 * 单独重跑必绿、满载时红 ⇒ 典型竞态。
+                 *
+                 * ⇒ **先压快照，再广播** ⇒ 前端**看得见新状态的那一刻**，快照**一定已经在栈里** ✓
+                 * （快照先于「这一步落地」的可见信号，与「快照 = 这一步之前」自洽 ✓）。
+                 *
+                 * **五种情形（「为什么在这里」的证明 —— 别凭直觉挪回去）**：
+                 * | 情形                              | patch.ok | 走到这行？ | 压快照 |
+                 * |-----------------------------------|----------|------------|--------|
+                 * | 只改板（scene/facts）             | true     | ✓          | ✓      |
+                 * | **只改进度（纯 beatId/actId）**   | false    | ✓          | **✓**  |
+                 * | 两者都改                          | true     | ✓          | ✓      |
+                 * | 什么都没变                        | false    | ✗（早退）  | ✗      |
+                 * | `!autoApply` / 写板版本冲突       | —        | ✗（早退）  | ✗      |
+                 * —— 只有前三种会到达这里，且它们**都真的写了东西** ✓。
+                 *
+                 * ⚠️ **回滚语义**：`handleNarrativeRevert` 只在 `boardChanged === true` 时才恢复板
+                 * （P2-30）。`boardChanged = patch.ok` —— `narrativePatch` 在「什么都没改」时
+                 * 返回 `ok:false` ✓，所以 `patch.ok ⇔ 板内容真的变了` ✓。
+                 *
+                 * 只留最近 20 次，避免内存无界。
+                 *
+                 * ⚠️ **压在「写板 + 写进度」都成功之后、且在广播之前**（2026-11-03 修）。
+                 *
+                 * 原来压在整个写的**最末尾** ⇒ 板已广播、进度已写完，**快照才进栈**。
+                 * 于是有一个窗口：**前端已看见新状态，但快照还没进栈** ——
+                 * Host 在这个窗口里点「回滚」⇒ 弹出的是**上一次**的快照 ⇒ **退过头一步**。
+                 *
+                 * 实测症状（2026-11-03 全量门禁红一次）：`socket-ai.test.ts`
+                 * 「带 scene/facts 的推进照旧能回滚」期望退到 `b-outer`（退一步），
+                 * 实际退到了 `{actId: null, beatId: null}`（退了两步）。
+                 * 单独重跑必绿、满载时红 ⇒ 典型竞态。
+                 *
+                 * ⇒ **先压快照，再广播** ⇒ 前端**看得见新状态的那一刻**，
+                 * 快照**一定已经在栈里** ✓（与「快照 = 这一步之前」自洽 ✓）。
+                 */
+                const snapBoard = board;
+                const snapProgress = prevProgress;
+                const snapBoardChanged = patch.ok;
+                /** 写板成功后的新板（广播用；没写板时为 undefined） */
+                let writtenBoard: StateBoard | undefined;
 
                 if (patch.ok) {
                   if (!autoApply) {
@@ -4533,11 +6294,6 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                     };
                     return;
                   }
-                  // 回滚快照：只留最近 20 次，避免内存无界
-                  const snaps = narrativeSnapshots.get(sessionId) ?? [];
-                  snaps.push({ board, progress: prevProgress });
-                  if (snaps.length > 20) snaps.shift();
-                  narrativeSnapshots.set(sessionId, snaps);
 
                   const lock = applyStatePatch(board, patch.patch, board.version);
                   if (!lock.ok) {
@@ -4556,9 +6312,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                   }
                   stateBoards.set(sessionId, lock.next);
                   await saveStateBoard(layout, roomId, sessionId, lock.next);
-                  emitChecked(io.to(`room:${roomId}`), 'state:broadcast', {
-                    stateBoard: lock.next,
-                  });
+                  writtenBoard = lock.next;
                 }
 
                 if (
@@ -4574,6 +6328,42 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                   });
                 }
 
+                /**
+                 * 压快照（P1-14）：**写板与写进度都成功之后、广播之前** ✓。
+                 *
+                 * 顺序的两个理由（都别凭直觉挪）：
+                 * ① **必须在写成功之后** —— 版本冲突早退、`!autoApply` 早退、
+                 *    「什么都没变」早退 ⇒ 都不会走到这行 ⇒ **不会为没落地的改动留快照** ✓
+                 *    （否则按一次回滚界面毫无反应，比报错更难查）。
+                 * ② **必须在广播之前** —— 前端**看得见新状态的那一刻**，快照**一定已在栈里** ✓。
+                 *    原来压在整个写的最末尾 ⇒ 板已广播、进度已写完，快照才进栈 ⇒
+                 *    存在「前端已看见新状态但快照还没压」的窗口 ⇒ Host 此刻点回滚
+                 *    会弹出**上一次**的快照 ⇒ **退过头一步**。
+                 *    实测症状（2026-11-03 全量门禁红一次）：期望退到 `b-outer`，
+                 *    实际退到 `{actId: null, beatId: null}`；单跑必绿、满载必红 ⇒ 竞态。
+                 *
+                 * `snapBoard` 是 `applyStatePatch` 的**入参（旧对象，未被修改）** ✓
+                 * （它是不可变的，返回的是新对象 `lock.next`）⇒ 快照里存的就是
+                 * 「这一步之前」的板 ✓。
+                 *
+                 * 只留最近 20 次，避免内存无界。
+                 */
+                const snaps = narrativeSnapshots.get(sessionId) ?? [];
+                snaps.push({
+                  board: snapBoard,
+                  progress: snapProgress,
+                  boardChanged: snapBoardChanged,
+                });
+                if (snaps.length > 20) snaps.shift();
+                narrativeSnapshots.set(sessionId, snaps);
+
+                // 板广播放在快照之后 ⇒ 前端看到新状态时快照已就位 ✓
+                if (writtenBoard !== undefined) {
+                  emitChecked(io.to(`room:${roomId}`), 'state:broadcast', {
+                    stateBoard: writtenBoard,
+                  });
+                }
+
                 // 给玩家的一行播报（不泄露 kpOnly 真相，只说发生的事实）
                 const bits: string[] = [];
                 if (patch.ok && patch.sceneChanged && input.scene?.name) {
@@ -4582,6 +6372,7 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
                 if (patch.ok && patch.addedFacts.length > 0) {
                   bits.push(`记下：${patch.addedFacts.join('；')}`);
                 }
+
                 outcome = { ok: true, note: bits.join('｜'), applied: true };
               });
               return outcome;
@@ -4596,6 +6387,17 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
               // 战斗回合：追加一条「只叙述这个动作」的指令（M18 续作）
               if (combatCueText !== undefined) {
                 messages.push({ role: 'system', content: combatCueText });
+              }
+              /**
+               * P1-13 的**一次性**纠正提示（玩家不可见）：上一轮 AI 写了不存在的
+               * 节点/幕 id 时，这里把「可用节点」告诉它（**来自本次实际加载的模组** ✓，
+               * 由 `resolveNarrativeProgress` 生成 ⇒ 判据与数据同源 ✓）。
+               * **用一次即清**（`take`）：下一轮的 prompt 里不会再出现 ✓。
+               */
+              const hint = narrativeHints.get(sessionId);
+              if (hint !== undefined) {
+                narrativeHints.delete(sessionId);
+                messages.push({ role: 'system', content: hint });
               }
               return messages;
             },
@@ -4717,6 +6519,40 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
       return;
     }
     const room = await readRoomFile(layout, me.roomId);
+    /**
+     * ⚠️ **复核在线态**（P2-22，TOCTOU 残留）：上面那两条判据是在 `await` **之前**成立的，
+     * 而 `await` 期间**这条连接**可能已经断开（`handleDisconnect` 会 `presence.delete`）。
+     *
+     * ## 不复核会怎样（实测到的因果链，不是猜想）
+     *
+     * `handleDisconnect` 的清理本身是**对的**（诊断日志：删前=0、size=1 ⇒ 真的删掉了）。
+     * 残留只可能来自**迟到的写入**：
+     * ```
+     * invoke 进入 → await readRoomFile（这里让出事件循环）
+     *              → 断开被处理：清理配额表（此刻还没有这条记录，删了个空）
+     *              → invoke 恢复执行 → 把配额写回去   ← 残留
+     * ```
+     * 后果是**同一轮内重连后再 invoke 被「每人每轮只能请求一次」挡住** ——
+     * 症状是「**偶尔被拒**」，**且没有任何可复现步骤** ⇒ 下一个接手的人会把它归到
+     * 「并发玄学」，而不是「某处 await 之后少了一次复核」。这正是最该在当下修掉的那类。
+     *
+     * ## 判据为什么是它
+     *
+     * 与入口**同一处**（`presence`，按 socket.id）——**不新写第二套** ✓。
+     * `still?.memberId !== me.memberId` 一次判掉两种：连接已被移除、以及该 socketId 被接管。
+     * （注意措辞：**另一条连接不会「顶掉」这一条** —— `handleDisconnect` 只在**最后一条连接**
+     * 断开时才把成员移出在线集合；这里防的是 id 被复用，理论上几乎不可能，但一行成本。）
+     *
+     * ## 为什么是「直接作废这次请求」而不是「写完再清」
+     *
+     * 作废是**全有全无**的：**不占配额、也不起这一轮** ⇒ 于是「存活连接上再 invoke」在两种时序下
+     * 都恰好产生 **1 个回合**（没断开 ⇒ 第二次被限流；断开 ⇒ 第二次放行且只跑一轮）✓
+     * **完全不存在「多跑一轮」的窗口**。若改成「只跳过写配额、仍然起回合」，就会把 bug
+     * 从一个窗口搬到另一个窗口（**回合跑了、配额没占 ⇒ 同一轮能跑两轮**）✗。
+     * 写一条马上要删的记录也只是再造一个窗口；socket 都没了，`emitError` 也没人收。
+     */
+    const still = presence.get(socket.id);
+    if (still?.memberId !== me.memberId) return;
     const sessionId = room?.activeSessionId;
     if (!room || !sessionId) {
       emitError(socket, 'E-ROOM-01', '尚未开团，KP 无法响应');
@@ -4873,7 +6709,13 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
         return { ok: false, code: 'E-ROOM-01' as const, message: '观察者不能接任 Host' };
       }
       if (!roomMembers.get(roomId)?.has(toMemberId)) {
-        return { ok: false, code: 'E-ROOM-01' as const, message: '目标成员不在线' };
+        // 兜底（M25 / P2-20）：界面已只列在线成员，正常路径到不了这里；
+        // 但仍要给人话方向，别让玩家以为系统坏了。
+        return {
+          ok: false,
+          code: 'E-ROOM-01' as const,
+          message: '该成员当前不在线，请换一位后重试',
+        };
       }
 
       // 角色换位（先记住离任 Host，members.json 更新后用于 presence 降级）
@@ -4928,7 +6770,12 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
           return { ok: false, code: 'E-ROOM-01' as const, message: '观察者不能任副 Host' };
         }
         if (!roomMembers.get(roomId)?.has(memberId)) {
-          return { ok: false, code: 'E-ROOM-01' as const, message: '目标成员不在线' };
+          // 兜底（M25 / P2-20）：界面已只列在线成员；文案给人话方向
+          return {
+            ok: false,
+            code: 'E-ROOM-01' as const,
+            message: '该成员当前不在线，请换一位后重试',
+          };
         }
       }
       const previous = room.coHostMemberId ?? null;
@@ -4951,6 +6798,14 @@ export function attachGateway(app: FastifyInstance, deps: GatewayDeps): GatewayH
           });
         }
       }
+      /**
+       * 副 Host 身份变更必须走一次 `room:sync`（M25 / P2-3 修复）。
+       *
+       * 此前这里只发一条 notice：**在线客户端根本收不到身份变化** → 被设为副 Host 的人
+       * 界面上看不到任何 Host 面板（服务端却已经放行他能写），撤销后也不会收回。
+       * `transferHost` 一直是发 sync 的，这里漏了——补上，且只在真的变了时才发。
+       */
+      if (previous !== memberId) await emitRoomSync(roomId);
       return { ok: true };
     });
   }

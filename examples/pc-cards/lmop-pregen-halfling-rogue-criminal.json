@@ -1,0 +1,36 @@
+{
+  "id": "lmop-pregen-halfling-rogue-criminal",
+  "name": "LMoP 起始角色 ③：半身人·盗贼（罪犯）· 非官方快速卡",
+  "sheet": {
+    "rulebook": "dnd5e",
+    "playerName": "半身人·盗贼（罪犯）",
+    "occupation": "非官方快速起始卡｜身份照模组 assets.json：半身人 · 盗贼（罪犯）｜目标：欠了盗贼公会人情的小个子，手比谁都快｜数值由本平台按 5e 2024 规则生成：标准数组 15/14/13/12/10/8 → 敏15 体14 智13 感12 魅10 力8（未套种族加值）；等级 1、XP 0、熟练 +2；HP 10 = 盗贼 d8 满骰 8 + 体质 +2；AC 13 = 皮甲 11 + 敏捷 +2（盗贼只有轻甲熟练，不持盾）；豁免 敏捷·智力；技能 隐匿·调查·察觉·巧手（职业 4）+ 欺瞒（罪犯背景）｜这不是 Starter Set 随附卡的原数值，角色名请玩家自取",
+    "abilities": {
+      "str": 8,
+      "dex": 15,
+      "con": 14,
+      "int": 13,
+      "wis": 12,
+      "cha": 10
+    },
+    "proficiencyBonus": 2,
+    "ac": 13,
+    "hp": { "max": 10, "current": 10 },
+    "proficientSkills": ["隐匿", "调查", "察觉", "巧手", "欺瞒"],
+    "proficientSaves": ["dex", "int"],
+    "classId": "rogue",
+    "level": 1,
+    "xp": 0,
+    "weapons": [
+      {
+        "name": "短剑",
+        "damageExpr": "1d6+2",
+        "damageType": "piercing",
+        "ability": "dex"
+      }
+    ],
+    "equippedWeapon": "短剑"
+  },
+  "createdAt": "2026-11-01T00:00:00.000Z",
+  "updatedAt": "2026-11-01T00:00:00.000Z"
+}

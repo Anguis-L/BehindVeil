@@ -33,6 +33,20 @@ asyncapi: 3.0.0
 #   现补入文档——入站 combat:start / combat:end / combat:roll-initiative。
 #   至此 CLIENT_EVENTS（27 个）与 SERVER_EVENTS（9 个）在本文档中**全覆盖**。
 #   核对白名单一致性仍请以 `packages/shared/src/protocol.ts` 为唯一真相。
+#
+# 2026-10-31 回写（M25 / P0-1，Lead 直接补）：补入站 combat:short-rest / combat:long-rest。
+#   此前**没有任何休息事件**——`Resource.resetOn` 只是给 Host 看的标签、服务端不做自动重置，
+#   于是 5e 没有资源循环（法术位花完就没了），而 LMoP 五幕里玩家必然要休息。
+#   协议白名单因此 28 → 30（CLIENT_EVENTS）；SERVER_EVENTS 未变（出站只用
+#   `state:broadcast` + dice / system 消息，不新增事件）。
+#   ⚠️ 本文档**只覆盖 Socket 侧**。同一批 M25 的 HTTP 端点（升级写路径、名册同步进板）
+#   见 `openapi.yaml`；两条链路的分工仍是「实时交互走 Socket、管理动作走 REST」。
+#
+# 2026-10-31 回写（M25 / P2-6）：补入站 item:use（使用消耗品 / 治疗药水 2d4+2）。
+#   为什么走 Socket 而不是 REST：这条链路要**房间串行队列 + 服务端掷骰落审计 +
+#   system 播报 + `state:broadcast`**，只有网关里有（HTTP 管理面只写盘、不广播——
+#   本仓踩过「放完怪物地图上没有棋子」）。协议白名单因此 30 → 31（CLIENT_EVENTS）；
+#   SERVER_EVENTS 仍未变（出站只用 `state:broadcast` + dice / system 消息）。
 # =============================================================================
 
 info:
@@ -499,6 +513,17 @@ channels:
       - 用低环位施展高环法术
       - 单体法术没有目标 / 自身法术指定了其他目标
 
+      **目标「该选谁」由客户端按法术数据推导，服务端不判阵营（M25 / P1-6）**：
+      `targetTokenIds` 只声明「打谁 / 给谁」，服务端**对友方与倒下的令牌都不设门禁**
+      （`gateway/socket.ts` 的 `handleCombatCast` 里明确写着「友方是合法的（治疗/增益法术）…
+      不在这里拦，交给 `resolveCast` 按法术类型处理」）。因此界面的目标下拉是**可供性**：
+      它按 `castTargetSideOf`（`packages/shared/src/spells.ts`，从 `targeting` / `resolution` /
+      `healing` 推导 + 6 条抽取噪声的显式覆盖）决定列「盟友（含自己）」还是「敌人」，
+      治疗/增益侧**允许选倒下的队友**（把 0 血的人拉起来是牧师最重要的动作），
+      伤害侧**不列倒下的**（打尸体没意义；`animate-dead` 例外——它的目标就是尸体）。
+      **该判据不在 web 另写一份**：界面只渲染，规则在 shared 一处。
+      一个可用目标都没有时，施法块**必须自己给出解释**（不许只留一个灰按钮）。
+
       成功后广播 `state:broadcast`，并追加 dice 消息（法术攻击骰、豁免骰、伤害骰）
       与一条 system/notice 战报。
 
@@ -618,6 +643,113 @@ channels:
         $ref: '#/components/messages/CombatStabilize'
     x-ack:
       $ref: '#/components/schemas/CombatStabilizeAck'
+
+  # ---- 休息（M25 / P0-1，2026-10-31 回写）----
+
+  combatShortRest:
+    address: combat:short-rest
+    title: 短休（1 小时）
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M25 / P0-1）。
+
+      在此之前**没有任何休息事件**：`Resource.resetOn` 只是给 Host 看的标签，
+      服务端不做任何自动重置。后果是 5e 没有资源循环——法术位、回气、引导神力
+      花完就没了；而 LMoP 五幕里玩家必然要休息，只能靠 Host 手改状态板。
+
+      **数值全部由服务端算**（CODING_STANDARDS §2.2）：每颗生命骰恢复
+      `max(1, 1d{职业 hitDie} + 体质调整值)`，骰子走 CSPRNG 并落审计流水；
+      客户端只能传「花几颗」，**不能传回血量**。
+
+      - `hitDice`：花几颗生命骰，`0` 合法（只刷新短休资源、不回血）
+      - `tokenId` 缺省 = 休息调用者自己的角色
+      - 非 Host / 副 Host → `E-ROOM-01`「仅 Host/副 Host 可裁决休息」
+      - **职业数据缺失时拒绝花骰**并给人话原因（不编骰面）；`hitDice: 0` 仍可用
+      - 生命骰耗尽 / 花超过余量 → 拒绝
+      - `resetOn === 'short_rest'` 的资源回满（含邪术师法术位）
+      - 成功：广播 `state:broadcast` + dice 消息（若有掷骰）+ system/notice 摘要
+      - **不改长休相关字段**（`lastLongRestAt` / 力竭），那是长休的事
+
+      **ack**：`{ ok: true, message }` 或 `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M25
+    messages:
+      shortRest:
+        $ref: '#/components/messages/CombatShortRest'
+    x-ack:
+      $ref: '#/components/schemas/CombatShortRestAck'
+
+  combatLongRest:
+    address: combat:long-rest
+    title: 长休（8 小时）
+    description: |
+      客户端 → 服务端，**Host / 副 Host 专用**（M25 / P0-1）。
+
+      服务端一次性结算：**HP 回满**、`tempHp` 清零、**死亡豁免清零**、
+      恢复 `max(1, ⌊生命骰总数/2⌋)` 颗生命骰、**力竭 −1**（降到 0 整条移除）、
+      `resetOn === 'long_rest'` 的资源回满（**法术位即在此回满**）、写 `lastLongRestAt`。
+
+      **24 小时内只能受益一次长休**：靠比较 `lastLongRestAt` 时间戳拒绝，
+      **不做任何定时推进**（ADR-3-06 禁定时器）。**死者不可长休复活。**
+
+      **怨灵「生命上限降低」在此复原**（M25 / P1-1）：原文
+      `This reduction lasts until the target finishes a long rest`——短休**不**清零，
+      只有长休清。没有该字段时行为与从前逐字段一致（旧存档零迁移）。
+
+      - `tokenId` 缺省 = 休息调用者自己的角色
+      - 非 Host / 副 Host → `E-ROOM-01`
+      - 24 小时内二次 → 拒绝并给出「还需约 N 小时」
+      - 已死亡 → 拒绝
+      - 成功：广播 `state:broadcast` + system/notice 摘要（写明 HP、生命骰、上限复原）
+
+      **ack**：`{ ok: true, message }` 或 `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M25
+    messages:
+      longRest:
+        $ref: '#/components/messages/CombatLongRest'
+    x-ack:
+      $ref: '#/components/schemas/CombatLongRestAck'
+
+  # ---- 使用消耗品（M25 / P2-6，2026-10-31 回写）----
+
+  itemUse:
+    address: item:use
+    title: 使用消耗品（治疗药水）
+    description: |
+      客户端 → 服务端，**角色本人 或 Host / 副 Host**（M25 / P2-6）。
+
+      LMoP 全篇反复发放治疗药水（巢穴 8 区 ×2、国王寝居 ×3、伽拉埃尔报酬 ×3……），
+      而在此之前**本仓没有任何「使用物品」的路径**——玩家拿着一瓶药水什么都做不了。
+      1 级团（首战就可能被毒牙的吐息**过量伤害即死**）唯一的即时回血手段就是它。
+
+      **数值全部由服务端算**（CODING_STANDARDS §2.2）：`2d4+2` 由
+      `rollDice(createCsprngRandom())` 掷出、`recordDice` 落审计流水，
+      `hpPatch` 落板（clamp 到 `hp.max`）。payload 里**没有任何数值**——
+      不传治疗量、不传骰值、不传 patch。
+
+      数值回核：`LMoP-原文-英文.md:2035`「You regain **2d4 + 2** hit points when you
+      drink this potion.」（`Potion of Healing`，common、无同调）。LMoP 里
+      `greater / superior / supreme healing` **0 命中** → 只做这一档。
+
+      - `tokenId` 缺省 = 调用者自己的角色；`itemIndex` 是 `items[]` 下标（0 起）
+      - 普通玩家只能对自己的角色用；替他人用药 → `E-ROOM-01`
+        「只能给自己的角色用物品；给他人用药请让 Host / 副 Host 操作」
+      - **0 血昏迷**：普通玩家**本人**不能喝（要 Host/副 Host 灌药）；
+        Host/副 Host 不受此限，且灌下去会自动脱离昏迷 + 清零死亡豁免
+      - **已死**的角色不能用（药水不是复活手段）→ 拒绝并说明
+      - `count: 0`（用光了）/ 不是消耗品 / 下标越界 → 拒绝并给可读原因
+      - **最后一瓶用掉后条目从清单消失**，并由 system 播报留一句「最后一瓶已用尽」
+      - 成功：广播 `state:broadcast` + dice 消息 + system/notice 摘要
+
+      **ack**：`{ ok: true, message, rollTotal, healed, countAfter, vanished }`
+      或 `{ ok: false, code: 'E-ROOM-01', message }`。
+    x-status: implemented
+    x-milestone: M25
+    messages:
+      itemUse:
+        $ref: '#/components/messages/ItemUse'
+    x-ack:
+      $ref: '#/components/schemas/ItemUseAck'
 
   # ---- 遭遇边界与先攻掷骰（M23，2026-10-30）----
 
@@ -2035,6 +2167,90 @@ components:
           payload:
             tokenId: 'pc:m_alice'
 
+    # ---- 休息（M25 / P0-1，2026-10-31 回写）----
+
+    CombatShortRest:
+      name: combatShortRest
+      title: 短休请求
+      payload:
+        type: object
+        properties:
+          tokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 要休息的角色 `pc:<memberId>`；缺省 = 调用者自己的角色
+            examples: ['pc:m_alice']
+          hitDice:
+            type: integer
+            minimum: 0
+            maximum: 20
+            default: 0
+            description: |
+              花几颗生命骰。**0 合法**——只刷新 `resetOn === 'short_rest'` 的资源，
+              不花骰、不回血。**回血量由服务端掷骰算出，客户端不能传。**
+            examples: [1]
+      examples:
+        - name: 花两颗生命骰短休
+          payload:
+            tokenId: 'pc:m_alice'
+            hitDice: 2
+        - name: 只刷资源不花骰
+          payload:
+            hitDice: 0
+
+    CombatLongRest:
+      name: combatLongRest
+      title: 长休请求
+      payload:
+        type: object
+        description: |
+          **无必填字段**。只有 `tokenId`（缺省 = 调用者自己的角色）——
+          长休不接受任何数值输入，全部由服务端算。
+        properties:
+          tokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 要休息的角色 `pc:<memberId>`；缺省 = 调用者自己的角色
+            examples: ['pc:m_alice']
+      examples:
+        - name: 长休
+          payload: {}
+
+    ItemUse:
+      name: itemUse
+      title: 使用消耗品请求
+      payload:
+        type: object
+        description: |
+          **没有任何数值**：只说「用谁身上的第几件」。治疗量由服务端掷、落板也由服务端做
+          ——客户端想传也传不了（schema 不收）。
+        properties:
+          tokenId:
+            type: string
+            minLength: 1
+            maxLength: 80
+            description: 用谁身上的物品 `pc:<memberId>`；缺省 = 调用者自己的角色
+            examples: ['pc:m_alice']
+          itemIndex:
+            type: integer
+            minimum: 0
+            maximum: 63
+            description: |
+              `items[]` 里的下标（0 起）。与「穿上 / 取走」按钮同一口径——
+              指定位置而不是名字：`items[]` 没有 id，而名字可以重复。
+            examples: [0]
+        required: [itemIndex]
+      examples:
+        - name: 给自己喝一瓶
+          payload:
+            itemIndex: 0
+        - name: Host 给昏迷的队友灌药
+          payload:
+            tokenId: pc:m_alice
+            itemIndex: 1
+
     # ---- 叙事回滚 / AI 梗概（M11 / M14，2026-10-30 回写 T-M23-05b）----
 
     NarrativeRevert:
@@ -2210,7 +2426,10 @@ components:
         properties:
           members:
             type: array
-            description: 全量成员名册（成员栏以此整体覆盖）
+            description: |
+              全量成员**名册**（成员栏以此整体覆盖）。
+              ⚠️ 这是**持久化名册**（members.json）：**离开不会把人删掉**
+              ——「谁在这个房间」，**不是**「谁现在在线」（后者见 `onlineMemberIds`）。
             items:
               type: object
               properties:
@@ -2218,6 +2437,25 @@ components:
                 name: { type: string }
                 role: { type: string, enum: [host, player, observer] }
                 joinedAt: { type: string, format: date-time }
+          onlineMemberIds:
+            type: array
+            description: |
+              **在线成员**的 memberId（M25 / P2-20）。与 `members` 是**两层**：
+
+              - `members` = 持久化名册（离开不删人）；
+              - `onlineMemberIds` = 服务端内存态里**还有活连接**的成员：该成员**最后一条连接**
+                断开即移除（同一成员多连接只关一条**不算离开**）。
+
+              为什么必须下发：界面曾有「选择接任成员（**在线**）」这类下拉，选项取自名册
+              ⇒ 离线成员也列在「在线」里、点了被 400——**一处层次混用**（服务端才是权威，
+              前端只渲染不推断）。客户端在缺该字段时应视为**未知**，**不得**据此显示「在线」字样。
+            items: { type: string }
+          coHostMemberId:
+            type: [string, 'null']
+            description: |
+              副 Host 的 memberId（M25 / P2-3）；`null` = 没有副 Host。
+              与 `onlineMemberIds` **不是一回事**：这是**身份**（落盘 room.json，副 Host 断线后**身份仍在**），
+              那个说的是**连接**。客户端收到 `undefined`（旧服务端）时应**保留本地值**，不要清成 `null`。
           activeSessionId:
             type: [string, 'null']
             description: 当前活跃会话 id；null = 未开团（输入与状态板随之失效/生效）
@@ -3076,6 +3314,115 @@ components:
           message: 伤势已稳定（14 ≥ 10）
         - ok: false
           message: 医药检定失败（6 < 10）
+
+    CombatShortRestAck:
+      type: object
+      description: |
+        `combat:short-rest` 的 ack。成功时 `message` 是服务端算出的摘要
+        （如「短休（1 小时）：花费 1 颗生命骰（d8），恢复 6 点，HP 11 → 17」）；
+        失败时带 `code`，`message` 是**可读的补救方向**（如「解析不到生命骰：
+        这张卡没有职业信息」），不是「休息功能坏了」。
+
+        **回血数值不接受客户端输入**，也不在 ack 里回传可写字段——只回人话摘要。
+      properties:
+        ok:
+          type: boolean
+        code:
+          type: string
+          description: 失败时的错误码（目前只有 `E-ROOM-01`）
+        message:
+          type: string
+          description: 人话结果说明（成功摘要 / 失败原因）
+      required: [ok, message]
+      examples:
+        - ok: true
+          message: '短休（1 小时）：花费 1 颗生命骰（d8），恢复 6 点，HP 11 → 17'
+        - ok: true
+          message: '短休（1 小时）：未花生命骰（HP 10）'
+        - ok: false
+          code: E-ROOM-01
+          message: 仅 Host/副 Host 可裁决休息
+
+    CombatLongRestAck:
+      type: object
+      description: |
+        `combat:long-rest` 的 ack。成功摘要会写明 HP、恢复的生命骰、法术位回满，
+        以及（若有）怨灵生命汲取造成的「生命上限复原 +N」。
+
+        24 小时内二次长休是**规则拒绝**，`code` 为 `E-ROOM-01`、`message` 会给出
+        「还需约 N 小时」——这是业务说明，不是协议错误。
+      properties:
+        ok:
+          type: boolean
+        code:
+          type: string
+          description: 失败时的错误码（目前只有 `E-ROOM-01`）
+        message:
+          type: string
+          description: 人话结果说明（成功摘要 / 失败原因）
+      required: [ok, message]
+      examples:
+        - ok: true
+          message: '长休（8 小时）：HP 17 → 17；恢复 1 颗生命骰'
+        - ok: true
+          message: '长休（8 小时）：HP 3 → 17；恢复 2 颗生命骰；生命上限复原 +5'
+        - ok: false
+          code: E-ROOM-01
+          message: 24 小时内只能受益一次长休，还需约 24 小时
+
+    ItemUseAck:
+      type: object
+      description: |
+        `item:use` 的 ack。成功时把**服务端算出来的数**回给界面（界面只展示、不参与计算）：
+        `rollTotal` 是 `2d4+2` 的骰值、`healed` 是实际落到 HP 上的治疗量（clamp 后，
+        满血时可为 0）、`countAfter` 是用掉之后还剩几个、`vanished` 表示**最后一瓶**
+        （条目已从清单消失，播报里会说「最后一瓶已用尽」）。
+
+        失败时 `code` 目前只有 `E-ROOM-01`，`message` 是**可读的补救方向**
+        （如「「治疗药水」已经用完了（×0）——让 Host 用「物品（Host）」块再给你一瓶」）。
+      properties:
+        ok:
+          type: boolean
+        code:
+          type: string
+          description: 失败时的错误码（目前只有 `E-ROOM-01`）
+        message:
+          type: string
+          description: 人话结果说明（成功播报原文 / 失败原因）
+        rollTotal:
+          type: number
+          description: 服务端掷出的治疗量（`2d4+2`，4–10）
+          examples: [8]
+        healed:
+          type: number
+          description: 实际治疗量（clamp 到 `hp.max` 之后；满血时为 0）
+          examples: [8]
+        countAfter:
+          type: integer
+          minimum: 0
+          description: 用掉之后还剩几个（0 = 这是最后一瓶）
+          examples: [1]
+        vanished:
+          type: boolean
+          description: 是否**最后一瓶**（用掉后条目已从 `items[]` 移除）
+          examples: [false]
+      required: [ok, message]
+      examples:
+        - ok: true
+          message: 阿尔德里克 喝下治疗药水：恢复 8 HP（2+4+2 = 8；HP 20→28/40） 还剩 1 瓶。
+          rollTotal: 8
+          healed: 8
+          countAfter: 1
+          vanished: false
+        - ok: true
+          message: 阿尔德里克 喝下治疗药水：恢复 0 HP（3+4+2 = 9；HP 40→40/40） （已到上限，9 点治疗量被截断） 最后一瓶已用尽。
+          rollTotal: 9
+          healed: 0
+          countAfter: 0
+          vanished: true
+        - ok: false
+          code: E-ROOM-01
+          message: 「治疗药水」已经用完了（×0）——让 Host 用「物品（Host）」块再给你一瓶
 
     SynopsisConfirmAck:
       type: object

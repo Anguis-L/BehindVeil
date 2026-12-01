@@ -6,7 +6,25 @@
   "hpExpr": "5d8",
   "attackBonus": 4,
   "damageExpr": "1d6+2",
-  "notes": "先攻 +2",
+  "damageType": "slashing",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 2,
+  "immunities": ["poison"],
+  "notes": "爪击 +4 2d4+2 斩击 + DC 10 体质豁免否则麻痹 1 分钟（非精灵/非亡灵，每回合末可重掷）；啃咬 +2 2d6+2 穿刺。**数值口径**：本卡 damageExpr 沿用 5e2024 图鉴的 1d6+2，LMoP 原书爪击是 2d4+2——判伤害时以 2d4+2 为准。免疫毒素；状态免疫魅惑/力竭/中毒；黑暗视觉 60。",
   "source": "5e 2024 怪物图鉴（数值）",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "undead",
+  "sleepImmune": true,
+  "saveBonus": {
+    "str": 1,
+    "dex": 2,
+    "con": 0,
+    "int": -2,
+    "wis": 0,
+    "cha": -2
+  },
+  "conditionImmunities": ["charmed", "exhaustion", "poisoned"]
 }

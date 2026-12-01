@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { emptyTurnSlots, type BattleMapState, type Grid, type TurnSlots } from '@behindveil/shared';
+import {
+  cellInBounds,
+  cellsOverlap,
+  emptyTurnSlots,
+  type BattleMapState,
+  type Grid,
+  type TurnSlots,
+} from '@behindveil/shared';
+import { occupiedCells } from '../combat/area.js';
 import {
   DEFAULT_SPEED_FT,
   distancesFrom,
@@ -419,5 +427,104 @@ describe('moveToken：困难地形（T-M22-04）', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.movedFt).toBe(0);
+  });
+});
+
+/**
+ * 体型（P1-9）：`size` 必须**到得了令牌**，而且**落点选择与占位判定用同一个 size 假设**。
+ *
+ * 现场：schema 有 `size` ✓、卡库里 28 张卡全填了 ✓、卡→实例也拷了 ✓，
+ * **只有「实例 → 令牌」这一环断了** ⇒ LMoP 的青龙/枭熊/食人魔/巨蜘蛛在板上**只占 1 格**
+ * ⇒ 距离与掩体全错。本组用例钉住这条链，以及修它时最容易引入的两种新错。
+ */
+describe('体型 size（P1-9）：到令牌、落点同口径、整块界内', () => {
+  const bare = (grid: Grid = GRID): BattleMapState =>
+    initMap({ name: '空地', asset: 'a', grid, pcs: [], monsters: [] });
+
+  it('`syncTokens` 把 size 带到令牌上（大怪不再只占 1 格）', () => {
+    const next = syncTokens(
+      bare(),
+      [],
+      [
+        { id: 'owlbear', size: 2 },
+        { id: 'goblin', size: 1 },
+      ],
+    );
+    const owl = tokenOf(next, tokenIdOfMonster('owlbear'))!;
+    expect(owl.size).toBe(2);
+    expect(occupiedCells(owl), '2×2 = 四格').toHaveLength(4);
+    expect(tokenOf(next, tokenIdOfMonster('goblin'))!.size).toBe(1);
+  });
+
+  it('size 缺省 = 1（老调用方不必改，行为不变）', () => {
+    const next = syncTokens(bare(), [], [{ id: 'goblin' }]);
+    expect(tokenOf(next, tokenIdOfMonster('goblin'))!.size).toBe(1);
+  });
+
+  it('**第二半**：`firstFreeCell` 按 size 判空位 —— 不给大怪选一个「压住别人」的格子', () => {
+    // 右边缘第 0 行放一只 1×1：size 2 的候选格若**只看单格**就会压到它
+    const placed = placeToken(bare(), 'mon:blocker', { col: GRID.cols - 1, row: 0 }, { size: 1 });
+    expect(placed.ok).toBe(true);
+    if (!placed.ok) return;
+    const blocker = tokenOf(placed.map, 'mon:blocker')!;
+
+    const cell = firstFreeCell(placed.map, 'right', 2);
+    expect(cellsOverlap({ cell, size: 2 }, blocker), '落点不许压住已有棋子').toBe(false);
+    expect(cellInBounds(cell, GRID, 2), '落点必须整块界内').toBe(true);
+  });
+
+  it('**修 size 最容易引入的新错**：不会给大怪选一个「放不下」的格子（那会让棋子直接消失）', () => {
+    /**
+     * 判别性构造：图只有 3 列，最右边一列放着一只 1×1。
+     * - **只按 size 判空位、不看界内**（错的写法）：从右往左扫，col 2 的 2×2 footprint
+     *   会伸到 col 3（出界），但它的**锚格**所在单格是空的 ⇒ 会被选中 ⇒ `placeToken` 判
+     *   `out-of-bounds` **拒绝** ⇒ **这只怪连令牌都不会有** ✗✗（比「占 1 格」更糟）；
+     * - **正确写法**：跳过放不下的候选格，落到 col 0 ⇒ 令牌真的建起来 ✓。
+     */
+    const narrow: Grid = { cols: 3, rows: 4, ftPerCell: 5 };
+    const placed = placeToken(bare(narrow), 'mon:blocker', { col: 2, row: 0 }, { size: 1 });
+    expect(placed.ok).toBe(true);
+    if (!placed.ok) return;
+
+    const cell = firstFreeCell(placed.map, 'right', 2);
+    expect(cellInBounds(cell, narrow, 2), '不许返回放不下的格子').toBe(true);
+
+    const next = syncTokens(placed.map, [], [{ id: 'dragon', size: 2 }]);
+    const dragon = tokenOf(next, tokenIdOfMonster('dragon'));
+    expect(dragon, '棋子必须真的建起来（不能因为落点选错而消失）').toBeDefined();
+    expect(dragon!.size).toBe(2);
+  });
+
+  it('`initMap`：两只 2×2 不会互相压住（占位判定也按 size，不是只挑一个空锚格）', () => {
+    const map = initMap({
+      name: '洞穴',
+      asset: 'a',
+      grid: GRID,
+      pcs: [],
+      monsters: [
+        { id: 'owl-1', size: 2 },
+        { id: 'owl-2', size: 2 },
+      ],
+    });
+    const a = tokenOf(map, tokenIdOfMonster('owl-1'))!;
+    const b = tokenOf(map, tokenIdOfMonster('owl-2'))!;
+    expect(a.size).toBe(2);
+    expect(b.size).toBe(2);
+    expect(cellsOverlap(a, b), '两只大怪的占地不许重叠').toBe(false);
+  });
+
+  it('`distancesFrom`：大怪按**最近格**量距（锚格量会偏大一格 ⇒ 界面会说「够不着」）', () => {
+    // 龙锚格在 (3,3)，2×2 覆盖到 col 4；观察者在 (6,3)
+    const withDragon = placeToken(bare(), 'mon:dragon', { col: 3, row: 3 }, { size: 2 });
+    expect(withDragon.ok).toBe(true);
+    if (!withDragon.ok) return;
+    const withScout = placeToken(withDragon.map, 'pc:scout', { col: 6, row: 3 });
+    expect(withScout.ok).toBe(true);
+    if (!withScout.ok) return;
+
+    const readout = distancesFrom(withScout.map, 'pc:scout');
+    const toDragon = readout.find((d) => d.tokenId === 'mon:dragon')!;
+    // 锚格距离 = (6-3) 格 = 15 尺；最近格 = (6-4) 格 = 10 尺
+    expect(toDragon.ft, '最近格 10 尺，不是锚格的 15 尺').toBe(10);
   });
 });

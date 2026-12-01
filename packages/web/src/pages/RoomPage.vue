@@ -13,6 +13,7 @@ import WorldBookEditor from '../components/WorldBookEditor.vue';
 import Dnd2024Panel from '../components/Dnd2024Panel.vue';
 import CombatToolsPanel from '../components/CombatToolsPanel.vue';
 import BattleMapPanel from '../components/BattleMapPanel.vue';
+import NarrativePanel from '../components/NarrativePanel.vue';
 
 const store = useSessionStore();
 const draft = ref('');
@@ -26,12 +27,20 @@ const railTab = ref<RailTab>('board');
 const railTabs = computed<Array<{ key: RailTab; label: string }>>(() => [
   { key: 'board', label: '状态板' },
   { key: 'map', label: '战术地图' },
-  { key: 'notes', label: '手记' },
+  // 「手记」原本是空标签（挂着「建设中」），现在接叙事进度视图：引擎一直在写
+  // session.narrativeProgress、模组里有 4 幕 25 节点，这块已经**能用**了（J6 / task-58）
+  { key: 'notes', label: '叙事进度' },
   { key: 'kp', label: 'KP 控制台' },
-  { key: 'cards', label: '角色卡' },
+  // 开团后名册改动不进当前会话（状态板只在开团时装配一次）：标签上把这个事实说清楚，
+  // 否则 Host 会以为「角色卡」面板里绑好了人，会话里却永远看不到他
+  {
+    key: 'cards',
+    label: store.activeSessionId !== null ? '角色卡（只可同步）' : '角色卡',
+  },
   { key: 'rules', label: '规则辅助' },
   { key: 'tools', label: '战斗工具' },
-  ...(store.role === 'host' ? [{ key: 'worldbook' as const, label: '世界书' }] : []),
+  // 世界书是 Host 面板：副 Host 也要能进（`canHost`，M25 / P2-3）
+  ...(store.canHost ? [{ key: 'worldbook' as const, label: '世界书' }] : []),
 ]);
 
 /**
@@ -292,8 +301,11 @@ function senderName(msg: Message): string {
         <BattleMapPanel v-else-if="railTab === 'map'" />
         <Dnd2024Panel v-else-if="railTab === 'rules'" />
         <CombatToolsPanel v-else-if="railTab === 'tools'" />
+        <NarrativePanel v-else-if="railTab === 'notes'" />
+        <!-- 兜底占位（**不是**删干净）：将来加第 9 个标签却忘了接面板时，
+             这里会显示「尚未实现」而不是静默变空白——看得见的缺口才是缺口。 -->
         <p v-else class="bv-room__rail-hint">
-          {{ railTabs.find((t) => t.key === railTab)?.label }}（建设中）
+          「{{ railTabs.find((t) => t.key === railTab)?.label }}」面板尚未实现
         </p>
       </aside>
 

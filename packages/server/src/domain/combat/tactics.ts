@@ -10,6 +10,9 @@ import {
   type TacticalOption,
 } from '@behindveil/shared';
 import { opportunityAttackers } from '../battlemap/opportunity.js';
+// 「这只令牌在哪、有多大」的既有唯一读法（`tokenOf`）——走位要按**它自己的**体型判，
+// 不新写一套查找，也不把 size 从外面传进来（少一个参数就少一处可能漏传）
+import { tokenOf } from '../battlemap/map.js';
 import { conditionsOf } from './condition-source.js';
 import { effectsOf } from './conditions.js';
 
@@ -29,7 +32,7 @@ import { effectsOf } from './conditions.js';
  * - 被围且残血 → 撤离（移动不引发借机攻击）或回避（攻击者劣势）
  */
 
-const SCORE = {
+export const SCORE = {
   flee: 100,
   parley: 90,
   attackInReach: 70,
@@ -54,9 +57,60 @@ function targetBonus(enemy: { hp: { current: number; max: number }; ac: number }
   return bonus;
 }
 
+/**
+ * 目标价值加分的上限（由 `targetBonus` 自己算出来，不手抄）。
+ *
+ * 用「最惨的目标」探一次：残血（+8）+ 濒死（+6）+ 低甲（+4）= 18。
+ * 特殊动作的分数封顶要压在这个上限之上，否则大招连普通攻击都赢不了
+ * （见 `special-actions.ts` 的 `SPECIAL_ACTION_SCORE_CAP` 与它的约束用例）。
+ */
+export const TARGET_BONUS_MAX = targetBonus({ hp: { current: 1, max: 100 }, ac: 1 });
+
+/** 普通攻击（含目标价值）能达到的最高分——特殊动作封顶必须**高于**它 */
+export const MAX_IN_REACH_ATTACK_SCORE = SCORE.attackInReach + TARGET_BONUS_MAX;
+
+/**
+ * 记一笔**已知的口径局限**（M25 / P1-3 复核结论，刻意不修）：
+ *
+ * 现在的评分用「目标数 / 单体 / 是否有 rider」当价值代理，**没有算两件事**：
+ *
+ * 1. **替代成本**：怪物的特殊动作替代的是**整个攻击动作**，而攻击动作在 `attacksPerTurn > 1`
+ *    时是好几次攻击（毒牙 = 啮咬 + 两次爪击）。拿「毒息 70」去和「单次攻击 70」比是
+ *    口径不对的——方向上**偏保守**：毒息打一个目标 12d6（均 42）远优于一次啮咬（均 15），
+ *    但按当前口径它永远选不上。
+ * 2. **期望伤害**：`targetBonus` 只加在普通攻击上，特殊动作拿不到。「两个残血低甲目标」
+ *    时普攻得 70+18=88 > 毒息 82 → 怪物会去咬而不是吐息两个人，与直觉相反。
+ *
+ * 两个方向一个偏保守、一个偏激进，说明**不是加个常数能修的**；正确做法是把两边都换成
+ * **每动作期望伤害**比较（特殊动作：目标数 × 均伤 × 豁免折减；普通攻击：
+ * `attacksPerTurn` × 命中率 × 均伤）。那是设计级改动（会改变**所有**怪物的行为），
+ * 留待有真实对局数据后再评估——在那之前不要往这里加手调常数。
+ */
+
+/**
+ * 这一格对**走位者自己**算不算空位（M25 / P2-25）。
+ *
+ * ## 为什么必须问「它自己的体型」
+ *
+ * 这里原来把 `size` **写死成 1** ✗ —— 而 task-44 已经把**摆位**改成按体型算了
+ * （`placeToken` / `firstFreeCell` / `syncTokens` / `initMap` / `rebuildTokens`）⇒
+ * 于是同一只怪 **「被摆的时候占 2×2、自己走的时候按 1×1」** ✗：
+ * - **大怪会踩进一个与自己/别人的占地重叠的格子** ✗（AI 走位是真玩法，玩家看得见）；
+ * - **`cellInBounds(cell, grid, 1)`** 同病 ⇒ 锚格在界内、**整块其实出界**也被判「可走」✗。
+ *
+ * ## 判据从哪来（**不加参数**）
+ *
+ * 从 `map.tokens` 里读**走位者自己**的 `size`（`tokenOf`，既有唯一读法 ✓）。
+ * **有意不加 `size` 参数**：task-44 那条教训是「**入参类型不收 size ⇒ 调用方想传也传不进来**」，
+ * 反过来说 —— **能不加参数就不加，少一处可能漏传的接线** ✓。
+ * 缺省仍是 1（老数据/普通棋子行为不变 ✓）。
+ *
+ * `excludeId` 的语义在 size 2 下依然正确：排除的是「自己」，而 `cellsOverlap` 只拿**别人**比 ✓。
+ */
 function isFree(map: BattleMapState, cell: Cell, excludeId: string): boolean {
-  if (!cellInBounds(cell, map.grid, 1)) return false;
-  return !map.tokens.some((t) => t.id !== excludeId && cellsOverlap({ cell, size: 1 }, t));
+  const size = tokenOf(map, excludeId)?.size ?? 1;
+  if (!cellInBounds(cell, map.grid, size)) return false;
+  return !map.tokens.some((t) => t.id !== excludeId && cellsOverlap({ cell, size }, t));
 }
 
 /**
@@ -103,7 +157,22 @@ export function stepAway(
   return stepToward(map, from, target, budgetCells, excludeId);
 }
 
-/** 找出「贴着目标」的一个空位（用来落位后攻击） */
+/**
+ * 找出「贴着目标」的一个空位（用来落位后攻击）。
+ *
+ * ⚠️ **已知且可接受的不最优**（P2-25 查实，**有意不改**）：候选格是围绕**目标锚格**的 8 格 ✗ ——
+ * 对一只 2×2 的目标，「贴身」按原文应当是围绕它的**整块占地**。
+ *
+ * 为什么判定可接受（行为链，不是「以后再管」）：
+ * - 修好 `isFree` 之后，**AI 不可能站进 2×2 目标的占地里** ✓
+ *   （目标的 8 邻格里包含「落在它占地内」的那些格 ⇒ `isFree` 会因与目标重叠而拒 ✓）；
+ * - 于是最坏结果只是**它可能贴着大怪的角、而不是贴着整块** ——
+ *   **仍然共边或共角 ⇒ 仍是「相邻」** ✓，**不构成错，只是不最优** ✗；
+ * - 而改它的代价是**重新定义「相邻」并回核本函数的全部调用者** ⇒ 远超本任务 ✓。
+ *
+ * **将来要改的话**：先回核 `adjacentFreeCell` 的所有调用者（它只服务「落位后攻击」这一条路），
+ * 再决定「相邻」是否要按整块占地算 —— **别顺手改** ✓。
+ */
 function adjacentFreeCell(
   map: BattleMapState,
   target: Cell,

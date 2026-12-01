@@ -54,6 +54,15 @@ export const NarrativeBeatSchema = z.object({
   /**
    * 是否建议在此请求检定（快捷标记；具体检什么写在 checkHints）
    * 缺省 false：不强制每节点都有检定
+   *
+   * ⚠️ **引擎不读本字段** —— 真正的判定是 `pipeline/stages.ts` 里的
+   * `checkHints.length > 0`（见 `:349-350` 注入 KP、`:423` 的 `hasCheckHints`）。
+   * 本字段**只作加载期一致性校验**（必须与 `checkHints.length > 0` 一致，
+   * 见 `domain/module/narrative-consistency.ts`），**不要把它当成行为开关**。
+   *
+   * **为什么不干脆删掉**：删字段会破坏既有模组包（v3 兼容），而且它是**给人看的意图标记**。
+   * **为什么不「实现它」**：它**没有独立信息量**（≡ `checkHints.length > 0`）⇒
+   * 消费它只会制造「同一事实两个来源」——那正是我们杀了一年的病。
    */
   adviseCheck: z.boolean().default(false),
 });
@@ -136,6 +145,19 @@ function findDuplicate(ids: string[]): string | null {
  * 叙事进度（会话级）：KP 声明推进到哪里，服务端记账，Host 可覆盖（决议 1）。
  *
  * 存 `session.narrativeProgress`；缺省 = 模组无 narrative 字段或尚未开始。
+ *
+ * ## ⚠️ 不变量：`beatId` 所属的幕必须等于 `actId`
+ *
+ * **同一条不变量在两处生效**（判据一处）：
+ * - **加载期**：本文件下方 `NarrativeGuidanceSchema.superRefine` 检查每个
+ *   `beat.actId` 都在 `acts` 里（模组作者手写引用最容易错的地方）；
+ * - **运行期**：`packages/server/src/domain/narrative/progress.ts` 的
+ *   `resolveNarrativeProgress` 检查「写进来的 `beatId` 是否在 `beats` 里、
+ *   它的 `actId` 是否就是进度的 `actId`」。
+ *
+ * ⇒ **换幕时必须把 `beatId` 置 `null`** —— 留着上一幕的节点会让进度自相矛盾
+ * （节点不属于当前幕）。**这不是特例，是不变量的直接推论**：
+ * `actId` 变了而 `beatId` 没变 ⇒ 不变量被破坏 ✗。
  */
 export const NarrativeProgressSchema = z.object({
   /** 当前幕 id；null = 尚未进入任何幕 */

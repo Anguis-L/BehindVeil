@@ -38,30 +38,60 @@ const AnyTargetSchema = z.union([PcTargetSchema, MonTargetSchema]);
 /** 5e 判定种类（FR-21）：AI 需指定攻击才能触发 nat20/nat1 面值规则 */
 const DND5E_CHECK_KINDS = ['ability', 'save', 'attack', 'initiative'] as const;
 
-export const CheckDirectiveSchema = z.strictObject({
-  op: z.literal('check'),
-  /**
-   * 掷骰方：传 pc: 取该 PC 的技能/属性修正；传 mon: 表示怪物发起攻击
-   * （用怪物的攻击加值，skill 字段此时可写「攻击」等说明性内容）。
-   */
-  target: AnyTargetSchema,
-  /** 技能名，如「侦查」/「察觉」；数值不入指令 */
-  skill: z.string().trim().min(1),
-  /** 成功档位，缺省 normal（COC7 常规成功；5e 用来推定缺省 DC） */
-  difficulty: z.enum(CHECK_DIFFICULTIES).default('normal'),
-  /**
-   * 5e 判定种类（缺省 ability）：显式给 attack 才会启用 nat20 必中 / nat1 必失。
-   * COC7 忽略此字段（恒按技能检定判定）。
-   */
-  kind: z.enum(DND5E_CHECK_KINDS).optional(),
-  /**
-   * 5e 的目标值（DC；攻击时即 AC）。KP 不指定时按难度档推定（normal 10 / hard 15 / extreme 20）。
-   * 这是「主持难度」而非判定结果，属 KP 叙事权，COC7 忽略。
-   */
-  dc: z.number().int().optional(),
-  /** 展示用标签（DiceMsg 卡片标题，如「翻查书桌」） */
-  label: z.string().trim().min(1).optional(),
-});
+export const CheckDirectiveSchema = z
+  .strictObject({
+    op: z.literal('check'),
+    /**
+     * 掷骰方：传 pc: 取该 PC 的技能/属性修正；传 mon: 表示怪物发起攻击
+     * （用怪物的攻击加值，skill 字段此时可写「攻击」等说明性内容）。
+     */
+    target: AnyTargetSchema,
+    /** 技能名，如「侦查」/「察觉」；数值不入指令 */
+    skill: z.string().trim().min(1),
+    /** 成功档位，缺省 normal（COC7 常规成功；5e 用来推定缺省 DC） */
+    difficulty: z.enum(CHECK_DIFFICULTIES).default('normal'),
+    /**
+     * 5e 判定种类（缺省 ability）：显式给 attack 才会启用 nat20 必中 / nat1 必失。
+     * COC7 忽略此字段（恒按技能检定判定）。
+     */
+    kind: z.enum(DND5E_CHECK_KINDS).optional(),
+    /**
+     * 5e 的目标值（DC；**非攻击检定**用）。**攻击检定不再用它** ✗ ——
+     * 攻击的目标值由服务端取**目标 AC**（`armorClassOf(board, defender)`，P0-13）。
+     * 过渡期 KP 仍可能带 `dc` 过来：**忽略 + 播报说明**（不拒绝、不静默）。
+     */
+    dc: z.number().int().optional(),
+    /**
+     * **被打者**（P0-13，仅 `kind:'attack'` 必填）：`pc:<标识>` 或 `mon:<实例 id>`。
+     *
+     * 语义与 `target` 严格分开：`target` 永远是**掷骰方**（出手者），本字段才是**挨打者**。
+     * 为什么必须由指令给出：攻击检定的目标值必须是**目标的真实 AC**，而 AC 只能由
+     * `defender` 定位到状态板上的那个令牌才取得到（`armorClassOf`）。**没有它就只能回落
+     * 到 KP 给的 `dc`** —— 那就是「让 LLM 决定打不打得中」，是核心原则的口子 ✗。
+     */
+    defender: AnyTargetSchema.optional(),
+    /** 展示用标签（DiceMsg 卡片标题，如「翻查书桌」） */
+    label: z.string().trim().min(1).optional(),
+  })
+  .superRefine((v, ctx) => {
+    // 攻击必须给 defender（否则拿不到目标 AC ⇒ 只能回落 dc ⇒ 开口子）
+    if (v.kind === 'attack' && v.defender === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['defender'],
+        message:
+          '攻击检定必须给 `defender`（挨打者的令牌 id，如 `pc:m1` / `mon:<id>`）。`target` 是出手者，不是挨打者。',
+      });
+    }
+    // 非攻击检定不该带 defender（语义就是「攻击的挨打者」，带了说明写错了）
+    if (v.kind !== 'attack' && v.defender !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['defender'],
+        message: '`defender` 只用于攻击检定（kind:"attack"）；非攻击检定请删掉它。',
+      });
+    }
+  });
 
 export type CheckDirective = z.infer<typeof CheckDirectiveSchema>;
 

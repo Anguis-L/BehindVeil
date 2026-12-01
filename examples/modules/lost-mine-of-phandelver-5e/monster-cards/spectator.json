@@ -1,0 +1,89 @@
+{
+  "id": "spectator",
+  "name": "旁观者",
+  "cr": "3",
+  "ac": 14,
+  "hpExpr": "6d8+12",
+  "attackBonus": 1,
+  "damageExpr": "1d6-1",
+  "damageType": "piercing",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 2,
+  "notes": "啮咬 +1 1d6-1 穿刺（每回合一次，故 attacksPerTurn 记 1）。眼波射线：90 尺内每回合至多 2 道，困惑/麻痹/恐惧/创伤各 DC 13，每道每回合限一次——这是**豁免型效应不是攻击骰**，不走 damageExpr，需 KP 手动掷。法术反射：成功豁免或法术攻击未命中时，可把该法术转给 30 尺内另一生物。造粮造水。状态免疫倒地；察觉 +6；黑暗视觉 120；心灵感应 120；飞行 30（悬浮）。潮音洞穴 15 区熔炉守卫。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "actions": [
+    {
+      "id": "eye-rays",
+      "name": "眼波射线",
+      "kind": "rays",
+      "rangeFt": 90,
+      "raysPerTurn": 2,
+      "rays": [
+        {
+          "id": "wounding",
+          "name": "致伤射线",
+          "save": {
+            "ability": "con",
+            "dc": 13
+          },
+          "damage": {
+            "expr": "3d10",
+            "type": "necrotic",
+            "halfOnSuccess": true
+          }
+        },
+        {
+          "id": "paralyzing",
+          "name": "麻痹射线",
+          "save": {
+            "ability": "con",
+            "dc": 13
+          },
+          "condition": {
+            "id": "paralyzed",
+            "rounds": 10,
+            "note": "每回合结束可重掷 DC 13 体质"
+          }
+        },
+        {
+          "id": "fear",
+          "name": "恐惧射线",
+          "save": {
+            "ability": "wis",
+            "dc": 13
+          },
+          "condition": {
+            "id": "frightened",
+            "rounds": 10,
+            "note": "旁观者可见时重掷有劣势"
+          }
+        },
+        {
+          "id": "confusion",
+          "name": "困惑射线",
+          "save": {
+            "ability": "wis",
+            "dc": 13
+          },
+          "notes": "下回合结束前不能反应，且只能用动作攻击随机目标——引擎不做乱走判定，由 KP 叙述。"
+        }
+      ],
+      "consumesTurn": true,
+      "notes": "90 尺内每回合至多 2 道，4 种里选，每种每回合限一次；DC 13。麻痹/恐惧各持续 1 分钟（记 rounds 10，不建计时器）。"
+    }
+  ],
+  "type": "aberration",
+  "saveBonus": {
+    "str": -1,
+    "dex": 2,
+    "con": 2,
+    "int": 1,
+    "wis": 2,
+    "cha": 0
+  },
+  "conditionImmunities": ["prone"]
+}

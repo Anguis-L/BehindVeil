@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import { readAdminToken } from '../admin-token.js';
+import { adminRequestOrThrow } from '../http.js';
 import { useSessionStore } from '../stores/session';
 import {
   buildSearchQuery,
+  candidateHintOf,
+  candidateMembers,
   formatCostCny,
   formatHitKeywords,
   formatIsoShort,
@@ -30,7 +34,8 @@ import LlmSettingsPanel from './LlmSettingsPanel.vue';
 const store = useSessionStore();
 
 const moduleId = ref('');
-const tokenDraft = ref(store.adminToken);
+/** 输入框草稿：**不回填已存的令牌**（那是秘密，不该出现在明文输入框里） */
+const tokenDraft = ref('');
 
 // ---- 剧本选择（2026-10-08 可用性改造）----
 // 原来是让 KP 手填「模组 ID」——没人知道 ID 从哪来。现在列已装载的剧本供选，
@@ -77,7 +82,7 @@ function pcNameOf(memberId: string): string | undefined {
 
 const showLlm = ref(false);
 watch(
-  () => store.adminToken,
+  () => store.hasAdminToken,
   () => {
     modulesReady.value = false;
     void refreshModules();
@@ -91,9 +96,30 @@ const coHostTarget = ref('');
 const hostNotice = ref('');
 const hostError = ref('');
 
-/** 可接任/可授副 Host 的成员：玩家且非本人（观察者与 Host 不参与，服务端同样校验） */
+/**
+ * 可接任/可授副 Host 的候选（玩家、非本人、**在线**）。
+ * ⚠️ **在线过滤（M25 / P2-20 修的层次混用）**：此前直接拿**持久化名册**当「在线」列出来，
+ * 离线成员也出现在标着「（在线）」的下拉里、点了被服务端 400「该成员当前不在线」。
+ * 逻辑抽在 `kp-console.ts`（可单测）：候选 = 名册 ∩ 服务端下发的在线集合；
+ * 未知（旧服务端）时不过滤，但**措辞同步退回不带「（在线）」**（见 `candidateHintOf`）。
+ */
 const transferableMembers = computed(() =>
-  store.members.filter((m) => m.role === 'player' && m.id !== store.memberId),
+  candidateMembers(store.members, store.memberId, store.onlineMemberIds),
+);
+
+/** 占位/空态文案：都知道就写「在线」，不知道就不写（同一个函数保证两处一致） */
+const transferHint = computed(() =>
+  candidateHintOf(store.onlineMemberIds, 'transfer', transferableMembers.value.length === 0),
+);
+/** 下拉下面那行提示用**完整句**（下拉里只放短句，避免被截断成「…可」） */
+const transferNote = computed(() =>
+  candidateHintOf(store.onlineMemberIds, 'transfer', transferableMembers.value.length === 0, true),
+);
+const coHostHint = computed(() =>
+  candidateHintOf(store.onlineMemberIds, 'cohost', transferableMembers.value.length === 0),
+);
+const coHostNote = computed(() =>
+  candidateHintOf(store.onlineMemberIds, 'cohost', transferableMembers.value.length === 0, true),
 );
 
 async function hostApi(path: string, method: 'POST' | 'PUT', body: unknown): Promise<void> {
@@ -224,20 +250,12 @@ async function doSearch(): Promise<void> {
   searchNotice.value = '';
   searchLoading.value = true;
   try {
-    const res = await fetch(`/search${qs}`, {
-      headers: store.adminToken ? { 'X-Admin-Token': store.adminToken } : {},
-    });
-    const payload: unknown = await res.json().catch(() => null);
-    if (!res.ok) {
-      const message =
-        typeof payload === 'object' &&
-        payload !== null &&
-        typeof (payload as { message?: unknown }).message === 'string'
-          ? (payload as { message: string }).message
-          : `检索失败（${res.status}）`;
-      throw new Error(message);
-    }
-    const hits = (payload as { hits?: unknown }).hits;
+    const payload = await adminRequestOrThrow<{ hits?: unknown }>(
+      `/search${qs}`,
+      {},
+      { adminToken: readAdminToken() },
+    );
+    const hits = payload.hits;
     searchHits.value = Array.isArray(hits) ? (hits as GlobalIndexEntry[]) : [];
     searchNotice.value =
       searchHits.value.length === 0 ? '没有命中——索引只含本服务落盘的消息。' : '';
@@ -252,7 +270,7 @@ async function doSearch(): Promise<void> {
 
 <template>
   <div class="bv-kp">
-    <p v-if="store.role !== 'host'" class="bv-kp__hint">KP 控制台仅 Host 可见。</p>
+    <p v-if="!store.canHost" class="bv-kp__hint">KP 控制台仅 Host / 副 Host 可见。</p>
 
     <template v-else>
       <!-- 管理令牌：REST 侧会话管理的入口 -->
@@ -272,12 +290,12 @@ async function doSearch(): Promise<void> {
             @keydown.enter="saveToken"
           />
           <button class="bv-kp__btn" type="button" @click="saveToken">
-            {{ store.adminToken ? '更新' : '填入' }}
+            {{ store.hasAdminToken ? '更新' : '填入' }}
           </button>
         </div>
         <p class="bv-kp__hint">
           {{
-            store.adminToken
+            store.hasAdminToken
               ? '令牌已填入，会话管理可用'
               : '这台服务器多半没设管理令牌（不用填，功能直接可用）；若点下面的按钮提示「需要管理令牌」，再回来填'
           }}
@@ -303,7 +321,13 @@ async function doSearch(): Promise<void> {
         </label>
         <div class="bv-kp__row">
           <select v-model="transferTarget" class="bv-kp__input">
-            <option value="" disabled>选择接任成员（在线）</option>
+            <!--
+              「（在线）」只在**真的知道**在线态时写（`candidateHintOf` 判 `onlineMemberIds !== null`）：旧服务端不带该字段时
+              退回中性措辞「选择接任成员」——**不确定就不许写「在线」**（M25 / P2-20）。
+            -->
+            <option value="" disabled>
+              {{ transferHint }}
+            </option>
             <option v-for="m in transferableMembers" :key="m.id" :value="m.id">{{ m.name }}</option>
           </select>
           <button
@@ -318,9 +342,15 @@ async function doSearch(): Promise<void> {
         <p class="bv-kp__hint">
           转让后你的 hostToken 立即轮换失效；对方凭成员身份重连即恢复 Host（本页同步变回玩家）。
         </p>
+        <!-- 空态：一个可接任的人都没有时**当场说清**，而不是让 KP 点了才被服务端拒（M25 / P2-20） -->
+        <p v-if="transferableMembers.length === 0" class="bv-kp__hint">
+          {{ transferNote }}
+        </p>
         <div class="bv-kp__row">
           <select v-model="coHostTarget" class="bv-kp__input">
-            <option value="" disabled>选择副 Host（在线）</option>
+            <option value="" disabled>
+              {{ coHostHint }}
+            </option>
             <option v-for="m in transferableMembers" :key="m.id" :value="m.id">{{ m.name }}</option>
           </select>
           <button
@@ -342,6 +372,9 @@ async function doSearch(): Promise<void> {
         </div>
         <p class="bv-kp__hint">
           副 Host 与 Host 同享快照与状态编辑权限（掉线代行），不发新 token。
+        </p>
+        <p v-if="transferableMembers.length === 0" class="bv-kp__hint">
+          {{ coHostNote }}
         </p>
         <p v-if="hostNotice" class="bv-kp__hint">{{ hostNotice }}</p>
         <p v-if="hostError" class="bv-kp__err">{{ hostError }}</p>

@@ -1,0 +1,35 @@
+{
+  "id": "skeleton",
+  "name": "骷髅",
+  "cr": "1/4",
+  "ac": 14,
+  "hpExpr": "2d8+4",
+  "attackBonus": 5,
+  "damageExpr": "1d6+3",
+  "damageType": "piercing",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 2,
+  "immunities": ["poison"],
+  "vulnerabilities": ["bludgeoning"],
+  "ranged": {
+    "normalFt": 80,
+    "longFt": 320
+  },
+  "notes": "短剑 1d6+3 穿刺 / 短弓 1d6+3 穿刺（80/320 尺，两者同为穿刺故单一 damageType 无误）。**易伤钝击**（吃到钝击伤害翻倍）；免疫毒素；状态免疫力竭/中毒；黑暗视觉 60。**数值口径**：本卡 AC/攻击/伤害沿用 5e2024 图鉴（AC 14、+5、1d6+3），LMoP 原书是 AC 13、短剑 +4 1d6+2——要严格照模组跑就手改 AC 与 attackBonus，先攻按敏捷 14 记 +2。",
+  "source": "5e 2024 怪物图鉴（数值）",
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "undead",
+  "saveBonus": {
+    "str": 0,
+    "dex": 2,
+    "con": 2,
+    "int": -2,
+    "wis": -1,
+    "cha": -3
+  },
+  "conditionImmunities": ["exhaustion", "poisoned"],
+  "sleepImmune": true
+}

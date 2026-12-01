@@ -6,7 +6,25 @@
   "hpExpr": "6d10+12",
   "attackBonus": 4,
   "damageExpr": "2d6+2",
-  "notes": "分裂、腐蚀，怕火与冷",
+  "damageType": "bludgeoning",
+  "speedFt": 10,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 2,
+  "initiativeBonus": -2,
+  "resistances": ["acid"],
+  "immunities": ["lightning", "slashing"],
+  "notes": "伪足 +4 2d6+2 钝击 + 1d6 强酸（卡上伤害式只记钝击部分，酸蚀另计）。无定形（挤过 1 寸缝）；蛛行；**分裂**（受闪电或挥砍且 ≥10 HP 则分裂成两个半血、小一号的个体）；抗强酸、免疫闪电与挥砍（钝击/穿刺不受影响，也没有火焰或寒冷弱点）；盲视 60。大型（2 格），速度 10。",
   "source": "SRD 5.1 / 5e 图鉴数值",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "ooze",
+  "conditionImmunities": ["blinded", "charmed", "deafened", "exhaustion", "frightened", "prone"],
+  "saveBonus": {
+    "str": 2,
+    "dex": -2,
+    "con": 2,
+    "int": -4,
+    "wis": -2,
+    "cha": -5
+  }
 }

@@ -96,8 +96,74 @@ export const ConditionStateSchema = z.object({
   rounds: z.number().int().min(0).max(99).optional(),
   /** 力竭等级（1–6，仅 exhaustion 用；2024：每级 -2 d20 检定、-5 尺速度，6 级死亡） */
   level: z.number().int().min(1).max(6).optional(),
+  /**
+   * **这条状态是哪个法术落的**（P2-16）：专注被打断 / 法术结束时按它清掉。
+   *
+   * 为什么需要：`clearSpellEffects` 只清 `spellEffects`（AC / 生命上限 / 附加骰那类），
+   * 而条件型法术（定身类人 → 麻痹、恐惧术 → 恐慌……）落的是 **`conditions`** ——
+   * 于是「专注一断，麻痹还在」（既有缺口，`socket.ts` 的 `brokenPc` 那一支）。
+   * 只**新增**这个字段：老存档没有它 → 读回 `undefined` → 行为与改造前一致（零迁移）。
+   */
+  spellId: z.string().min(1).max(60).optional(),
 });
 export type ConditionState = z.infer<typeof ConditionStateSchema>;
+
+/**
+ * 一条「法术带来的持续效果」（M25 / P2-9 起，P2-12 扩了三条 d4 修正法术）。
+ *
+ * **为什么定义在这里而不是 `domain.ts`**：效果现在**同时**挂在两类容器上——
+ * PC 的状态板条目（`StateBoardPcSchema.spellEffects`）与**怪物的地图令牌**
+ * （`BattleMapState.tokens[].spellEffects`，P2-12 为 `bane` 加的）。而 `domain.ts`
+ * **import 了** `battlemap.js`，它再被 `battlemap.ts` 反向 import 就是循环 ✗，
+ * 所以 schema 的**唯一定义**放在两边都能 import 的 `combat-rules.ts`；
+ * `domain.ts` 原样 re-export，`@behindveil/shared` 的对外接口逐字不变。
+ */
+export const SpellEffectSchema = z.object({
+  /** 来源法术 id（如 `bless`）：重施同名法术时按它替换，不叠加 */
+  id: z.string().min(1).max(60),
+  /** 展示名（如「祝福术」） */
+  label: z.string().min(1).max(60),
+  /** AC **加值**（与物品 `acBonus` 同口径，可叠加） */
+  acBonus: z.number().int().min(1).max(10).optional(),
+  /** AC **设定值**（如 `13 + 敏捷`）：取 `max`，**不是**相加 */
+  acSet: z.number().int().min(1).max(30).optional(),
+  /** 生命上限（**与当前值**）额外加值（援助术 +5） */
+  hpMaxBonus: z.number().int().min(1).max(50).optional(),
+  /**
+   * **攻击检定与豁免**各多掷一颗的骰式（祝福术 `1d4` / 灾祸术 `-1d4`）。
+   *
+   * **带符号**：惩罚直接写成 `-1d4`，拼进骰式时按符号连接 →
+   * 骰式原文（与审计流水）里**看得见那颗 d4**，而不是被折成一个固定加值。
+   */
+  attackSaveBonusExpr: z.string().min(1).max(20).optional(),
+  /** **只给豁免**的附加骰（抵抗术 `1d4`） */
+  saveBonusExpr: z.string().min(1).max(20).optional(),
+  /** **只给检定（技能/属性）**的附加骰（神导术 `1d4`） */
+  checkBonusExpr: z.string().min(1).max(20).optional(),
+  /**
+   * **伤害抗性**（防护毒素 = `['poison']`，P2-14）：与物品/卡面抗性**取并集**，不覆盖。
+   * 读取口径是 `spell-effects.ts` 的 `spellResistancesOf`。
+   */
+  resistances: z.array(DamageTypeSchema).max(12).optional(),
+  /**
+   * **豁免优势的范围**（防护毒素 = `['poison']`，P2-14）：只对**中毒**豁免给优势。
+   * 消费方是 `item-effects.ts` 的 `saveAdvantageAgainst`（新增的那一档）；
+   * `cause` 由**效应来源**给出（动作的伤害类型是 poison），**不泛化成「凡毒伤一律给优势」**。
+   */
+  saveAdvantageAgainst: z.array(z.string().min(1).max(20)).max(6).optional(),
+  /**
+   * 过期末源——**三种**：
+   * - `long_rest`：长休清除（法师护甲 / 援助术）；
+   * - `concentration`：专注结束即清除（虔诚护盾 / 祝福术 / 灾祸术）；
+   * - `used`：**一次性**（神导术 / 抵抗术）——目标**用掉那一次**检定/豁免后立刻清除。
+   *   ⚠️ 它**同时**仍随专注结束与长休清除：原文的 1 分钟专注期仍然在，
+   *   只做「用掉即清」会让**挂着不用**的神导术永远留着，那是比原文强的偏差（P2-12 明确要求两条路都有）。
+   */
+  expiresOn: z.enum(['long_rest', 'short_rest', 'concentration', 'used']),
+  /** 展示/审计用的一句话 */
+  note: z.string().max(120).optional(),
+});
+export type SpellEffect = z.infer<typeof SpellEffectSchema>;
 
 // ---- 掩体（玩家手册 2024「战斗」：半掩体 +2 AC，四分之三掩体 +5 AC，全掩体不可被瞄准）----
 

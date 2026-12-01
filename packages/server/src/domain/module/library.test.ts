@@ -41,7 +41,13 @@ const KP_CARD = {
 /** 写一个完整/残缺的模组包目录；over.id 用于测试 id 与目录名不一致的分支 */
 async function writeModule(
   dirName: string,
-  opts: { id?: string; apiVersion?: string; omit?: Array<'kp' | 'wb' | 'state'> } = {},
+  opts: {
+    id?: string;
+    apiVersion?: string;
+    omit?: Array<'kp' | 'wb' | 'state'>;
+    /** 自定义 KP 卡（P3-1：用来构造「叙事引导自相矛盾」的坏包） */
+    kpCard?: unknown;
+  } = {},
 ): Promise<void> {
   const dir = path.join(layout.modulesDir, dirName);
   await mkdir(dir, { recursive: true });
@@ -55,7 +61,7 @@ async function writeModule(
   };
   await writeFile(path.join(dir, 'manifest.json'), JSON.stringify(manifest));
   if (!opts.omit?.includes('kp')) {
-    await writeFile(path.join(dir, 'kp-card.json'), JSON.stringify(KP_CARD));
+    await writeFile(path.join(dir, 'kp-card.json'), JSON.stringify(opts.kpCard ?? KP_CARD));
   }
   if (!opts.omit?.includes('wb')) {
     await writeFile(path.join(dir, 'worldbook.json'), JSON.stringify({ entries: [] }));
@@ -129,6 +135,51 @@ describe('loadModule（T-M5-05，TC-FR-10-001）', () => {
     expect(await loadModule(layout, 'ghost')).toMatchObject({ ok: false, reason: 'not-found' });
     expect(await loadModule(layout, '../rooms')).toMatchObject({ ok: false, reason: 'path' });
     expect(await loadModule(layout, 'a/b')).toMatchObject({ ok: false, reason: 'path' });
+  });
+
+  /**
+   * **P3-1 加载期校验**：`adviseCheck` 与 `checkHints` 矛盾 ⇒ **装载时就拒**，并给出**可操作**的原因。
+   *
+   * 为什么在加载期：判据只该出现一次（与上面「技能名校验」同一处）。
+   * 为什么必须拒而不是忽略：引擎只读 `checkHints`（`stages.ts:349-350`），
+   * 而 `adviseCheck` 写错就变成一句**说错话的注释**，下一个读它的人会被误导。
+   */
+  it('叙事引导自相矛盾（adviseCheck=false 但有 3 条 checkHints）⇒ 装载即拒，原因是可操作的', async () => {
+    await writeModule('bad-narrative', {
+      kpCard: {
+        ...KP_CARD,
+        data: {
+          ...KP_CARD.data,
+          extensions: {
+            aidle: {
+              rulebook: 'coc7',
+              narrative: {
+                acts: [{ id: 'act-1', title: '第一幕', goal: '测试' }],
+                beats: [
+                  {
+                    id: 'b-arrive-town',
+                    actId: 'act-1',
+                    title: '初到凡达林',
+                    goal: '认识小镇',
+                    checkHints: ['被动察觉', '说服镇民', 'DC 15 历史'],
+                    adviseCheck: false,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    });
+    const result = await loadModule(layout, 'bad-narrative');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('entry');
+    // 可定位 + 可操作（告诉作者该改什么，而不是只复述规则）
+    expect(result.message).toContain('叙事引导不自洽');
+    expect(result.message).toContain('初到凡达林');
+    expect(result.message).toContain('adviseCheck');
+    expect(result.message).toContain('true');
   });
 });
 

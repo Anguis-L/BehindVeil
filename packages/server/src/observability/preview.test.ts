@@ -239,4 +239,126 @@ describe('buildPreviewTrace（FR-13）', () => {
   it('会话不存在 → 抛错', async () => {
     await expect(buildPreviewTrace(layout, 'room-x', 'ses-x')).rejects.toThrow('会话不存在');
   });
+
+  /**
+   * 模组世界书参与扫描（2026-10-31 修复）。
+   *
+   * 修的是什么：管线 S3 此前只读房间级 `data/rooms/<id>/worldbook.json`，**模组自带的
+   * 世界书一条也进不了 prompt**。实测 LMoP：S3 trace `entryCount: 0`，33 条世界书
+   * （含 27 条 kpOnly 模组真相）全部缺席；而「复制到房间层」是手工操作，没人点过就等于没有。
+   */
+  it('模组自带世界书参与扫描（修前 entryCount=0）', async () => {
+    // 落一个最小可装载模组，世界书里放一条会被关键词命中的条目
+    await mkdir(path.join(dataDir, 'modules', 'mod-wb'), { recursive: true });
+    await writeFile(
+      path.join(dataDir, 'modules', 'mod-wb', 'manifest.json'),
+      JSON.stringify({
+        id: 'mod-wb',
+        name: '世界书合并测试模组',
+        version: '1.0.0',
+        rulebook: 'dnd5e',
+        apiVersion: '1',
+        entry: {
+          kpCard: 'kp-card.json',
+          worldBook: 'worldbook.json',
+          initState: 'init-state.json',
+        },
+      }),
+      'utf8',
+    );
+    await writeFile(
+      path.join(dataDir, 'modules', 'mod-wb', 'kp-card.json'),
+      JSON.stringify({
+        spec: 'chara_card_v3',
+        data: {
+          name: 'KP',
+          description: '测试守秘人',
+          scenario: '',
+          first_mes: '',
+          mes_example: '',
+          extensions: { aidle: { rulebook: 'dnd5e' } },
+        },
+      }),
+      'utf8',
+    );
+    await writeFile(
+      path.join(dataDir, 'modules', 'mod-wb', 'worldbook.json'),
+      JSON.stringify({
+        entries: [
+          {
+            uid: 1,
+            key: ['死马'],
+            keysecondary: [],
+            selectiveLogic: 0,
+            content: '路上的死马身上插着黑羽箭，鞍袋被洗劫。',
+            position: 'before_char',
+            order: 10,
+            weight: 100,
+            constant: false,
+            disabled: false,
+          },
+        ],
+      }),
+      'utf8',
+    );
+    await writeFile(
+      path.join(dataDir, 'modules', 'mod-wb', 'init-state.json'),
+      JSON.stringify({ scene: { name: '', time: '', publicDesc: '' }, facts: [], opening: '' }),
+      'utf8',
+    );
+
+    const room = await createRoom(layout, { name: '模组世界书房' });
+    const session = await createSession(layout, room.id, { moduleId: 'mod-wb', settings });
+    await appendIc(room.id, session.id, 1, '我们看看那两匹死马。');
+
+    const trace = await buildPreviewTrace(layout, room.id, session.id);
+
+    // S3 阶段第 3 位（S1/S1.5/S2 之后）：模组条目必须在候选集里
+    const scan = trace.stages[2]?.detail as { entryCount?: number; hitUids?: number[] };
+    expect(scan.entryCount, '模组世界书必须被扫描（修前是 0）').toBe(1);
+    expect(scan.hitUids).toContain(1);
+    // 且正文真的进了 system 段
+    expect(trace.messages[0]?.content).toContain('黑羽箭');
+  });
+
+  /**
+   * PC 名册进 prompt（2026-10-31 修复）：修前 `pcRoster` 硬编码空串，
+   * KP 不知道 `pc:<标识>` 该填什么，实测用昵称当 target → 全部 E-AI-01 打回。
+   */
+  it('PC 名册进 user 段：给出 playerName 与 memberId', async () => {
+    const room = await createRoom(layout, { name: '名册房' });
+    // 直接写一份带 PC 的初始状态板（开团装配路径已在别处覆盖，这里只验管线接线）
+    const session = await createSession(layout, room.id, { moduleId: 'mod-1', settings });
+    await new JsonStore(layout.stateFile(room.id, session.id)).write({
+      schemaVersion: 2,
+      version: 0,
+      pcs: {
+        m_abc: {
+          sheet: {
+            rulebook: 'dnd5e',
+            playerName: '阿尔德里克',
+            occupation: '战士',
+            abilities: { str: 16, dex: 12, con: 14, int: 10, wis: 13, cha: 8 },
+            proficiencyBonus: 2,
+            ac: 18,
+            hp: { max: 28, current: 28 },
+            proficientSkills: [],
+            proficientSaves: [],
+          },
+          conditions: [],
+          resources: [],
+        },
+      },
+      scene: { name: '路上', time: '', publicDesc: '' },
+      facts: [],
+      updatedAt: '2026-10-31T00:00:00.000Z',
+    });
+    await appendIc(room.id, session.id, 1, '我看看四周。');
+
+    const trace = await buildPreviewTrace(layout, room.id, session.id);
+    const user = trace.messages[1]?.content ?? '';
+    expect(user, '名册块必须存在（修前 pcRoster 恒为空串）').toContain('【PC 名册】');
+    expect(user).toContain('阿尔德里克');
+    expect(user, 'memberId 也要给（同名角色时这是唯一可靠的标识）').toContain('m_abc');
+  });
 });

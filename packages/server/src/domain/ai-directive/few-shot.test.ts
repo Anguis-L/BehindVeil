@@ -43,12 +43,13 @@ describe('FEW_SHOT_EXAMPLES 自检', () => {
     expect(bad, `示例里有非法块：${JSON.stringify(bad)}`).toEqual([]);
   });
 
-  it('示例明确教了攻击的正确写法（check + kind:attack + dc）', () => {
+  it('示例明确教了攻击的正确写法（check + kind:attack + defender，且不给 dc）', () => {
     const directives = directivesOf(FEW_SHOT_EXAMPLES).map((e) => e.directive);
     const attack = directives.find((d) => d.op === 'check' && d.kind === 'attack');
     expect(attack, '示例缺少攻击写法').toBeDefined();
-    // dc 必须有：攻击时即目标护甲，缺了模型会以为可以不填
-    expect(attack && 'dc' in attack ? attack.dc : undefined).toBeTypeOf('number');
+    // P0-13：攻击必须给 defender（挨打者），且**不能**再教 dc（目标值由服务端取目标 AC）
+    expect(attack && 'defender' in attack ? attack.defender : undefined).toBeTypeOf('string');
+    expect(attack && 'dc' in attack ? attack.dc : undefined).toBeUndefined();
   });
 
   it('示例不教 op:"attack" 这种不存在的写法，但要明说没有它', () => {
@@ -81,6 +82,31 @@ describe('FEW_SHOT_EXAMPLES 自检', () => {
         expect(['normal', 'hard', 'extreme']).toContain(c.difficulty);
       }
     }
+  });
+});
+
+/**
+ * P0-13 提示词内容守卫。
+ *
+ * 提示词的效果**无法测正确性**（只能看线上模型行为），但**内容必须可断言** ✓。
+ * 两个方向都要断言（只测一个方向 = 假绿）：
+ * 1. **加了** `defender`（告诉 LLM 怎么写）；
+ * 2. **删了**教 dc 的三处（`dc 填目标护甲` / `dc 填怪物 AC` / `dc 填目标 PC 的 AC`）——
+ *    **后者才是让 LLM 不再填 dc 的那一半** ✓（加了 defender 不等于删了旧教法）。
+ */
+describe('P0-13 META_INSTRUCTION 内容守卫（两个方向）', () => {
+  it('含 defender（攻击要写挨打者）', () => {
+    expect(META_INSTRUCTION).toContain('defender');
+  });
+
+  it('不再教「dc 填目标护甲 / dc 填怪物 AC / dc 填目标 PC 的 AC」这三处', () => {
+    for (const bad of ['dc 填目标护甲', 'dc 填怪物 AC', 'dc 填目标 PC 的 AC']) {
+      expect(META_INSTRUCTION, `提示词仍在教「${bad}」⇒ LLM 会继续填 dc`).not.toContain(bad);
+    }
+  });
+
+  it('仍保留「同一轮最多 N 条指令」（同文件既有的另一条不变式，别被这次改动带红）', () => {
+    expect(META_INSTRUCTION).toContain('最多 ' + MAX_CHECKS_PER_TURN + ' 条指令');
   });
 });
 

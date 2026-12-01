@@ -1,0 +1,20 @@
+{
+  "id": "sildar",
+  "name": "西尔达·哈尔温特",
+  "cr": "1",
+  "ac": 16,
+  "hpExpr": "5d8+5",
+  "attackBonus": 3,
+  "damageExpr": "1d8+1",
+  "damageType": "slashing",
+  "speedFt": 30,
+  "attacksPerTurn": 2,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 0,
+  "notes": "多重攻击：两次近战攻击；长剑 +3 1d8+1 斩击。重弩 +2 1d10 穿刺（100/400 尺）——远程加值与伤害式都与卡上的近战不同，引擎只有一个 attackBonus/damageExpr，登记 ranged 会让远程打出错误的数值，故未写入、由 KP 手动掷。格挡（反应）：被近战命中且能看见攻击者、手持近战武器时，掷 1d6 加到 AC。豁免 STR+3 CON+3；察觉 +2。鸦爪巢穴 6 区以 NPC 出现（1 HP）。",
+  "source": "LMoP 附录 B / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "type": "humanoid",
+  "saveBonus": { "str": 3, "dex": 0, "con": 3, "int": 0, "wis": 0, "cha": 0 }
+}

@@ -1,12 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { COVER_KINDS, COVER_LABELS, type BattleMapState } from '@behindveil/shared';
+import {
+  COVER_KINDS,
+  COVER_LABELS,
+  castAllowsDowned,
+  castTargetSideOf,
+  type BattleMapState,
+  type CastTargetSide,
+  type Spell,
+} from '@behindveil/shared';
 import {
   attackCandidates,
+  castCandidates,
+  castCounts,
   cellFromPoint,
   cellStyle,
   COVER_OPTIONS,
   distanceList,
   formatAttackResult,
+  attackRejectMessage,
   gridBackground,
   isDifficultCell,
   mapImageUrl,
@@ -312,6 +323,185 @@ describe('attackCandidates', () => {
   });
 });
 
+/**
+ * 施法候选（M25 / P1-6）。
+ *
+ * 专用夹具（**不动 FIGHT**，避免扰动攻击候选那几条「只列敌对且未倒下」的回归钉）：
+ * 有意放了**倒下的队友**与**倒下的敌人**——正是这次要修的两个盲区。
+ */
+describe('castCandidates', () => {
+  const CAST_MAP: BattleMapState = {
+    ...FIGHT,
+    grid: { cols: 12, rows: 8, ftPerCell: 5 },
+    tokens: [
+      { id: 'pc:m1', cell: { col: 0, row: 0 }, size: 1, speedFt: 30, movedFt: 0 },
+      { id: 'pc:m2', cell: { col: 1, row: 0 }, size: 1, speedFt: 30, movedFt: 0 },
+      { id: 'pc:down', cell: { col: 2, row: 0 }, size: 1, speedFt: 0, movedFt: 0 },
+      { id: 'mon:near', cell: { col: 1, row: 1 }, size: 1, speedFt: 30, movedFt: 0 },
+      { id: 'mon:down', cell: { col: 2, row: 1 }, size: 1, speedFt: 0, movedFt: 0 },
+      { id: 'mon:far', cell: { col: 4, row: 0 }, size: 1, speedFt: 30, movedFt: 0 },
+    ],
+  };
+  const CAST_BOARD = {
+    pcs: {
+      m1: { sheet: { playerName: '阿尔德里克', hp: { current: 20, max: 28 } } },
+      m2: { sheet: { playerName: '莉亚', hp: { current: 9, max: 9 } } },
+      down: { sheet: { playerName: '倒地的希尔达', hp: { current: 0, max: 12 } } },
+    },
+    monsters: {
+      near: { name: '近处地精', hp: { current: 7, max: 7 } },
+      down: { name: '倒地地精', hp: { current: 0, max: 7 } },
+      far: { name: '远处地精', hp: { current: 7, max: 7 } },
+    },
+  };
+  const VIEWS = tokenViews(CAST_MAP, CAST_BOARD, 'm1');
+
+  it('盟友侧：**包含施法者自己**与倒下的队友（祝福术对自己、疗伤术救倒地的人）', () => {
+    const ids = castCandidates(VIEWS, 'pc:m1', {
+      side: 'ally',
+      allowDowned: true,
+    }).map((c) => c.id);
+    expect(ids).toEqual(['pc:m1', 'pc:m2', 'pc:down']);
+    // 敌人一个都不在里面
+    expect(ids).not.toContain('mon:near');
+  });
+
+  it('盟友侧 + 不允许倒下（enemy 语义的反面）：排除倒地队友', () => {
+    const ids = castCandidates(VIEWS, 'pc:m1', {
+      side: 'ally',
+      allowDowned: false,
+    }).map((c) => c.id);
+    expect(ids).toEqual(['pc:m1', 'pc:m2']);
+  });
+
+  it('敌对侧：**与攻击候选同口径**——只列敌人、不列倒下的敌人', () => {
+    const list = castCandidates(VIEWS, 'pc:m1', { side: 'enemy', allowDowned: false });
+    expect(list.map((c) => c.id)).toEqual(['mon:near', 'mon:far']);
+    // 与 attackCandidates 完全一致（同一套距离/档位/排序）
+    expect(list).toEqual(attackCandidates(VIEWS, 'pc:m1'));
+  });
+
+  it('敌对侧 + 允许倒下（活化死尸：尸体 = 倒下的棋子）', () => {
+    const ids = castCandidates(VIEWS, 'pc:m1', {
+      side: 'enemy',
+      allowDowned: true,
+    }).map((c) => c.id);
+    // 近处地精(0,0→1,1)=10 尺、倒地地精(0,0→2,1)=10 尺、远处地精=20 尺
+    // 同距离按名字：倒地地精（倒）vs 近处地精（近）——按 zh-Hans-CN 排
+    expect(ids).toContain('mon:down');
+    expect(ids).toHaveLength(3);
+    expect(ids).toContain('mon:near');
+    expect(ids).toContain('mon:far');
+  });
+
+  it('自己倒下时不进盟友名单（倒地下无法施法）', () => {
+    const ids = castCandidates(VIEWS, 'pc:down', { side: 'ally', allowDowned: true }).map(
+      (c) => c.id,
+    );
+    expect(ids).not.toContain('pc:down');
+    // 从倒地者所在格 (2,0) 看：莉亚 (1,0)=10 尺在前、阿尔德里克 (0,0)=20 尺在后
+    expect(ids).toEqual(['pc:m2', 'pc:m1']);
+  });
+
+  it('距离与档位口径同 attackCandidates（ftPerCell 可覆盖）', () => {
+    const list = castCandidates(VIEWS, 'pc:m1', {
+      side: 'enemy',
+      allowDowned: true,
+      ftPerCell: 10,
+    });
+    expect(list.map((c) => c.band)).toEqual(['近身', '中距', '远距离']);
+  });
+
+  it('未知施法者返回空（不瞎猜）', () => {
+    expect(castCandidates(VIEWS, 'pc:nobody', { side: 'ally', allowDowned: true })).toEqual([]);
+  });
+
+  it('castCounts：只说数量（同阵营**不含自己**、敌人含倒地与存活两个数）', () => {
+    expect(castCounts(VIEWS, 'pc:m1')).toEqual({ allyTotal: 2, enemyTotal: 3, enemyAlive: 2 });
+    expect(castCounts(VIEWS, 'pc:nobody')).toEqual({
+      allyTotal: 0,
+      enemyTotal: 0,
+      enemyAlive: 0,
+    });
+  });
+
+  /**
+   * 6 条**抽取噪声的覆盖**在界面上的**候选列表**（M25 / P1-6）。
+   *
+   * 为什么这组必须存在：界面**没有别的办法指定目标**（不能手输令牌 id、不能点棋子当
+   * 目标），所以「没列出来」= 「施不了」——判错一侧就是把法术拦死。
+   * 这里按面板的**同一个调用**（`castTargetSideOf` → `castCandidates`）算候选，
+   * 逐条钉住「该选到的令牌在列表里、不该选到的不在」。
+   *
+   * 覆盖表里那 6 条法术里，`seeming` / `awaken` / `maze` 不在牧师/战士的职业法术表上
+   * （分别是吟游诗人/法师、吟游诗人/德鲁伊、法师的法术），沙盒里没有这两种施法者，
+   * 所以它们只有这一层的钉子；其余三条另有真实 UI 走查。
+   */
+  describe('覆盖表的 6 条：候选侧与规则一致', () => {
+    /** 只填判据用得到的字段的最小法术（其余字段与数据形状同构，避免测试自己造规则） */
+    const spellLike = (over: Partial<Spell> & { id: string }): Spell => {
+      const base: Spell = {
+        id: over.id,
+        name: over.id,
+        enName: over.id,
+        level: 1,
+        school: '防护',
+        classes: ['cleric'],
+        castingTime: { kind: 'action', text: '动作' },
+        range: { kind: 'ranged', ft: 60, text: '60尺' },
+        components: { v: true, s: true, m: false },
+        duration: { concentration: false, text: '立即' },
+        ritual: false,
+        resolution: 'save',
+        reviewed: true,
+      };
+      return { ...base, ...over };
+    };
+
+    const sideOf = (id: string): CastTargetSide =>
+      castTargetSideOf(spellLike({ id, resolution: 'save', targeting: 'creature' }));
+
+    it('sanctuary / seeming / calm-emotions → 盟友侧（含自己，不含敌人）', () => {
+      for (const id of ['sanctuary', 'seeming', 'calm-emotions']) {
+        expect(sideOf(id)).toBe('ally');
+        const ids = castCandidates(VIEWS, 'pc:m1', {
+          side: 'ally',
+          allowDowned: castAllowsDowned(spellLike({ id })),
+        }).map((c) => c.id);
+        expect(ids).toContain('pc:m1'); // 自己
+        expect(ids).toContain('pc:m2');
+        expect(ids).not.toContain('mon:near');
+        expect(ids).not.toContain('mon:far');
+      }
+    });
+
+    it('maze / awaken → 敌对侧（列得到敌人、列不到队友）', () => {
+      for (const id of ['maze', 'awaken']) {
+        expect(sideOf(id)).toBe('enemy');
+        const ids = castCandidates(VIEWS, 'pc:m1', {
+          side: 'enemy',
+          allowDowned: castAllowsDowned(spellLike({ id })),
+        }).map((c) => c.id);
+        expect(ids).toContain('mon:near');
+        expect(ids).not.toContain('pc:m2');
+        expect(ids).not.toContain('mon:down'); // 这两条不允许选尸体
+      }
+    });
+
+    it('animate-dead → 敌对侧 + **允许倒下的**（尸体 = 倒下的棋子）', () => {
+      const animate = spellLike({ id: 'animate-dead' });
+      expect(castTargetSideOf(animate)).toBe('enemy');
+      const ids = castCandidates(VIEWS, 'pc:m1', {
+        side: 'enemy',
+        allowDowned: castAllowsDowned(animate),
+      }).map((c) => c.id);
+      expect(ids).toContain('mon:down'); // 这条**要**尸体
+      expect(ids).toContain('mon:near');
+      expect(ids).not.toContain('pc:m2');
+    });
+  });
+});
+
 describe('formatAttackResult', () => {
   it('未命中：伤害按 0 显示', () => {
     expect(
@@ -356,6 +546,30 @@ describe('formatAttackResult', () => {
   it('根本没有回包（null/undefined）：不崩，给可读提示', () => {
     expect(formatAttackResult(null)).toBe('攻击未返回结果');
     expect(formatAttackResult(undefined)).toBe('攻击未返回结果');
+  });
+});
+
+describe('attackRejectMessage（P3-④：被拒时要指向正确入口）', () => {
+  const REJECT = '本回合的动作已经用过了';
+
+  it('动作已用 + 有可攻击目标 ⇒ 追加「攻击请用右侧「攻击」面板」并说明是标准动作', () => {
+    const msg = attackRejectMessage(REJECT, { hasAttackTargets: true });
+    expect(msg).toContain(REJECT);
+    expect(msg).toContain('攻击请用右侧「攻击」面板');
+    expect(msg).toContain('标准动作');
+  });
+
+  it('没有可攻击目标时原样返回（不硬塞一句用不上的指路）', () => {
+    expect(attackRejectMessage(REJECT, { hasAttackTargets: false })).toBe(REJECT);
+  });
+
+  it('不是「动作已用」的其它拒绝一律原样返回', () => {
+    expect(attackRejectMessage('目标不在攻击范围', { hasAttackTargets: true })).toBe(
+      '目标不在攻击范围',
+    );
+    expect(attackRejectMessage('全掩体不可被直接瞄准', { hasAttackTargets: true })).toBe(
+      '全掩体不可被直接瞄准',
+    );
   });
 });
 

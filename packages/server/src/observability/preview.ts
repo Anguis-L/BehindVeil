@@ -1,6 +1,6 @@
 import type { CharacterCardV3 } from '@behindveil/shared';
 import type { DataLayout } from '../adapters/storage/layout.js';
-import { loadWorldBook } from '../domain/worldbook/validate.js';
+import { readEffectiveWorldBook } from '../domain/worldbook/store.js';
 import {
   DEFAULT_VECTOR_RECALL_K,
   DEFAULT_VECTOR_RECALL_THRESHOLD,
@@ -9,6 +9,7 @@ import {
 } from '../domain/worldbook/recall.js';
 import { scanTextOf } from '../pipeline/stages.js';
 import { readStateBoard } from '../domain/stateboard/board.js';
+import { pcRosterText } from '../domain/stateboard/roster.js';
 import { readMessagesUpTo } from '../domain/session/messages.js';
 import { readSession } from '../domain/session/sessions.js';
 import { loadModule } from '../domain/module/library.js';
@@ -23,10 +24,12 @@ import type { PipelineInput, PipelineTrace } from '../pipeline/types.js';
  * KP prompt 预览（T-M2-05，FR-13 / TDD §9）：以当前落盘状态组装 PipelineInput 并跑
  * 完整管线，返回全阶段 trace（kp:promptPreview 事件承载，host only）。
  *
- * 输入源：session/messages 取自仓库，世界书取房间级手编文件（D-08，载入校验），
- * 状态板经状态板仓库读取（T-M5-06 board.ts，缺失/损坏空板兜底）；KP 卡取会话所装
- * 模组的 KP 卡（S1 人格与规则书速查的真实来源；模组装载失败才回退内置默认卡）；
- * pcRoster 桩空串（PC 名册块随 T-M5-10 评估，PC 数值已由 S2 状态块承载）。
+ * 输入源：session/messages 取自仓库；世界书取「房间层 ∪ 模组层」合并视图
+ * （`readEffectiveWorldBook`，模组层只读——2026-10-31 修复：此前只读房间层，
+ * 模组自带世界书一条也进不了 prompt）；状态板经状态板仓库读取（T-M5-06 board.ts，
+ * 缺失/损坏空板兜底）；KP 卡取会话所装模组的 KP 卡（S1 人格与规则书速查的真实来源；
+ * 模组装载失败才回退内置默认卡）；pcRoster 由状态板现生成（`pcRosterText`，
+ * 给 KP 两种可填的 target 标识：memberId 与 playerName）。
  */
 
 /** M2 内置默认 KP 卡：卡库/模组系统（M5）落地前的人格兜底，规则书默认 COC7 */
@@ -72,7 +75,9 @@ export async function buildPreviewTrace(
 
   const messages = await readMessagesUpTo(layout, roomId, sessionId, opts.seq);
   const stateBoard = await readStateBoard(layout, roomId, sessionId);
-  const { book } = await loadWorldBook(layout, roomId);
+  // 世界书 = 房间层 ∪ 模组层（2026-10-31 修复）：此前只读房间级文件，模组自带世界书
+  // 从不进 prompt（LMoP 33 条实测 S3 `entryCount: 0`）。合并口径见 store.ts。
+  const { book } = await readEffectiveWorldBook(layout, roomId, session.moduleRef);
 
   // M14 叙事引导（T-M14-03）：开关与卡内容双条件，返回 undefined 即不注入（S1.5 整段跳过）。
   // 停滞检测（T-M14-08）只看玩家最近几条 IC 发言；判定停滞时 S1.5 注入「本轮必须主动推进」
@@ -114,7 +119,10 @@ export async function buildPreviewTrace(
       messages,
       stateBoard,
       worldBook: book,
-      pcRoster: '',
+      // PC 名册（2026-10-31 修复）：此前硬编码空串，KP 不知道 `pc:<标识>` 该填什么，
+      // 实测开团后用玩家昵称当 target → 全部 E-AI-01 打回。名册给出 memberId 与
+      // playerName 两种可填标识，见 roster.ts 的 pcRosterText。
+      pcRoster: pcRosterText(stateBoard),
       synopsis: session.synopsis,
       ...(vectorRecall ? { vectorRecall } : {}),
       // M14 叙事引导（T-M14-03）：开关关 / 卡无 narrative 时为 undefined → S1.5 整段跳过，

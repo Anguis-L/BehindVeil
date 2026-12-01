@@ -1,0 +1,28 @@
+{
+  "id": "doppelganger",
+  "name": "变形怪",
+  "cr": "3",
+  "ac": 14,
+  "hpExpr": "8d8+16",
+  "attackBonus": 6,
+  "damageExpr": "1d6+4",
+  "damageType": "bludgeoning",
+  "speedFt": 30,
+  "attacksPerTurn": 2,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 4,
+  "notes": "多重攻击：两次挥击 +6 各 1d6+4 钝击。变形者：用动作变成见过的任何小型或中型类人。伏击者：首轮对被突袭的目标攻击有优势。突袭攻击：突袭且首轮命中 +3d6。读心：60 尺表层思想（可穿透障碍），期间洞悉/欺瞒/威吓/说服有优势。状态免疫魅惑；欺瞒 +6 洞悉 +3；黑暗视觉 60。维莉丝（鸦爪堡 14 区）、瓦拉克（潮音洞穴 18 区）。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "type": "monstrosity",
+  "saveBonus": {
+    "str": 0,
+    "dex": 4,
+    "con": 2,
+    "int": 0,
+    "wis": 1,
+    "cha": 2
+  },
+  "conditionImmunities": ["charmed"]
+}

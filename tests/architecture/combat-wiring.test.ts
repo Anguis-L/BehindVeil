@@ -66,19 +66,26 @@ const REQUIRED_CONSUMERS: Record<string, readonly string[]> = {
     'packages/server/src/domain/combat/resolve-attack.ts',
     'packages/server/src/gateway/socket.ts',
   ],
+  // M25 / P1-1：怪物特殊动作（吐息/凝视/眼波/生命汲取）也走这一套——
+  // 「成功豁免减半之后再套抗性」的顺序只能有一处实现
   applyDamageRules: [
     'packages/server/src/domain/combat/resolve-attack.ts',
+    'packages/server/src/domain/combat/special-actions.ts',
     'packages/server/src/gateway/socket.ts',
   ],
+  // M25 / P1-1：特殊动作的豁免要看目标当前状态（力竭改修正；麻痹等自动失败）
   conditionsOf: [
+    'packages/server/src/domain/combat/special-actions.ts',
     'packages/server/src/domain/combat/tactics.ts',
     'packages/server/src/gateway/socket.ts',
   ],
   spendTokenAction: ['packages/server/src/gateway/socket.ts'],
   spendTokenReaction: ['packages/server/src/gateway/socket.ts'],
   // M24：法术豁免也走 resolveSave（掩体敏捷加值/力竭/自动失败复用同一套引擎）
+  // M25 / P1-1：怪物特殊动作的豁免（毒息区域、凝视单体、生命汲取 rider）同样走它
   resolveSave: [
     'packages/server/src/domain/combat/cast.ts',
+    'packages/server/src/domain/combat/special-actions.ts',
     'packages/server/src/gateway/socket.ts',
   ],
   weaponOf: ['packages/server/src/gateway/socket.ts'],
@@ -90,8 +97,13 @@ const REQUIRED_CONSUMERS: Record<string, readonly string[]> = {
     'packages/server/src/domain/combat/assessment.ts',
     'packages/server/src/gateway/socket.ts',
   ],
+  // M25 / P1-1：`kind:'attack'` 的特殊动作（生命汲取）要按目标 AC 拼攻击骰——
+  // 这是全仓第 3 处消费点，也只有这一处（save/rays 家族不需要 AC）
+  // P0-13 追加第 4 处：AI 指令的攻击检定也取目标 AC（`executor.ts` 的 attack 分支）
   armorClassOf: [
+    'packages/server/src/domain/ai-directive/executor.ts',
     'packages/server/src/domain/combat/assessment.ts',
+    'packages/server/src/domain/combat/special-actions.ts',
     'packages/server/src/gateway/socket.ts',
   ],
 };

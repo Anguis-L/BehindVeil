@@ -1237,6 +1237,152 @@ paths:
         '500':
           $ref: '#/components/responses/Internal'
 
+  /rooms/{roomId}/pcs/{memberId}/level-up:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - name: memberId
+        in: path
+        required: true
+        description: 成员 ID（进房 ack 返回）
+        schema:
+          type: string
+    post:
+      operationId: levelUpPc
+      tags: [房间]
+      summary: 升级（把等级真的加上去）
+      description: |
+        **M25 / P0-2。** 在此之前 `Dnd5eSheet.level` 在全仓**只读**——XP 结算只加 `xp`
+        不改 `level`，而 LMoP 是**按幕升级**的模组（第一幕末升 2 级、进潮音洞穴前 4 级、
+        结束 5 级），世界书与 KP 卡都写着「升至 2 级」，却**没有任何代码能把卡升上去**：
+        玩家会一直停在 1 级，后面所有战斗数值全部失衡。
+
+        **服务端算全部数值，客户端只能传「升到几级」：**
+
+        - `level` +1、`proficiencyBonus` 按 5e 2024 公式重算（`2 + floor((level-1)/4)`）
+        - `hp.max` 与 `hp.current` 同加 `max(1, 固定值 + 体质调整值）`（升级即回血）
+        - 施法职业用 `slotResourcesFrom` **重建**法术位条目（余额回满）；
+          非施法职业与「法术位表未装载」都不动 `resources`
+        - 若该 PC 已有 `hitDice`，顺手 `total` +1（每级一颗），**不碰 `used`**
+        - **升级不要求 XP 达标**——LMoP 是按幕升级（原文硬性口径见 KP 卡 `description`）
+
+        **拒绝**：跳级 / 降级 / 原地 / 超 20 / 满级 / 非 5e 卡 / 无 `classId`
+        （后两者给可读原因，**不猜生命骰**）。未开团 → `E-ROOM-01`。
+      x-status: implemented
+      x-milestone: M25
+      x-source: M25 / P0-2
+      security:
+        - adminToken: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                toLevel:
+                  type: integer
+                  minimum: 1
+                  maximum: 20
+                  description: 目标等级；缺省 = 当前 +1
+              description: '**不接受任何数值**（HP / 熟练 / 法术位全部服务端算）'
+      responses:
+        '200':
+          description: 升级成功（返回升级前后的可读摘要）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LevelUpResult'
+        '400':
+          description: |
+            不合法或不能升级：`E-RULE-01`（跳级/降级/无 classId/非 5e 卡/缺职业数据）、
+            `E-ROOM-01`（未开团 / 状态板上找不到该角色）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: '状态板版本冲突（`E-ST-01`）'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /rooms/{roomId}/pcs/{memberId}/sync-to-board:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - name: memberId
+        in: path
+        required: true
+        description: 成员 ID（进房 ack 返回）
+        schema:
+          type: string
+    post:
+      operationId: syncPcToBoard
+      tags: [房间]
+      summary: 把名册里的角色卡同步进当前状态板（中途加入的逃生门）
+      description: |
+        **M25 / P0-7 的 C 部分。**
+
+        数据流上「声明」是**开团前准备态**：`PUT /rooms/{roomId}/pcs/{memberId}` 只写
+        `roster.json`，状态板由 `createSession` **一次性装配**。于是**开团后再绑定角色不会进板**——
+        而 `gateway/http/dnd2024.ts` 又专门为「会话开始后才声明的角色只进名册」写了 roster 回退
+        （注释写着「否则『中途加入的玩家』永远拿不到战斗辅助」），说明平台**承认这个场景是正当的**，
+        只是那张卡进不了板、也没有提示。
+
+        本端点就是那个缺失的入口：把名册里的角色卡按**与开团一致的装配口径**写进状态板
+        （`sheet` + 按 `classId`/`level` 铺法术位），并在状态板上追加一条
+        `【名册同步】Host 把名册里的角色「X」同步进当前会话` 的**事实**（持久化、看板可见、随 S2 进 prompt）。
+
+        **已在板上 → 409 拒绝。** 理由：名册里只有那张卡、**没有任何会话态**
+        （当前 HP、已消耗法术位、状态、生命骰池、上次长休），覆盖是**不可逆的静默损失**；
+        而本端点的真实场景恰好是「板上还没有这个人」。**改数值请用状态板；要换卡请重开团。**
+
+        - 未开团 → 400（声明的角色会在开团时自动进板，无需同步）
+        - 该成员还没声明角色 → 404
+        - 状态板里已有这个角色 → 409
+        - COC7 卡 / 5e 但无 `classId` → **不铺法术位**（不猜职业）
+        - `facts` 已满（`FACTS_MAX_ENTRIES`）→ 同步照常成功，但**不越上限**
+      x-status: implemented
+      x-milestone: M25
+      x-source: M25 / P0-7
+      security:
+        - adminToken: []
+      responses:
+        '200':
+          description: 已同步进状态板
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPcToBoardResult'
+        '400':
+          description: '未开团（`E-ROOM-01`）'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 房间不存在 / 该成员还没有声明的角色
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+        '409':
+          description: '状态板里已经有这个角色（`E-ROOM-01`）或版本冲突（`E-ST-01`）'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppError'
+        '500':
+          $ref: '#/components/responses/Internal'
+
   /rooms/{roomId}/host-transfer:
     parameters:
       - $ref: '#/components/parameters/RoomId'
@@ -2378,16 +2524,38 @@ paths:
     get:
       operationId: listMonsterCards
       tags: [怪物卡]
-      summary: 列出怪物卡库
+      summary: 列出怪物卡库（有效视图）
       description: |
-        `data/monster-cards/<id>.json` 下的全部怪物卡（建卡用的**模板**，与状态板里的
-        实例分开）。按名称本地化排序；坏卡自动跳过，不会因一张坏卡让整个列表失败。
-        卡库目录不存在时返回空数组（不是 404）。
+        怪物卡是建卡用的**模板**（与状态板里的实例分开）。
+
+        **M25 / P2-5 起是「有效视图」**：全局卡库 `data/monster-cards/<id>.json`
+        **∪ 所有已装载模组的 `monster-cards/` 目录**，口径与模组世界书一致
+        （`readEffectiveWorldBook`）——**同 `cardId` 时全局层赢**（全局层是本地的、
+        更具体的覆盖），多个模组撞同一 id 时按 **`moduleId` 字典序**取靠前者。
+
+        **为什么缺省返回全部模组而不是只返回当前会话的**：运行期卡库不在版本库里，
+        模组不自带卡时卡库就是空的；若缺省只返回全局，**Host 在全新部署里会看到空列表**，
+        而那次失败**没有任何报错**。让缺省路径就正确，比要求调用方记得传参数可靠
+        （代价：装多个模组时列表会变长——**可用**的代价，不是坏掉的代价）。
+
+        - `?moduleRef=<id>` 只做**收窄**（全局 ∪ 该模组），给「只想看本模组」的界面用
+        - `POST /rooms/{roomId}/monsters` 走**同一个解析函数**，所以
+          **「列表里看得见的，一定放得下」**（不依赖跨层参数）
+        - 按名称本地化排序；坏卡 / 模组目录缺失 / 单张 schema 不过 → **跳过不抛**
+        - 卡库目录不存在时返回空数组（不是 404）
       x-status: implemented
-      x-milestone: M15
-      x-source: packages/server/src/gateway/http/monsters.ts
+      x-milestone: M15（M25 / P2-5 改为有效视图）
+      x-source: packages/server/src/gateway/http/monsters.ts · domain/monster/library.ts
       security:
         - adminToken: []
+      parameters:
+        - name: moduleRef
+          in: query
+          required: false
+          description: |
+            收窄到某个模组（`manifest.id`）。不传 = 全局 ∪ 所有已装载模组。
+          schema:
+            type: string
       responses:
         '200':
           description: 怪物卡数组（按名称排序）
@@ -3640,17 +3808,68 @@ components:
               proficientSkills: [察觉]
               proficientSaves: [dex, int]
 
+    SpellSlotResource:
+      type: object
+      description: |
+        一格资源的余额（M16 起用于法术位，M24/M25 后也用于物品每日次数）。
+        **数值以状态板为准**，恢复时机由 `resetOn` 表达——但**服务端不做任何自动重置**，
+        重置发生在 Host 显式触发的事件里（`combat:short-rest` / `combat:long-rest`）。
+      properties:
+        name:
+          type: string
+          maxLength: 40
+          examples: ['一环法术位']
+        current:
+          type: integer
+          minimum: 0
+        max:
+          type: integer
+          minimum: 0
+        resetOn:
+          type: string
+          enum: [none, short_rest, long_rest]
+          description: '`none` = 永不自动重置；短休/长休时由休息结算回满'
+      required: [name, current, max]
+
     StateBoardPc:
       type: object
+      description: |
+        一个 PC 的会话态（`StateBoard.pcs[memberId]`）。
+
+        ⚠️ **同键条目是「整体覆盖」语义**：写路径给 `pcs` 传一条时，缺省的字段会被丢掉
+        （不是深合并）。这正是「`hitDice` / `lastLongRestAt` 必须从现有条目展开后回写」的原因。
       properties:
         sheet:
           $ref: '#/components/schemas/PCSheet'
         conditions:
           type: array
           description: 状态标记
+          items: { type: string }
+          examples: [['昏迷']]
+        resources:
+          type: array
+          description: '资源余额（法术位、回气次数…）。M25 起开团时按职业铺好法术位'
           items:
-            type: string
-          examples: [['疯狂(临时)', '重伤']]
+            $ref: '#/components/schemas/SpellSlotResource'
+        hitDice:
+          type: object
+          description: '生命骰池（M25 / P0-1）。会话态，短休花用、长休恢复一半'
+          properties:
+            total: { type: integer, minimum: 0, maximum: 20 }
+            used: { type: integer, minimum: 0, maximum: 20 }
+          required: [total, used]
+        lastLongRestAt:
+          type: string
+          description: |
+            ISO8601。长休时间戳（M25 / P0-1）——「24 小时内只能受益一次长休」
+            靠比较它拒绝，**不做任何定时推进**（ADR-3-06 禁定时器）。
+        hpMaxReduction:
+          type: integer
+          minimum: 0
+          description: |
+            生命值上限的削减量（M25 / P1-1 怨灵生命汲取）。原文
+            `This reduction lasts until the target finishes a long rest`——
+            **长休清零、短休不清**。
       required: [sheet, conditions]
 
     StateBoardScene:
@@ -3912,6 +4131,123 @@ components:
           type: string
           description: source=card 时的卡库文件名
       required: [memberId, sheet, source]
+
+    # ---- M25：升级写路径 / 名册同步进板（2026-10-31 回写）----
+
+    LevelUpResult:
+      type: object
+      description: |
+        `POST /rooms/{roomId}/pcs/{memberId}/level-up` 的成功响应。
+        **数值全部由服务端算**，本结构只是**升级前后对照**，供 UI 显示与 KP 播报。
+      properties:
+        ok:
+          type: boolean
+        memberId:
+          type: string
+        classId:
+          type: string
+          description: 该 PC 的职业（升级数值的来源）
+        fromLevel:
+          type: integer
+        toLevel:
+          type: integer
+        pb:
+          type: object
+          description: 熟练加值前后对照（未跨越台阶时两者相同）
+          properties:
+            from: { type: integer }
+            to: { type: integer }
+          required: [from, to]
+        hp:
+          type: object
+          description: 生命值上限变化；`gained` 同时加到了 `current`（升级即回血）
+          properties:
+            maxFrom: { type: integer }
+            maxTo: { type: integer }
+            current: { type: integer }
+            gained: { type: integer }
+          required: [maxFrom, maxTo, current, gained]
+        slots:
+          type: array
+          description: 重建后的法术位（非施法职业为空数组）
+          items:
+            $ref: '#/components/schemas/SpellSlotResource'
+        slotsRebuilt:
+          type: boolean
+          description: 是否重建了法术位（施法职业且法术位表已装载才为 true）
+        features:
+          type: array
+          description: 该等级获得的特性名（中文）
+          items: { type: string }
+        summary:
+          type: string
+          description: |
+            人读摘要，如「升到 2 级：HP 10→17，熟练 +2→+2，一环法术位 3/3，新特性：引导神力」
+      required: [ok, memberId, fromLevel, toLevel]
+      examples:
+        - ok: true
+          memberId: m_alice
+          classId: cleric
+          fromLevel: 1
+          toLevel: 2
+          pb: { from: 2, to: 2 }
+          hp: { maxFrom: 10, maxTo: 17, current: 11, gained: 7 }
+          slots:
+            - name: 一环法术位
+              current: 3
+              max: 3
+              resetOn: long_rest
+          slotsRebuilt: true
+          features: [引导神力]
+          summary: '升到 2 级：HP 10→17，熟练 +2→+2，一环法术位 3/3，新特性：引导神力'
+
+    SyncPcToBoardResult:
+      type: object
+      description: |
+        `POST /rooms/{roomId}/pcs/{memberId}/sync-to-board` 的成功响应。
+      properties:
+        ok:
+          type: boolean
+        memberId:
+          type: string
+        playerName:
+          type: string
+        resources:
+          type: array
+          description: 按开团口径铺好的法术位（COC7 / 5e 无 classId 时为空数组）
+          items:
+            $ref: '#/components/schemas/SpellSlotResource'
+        audit:
+          type: object
+          description: |
+            落板审计：状态板上追加了一条事实（持久化、看板可见、随 S2 进 prompt）。
+            从 REST 侧**无法**向消息流 append（`seq` 归网关串行队列，自算会撞号、
+            破坏 append-only 不变式），所以这里是该约束下最强的可行审计。
+          properties:
+            appended:
+              type: boolean
+              description: 是否真的追加了（`facts` 已满时为 false）
+            text:
+              type: string
+              description: 事实全文（`【名册同步】Host 把名册里的角色「X」同步进当前会话`）
+          required: [appended, text]
+        notice:
+          type: string
+          description: 供 UI 显示的人话摘要，如「已把「布伦娜」同步进当前会话，并按开团口径铺好 1 个环阶的法术位」
+      required: [ok, memberId, playerName]
+      examples:
+        - ok: true
+          memberId: m_alice
+          playerName: 布伦娜·铁砧
+          resources:
+            - name: 一环法术位
+              current: 2
+              max: 2
+              resetOn: long_rest
+          audit:
+            appended: true
+            text: 【名册同步】Host 把名册里的角色「布伦娜·铁砧」同步进当前会话
+          notice: 已把「布伦娜·铁砧」同步进当前会话，并按开团口径铺好 1 个环阶的法术位
 
     # ---- LLM 运行时配置（2026-10-08 可用性改造）----
 

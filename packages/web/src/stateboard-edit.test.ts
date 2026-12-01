@@ -6,6 +6,7 @@ import {
   conditionLabelOf,
   conditionToSubmit,
   conditionsToSubmit,
+  labelAfterIdChange,
   toConditionRow,
 } from './stateboard-edit.js';
 
@@ -165,5 +166,51 @@ describe('conditionLabelOf', () => {
     expect(conditionLabelOf('poisoned')).toBe('中毒');
     expect(conditionLabelOf('exhaustion')).toBe('力竭');
     expect(conditionLabelOf('')).toBe('');
+  });
+});
+
+/**
+ * P2-24：**改「状态 id」必须让标签跟上**。
+ *
+ * 现场：房主把一行的 id 从 `paralyzed` 改成 `blinded`，**标签还写着「麻痹」** ✗ ⇒
+ * 那一行**向全桌展示的名字与引擎实际生效的状态不是同一个** ✗
+ * （引擎读 `id`，全桌看 `label`）——**同一事实两个来源、且能不一致**，本会话反复在杀的病。
+ *
+ * 规则表（完整口径写在 `labelAfterIdChange` 的注释里）：
+ * 选 id → **重置为规范中文名（覆盖手改）**；选自由文本 → **保留**；改标签 → 不动 id。
+ * 「覆盖手改」不丢信息：补充说明有**独立字段 `note`**（`conditionToSubmit` 分开处理 ✓）。
+ */
+describe('labelAfterIdChange（P2-24）', () => {
+  it('① 空标签 + 选 id ⇒ 自动填规范中文名（既有行为，规则表第 1 行的特例）', () => {
+    expect(labelAfterIdChange('blinded', '')).toBe('目盲');
+    expect(labelAfterIdChange('paralyzed', '   '), '只有空白也算空标签').toBe('麻痹');
+  });
+
+  it('② **非空标签 + 改 id ⇒ 标签跟到新 id**（本任务的核心断言：改下拉，展示必须跟着变）', () => {
+    // 现场的原样：标签还写着「麻痹」，id 已经改成 blinded
+    expect(labelAfterIdChange('blinded', '麻痹')).toBe('目盲');
+    // 反向也要成立（blinded → paralyzed）
+    expect(labelAfterIdChange('paralyzed', '目盲')).toBe('麻痹');
+  });
+
+  it('③ 选「自由文本」（id 为空）⇒ **保留**手改文本（切到自由文本正是为了自己写）', () => {
+    expect(labelAfterIdChange('', '我的自定义状态')).toBe('我的自定义状态');
+    expect(labelAfterIdChange('', '')).toBe('');
+  });
+
+  it('④ 兜底：未知 id 不算结构化状态 ⇒ 保留原标签，**不把标签抹成空**', () => {
+    // 空标签的行会在保存时被丢掉（`conditionToSubmit` 既有语义）⇒ 抹空 = 静默丢行 ✗
+    expect(labelAfterIdChange('not-a-real-id' as never, '原样保留')).toBe('原样保留');
+  });
+
+  it('⑤ 覆盖的是**标签**，不是 note —— 补充说明那条通道不受影响', () => {
+    const row = { label: '麻痹', id: 'paralyzed', note: '食尸鬼爪击（DC 10）' };
+    const next = {
+      ...row,
+      id: 'blinded' as const,
+      label: labelAfterIdChange('blinded', row.label),
+    };
+    expect(next.label).toBe('目盲');
+    expect(next.note, '备注必须原地不动').toBe('食尸鬼爪击（DC 10）');
   });
 });

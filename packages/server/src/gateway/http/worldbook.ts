@@ -1,4 +1,5 @@
 import { WorldBookSchema, type WorldBook } from '@behindveil/shared';
+import { makeRequireAdmin } from './admin-gate.js';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import type { DataLayout } from '../../adapters/storage/layout.js';
@@ -22,13 +23,6 @@ const PutWorldBookSchema = z.object({
   entries: WorldBookSchema.shape.entries,
 });
 
-interface ReplySender {
-  send(payload: unknown): unknown;
-}
-interface ReplyLike {
-  code(statusCode: number): ReplySender;
-}
-
 export interface WorldBookRouteDeps {
   layout: DataLayout;
   adminToken: string | undefined;
@@ -43,16 +37,7 @@ export interface WorldBookResponse {
 export function registerWorldBookRoutes(app: FastifyInstance, deps: WorldBookRouteDeps): void {
   const { layout, adminToken } = deps;
 
-  const requireAdmin = async (
-    req: { headers: Record<string, unknown> },
-    reply: ReplyLike,
-  ): Promise<unknown> => {
-    if (adminToken === undefined) return undefined;
-    if (req.headers['x-admin-token'] !== adminToken) {
-      return reply.code(401).send({ code: 'E-ROOM-01', message: '管理面需要 X-Admin-Token 令牌' });
-    }
-    return undefined;
-  };
+  const requireAdmin = makeRequireAdmin(adminToken);
 
   app.get(
     '/rooms/:roomId/worldbook',

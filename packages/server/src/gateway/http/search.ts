@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { makeRequireAdmin } from './admin-gate.js';
 import { GlobalIndex, type GlobalIndexEntry } from '../../observability/global-index.js';
 import type { DataLayout } from '../../adapters/storage/layout.js';
 
@@ -20,13 +21,6 @@ export interface SearchRouteDeps {
   adminToken: string | undefined;
 }
 
-interface ReplySender {
-  send(payload: unknown): unknown;
-}
-interface ReplyLike {
-  code(statusCode: number): ReplySender;
-}
-
 export interface SearchResponse {
   query: string;
   hits: GlobalIndexEntry[];
@@ -39,16 +33,7 @@ export function registerSearchRoutes(app: FastifyInstance, deps: SearchRouteDeps
   const { layout, adminToken } = deps;
   const index = new GlobalIndex(layout.globalIndexFile);
 
-  const requireAdmin = async (
-    req: { headers: Record<string, unknown> },
-    reply: ReplyLike,
-  ): Promise<unknown> => {
-    if (adminToken === undefined) return undefined;
-    if (req.headers['x-admin-token'] !== adminToken) {
-      return reply.code(401).send({ code: 'E-ROOM-01', message: '管理面需要 X-Admin-Token 令牌' });
-    }
-    return undefined;
-  };
+  const requireAdmin = makeRequireAdmin(adminToken);
 
   app.get('/search', { preHandler: requireAdmin }, async (req): Promise<SearchResponse> => {
     const query = (req as { query: Record<string, unknown> }).query;

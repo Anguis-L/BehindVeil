@@ -1,6 +1,7 @@
 import {
   DEFAULT_NAT20_RULE,
   type GlobalIndexEntry,
+  type Member,
   type Nat20Rule,
   type PipelineTracePayload,
   type Session,
@@ -13,6 +14,79 @@ import {
  * 抽成 .ts 是为了可测：trace 结构整理、数值/成本格式化、参数校验都不碰 DOM，
  * 组件只负责渲染。数值口径一律来自服务端（指标与 trace 都是服务端下发的）。
  */
+
+// ---- 「在线」候选（M25 / P2-20）：修掉「把持久化名册当在线名单」的层次混用 ----
+//
+// 病史：Host 转让 / 副 Host 两处下拉标着「（在线）」，选项却直接取自 `members`
+// （`members.json` 的**持久化名册**——**离开不删人**）⇒ 离线成员也列在里面，
+// 点了被服务端 400「该成员不在线」，玩家以为系统坏了。
+// 现在候选 = 名册 ∩ **服务端下发的在线集合**；**未知（旧服务端没带该字段）时不假装知道**。
+
+/**
+ * 可接任 Host / 可任副 Host 的候选：玩家、非本人、**且在线的**。
+ *
+ * @param members 持久化名册（`room:sync.members`）
+ * @param meId 我自己（不能转让给自己）
+ * @param onlineMemberIds 服务端下发的在线集合；**`null` = 未知**（旧服务端）
+ *
+ * 未知时**不过滤**（信息不足，宁多勿错杀），但调用方必须同时用
+ * {@link candidateHintOf} 的措辞——**未知时不许出现「在线」字样**。
+ */
+export function candidateMembers(
+  members: readonly Member[],
+  meId: string | null,
+  onlineMemberIds: readonly string[] | null,
+): Member[] {
+  const online = onlineMemberIds === null ? null : new Set(onlineMemberIds);
+  return members.filter(
+    (m) => m.role === 'player' && m.id !== meId && (online === null || online.has(m.id)),
+  );
+}
+
+/**
+ * 空态/占位文案。
+ *
+ * **已知**在线态时说「没有…**的在线**成员」；**未知**时只敢说「没有其他成员…」
+ * ——「不确定就不许写『在线』」是这次修的缺陷的正面表述。
+ *
+ * ⚠️ **空态句要短**（Lead 2026-11-01 裁决）：下拉宽度有限，长句会被截成
+ * 「当前没有其他在线成员可」，**看着像坏了**。完整解释放在下拉下面的提示行里
+ * ——**一个位置只说一件事，长的那个去该去的地方**。
+ */
+export function candidateHintOf(
+  onlineMemberIds: readonly string[] | null,
+  action: 'transfer' | 'cohost',
+  empty: boolean,
+  /** `true` = 下拉**下面那行提示**用的完整句（空间够）；缺省 = 下拉占位用的短句 */
+  long = false,
+): string {
+  const known = onlineMemberIds !== null;
+  const isTransfer = action === 'transfer';
+  if (empty) {
+    if (long) {
+      // 完整句（提示行）：说清**为什么**与**下一步**。
+      // 注意未知分支**一个字都不提「在线」**（不是怕字面，而是**不许对用户断言谁知道在线**；
+      // 「旧服务端没带这个字段」是实现细节，留在代码注释里，不往界面塞）。
+      return known
+        ? isTransfer
+          ? '当前没有其他在线成员可接任——等对方上线后再试'
+          : '当前没有其他在线成员可设副 Host——等对方上线后再试'
+        : isTransfer
+          ? '当前没有其他成员可接任——等对方进房后再试'
+          : '当前没有其他成员可设副 Host——等对方进房后再试';
+    }
+    // 短句（下拉占位）：**中英文之间留空格**，别拼成「Host的」
+    return known
+      ? isTransfer
+        ? '没有可接任的在线成员'
+        : '没有可设副 Host 的在线成员'
+      : isTransfer
+        ? '没有其他成员可接任'
+        : '没有其他成员可设副 Host';
+  }
+  const label = isTransfer ? '选择接任成员' : '选择副 Host';
+  return known ? `${label}（在线）` : label;
+}
 
 // ---- 阶段名 → 界面文案（管线阶段名是契约，界面另给中文短名）----
 

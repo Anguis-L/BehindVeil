@@ -89,6 +89,13 @@ export const TACTIC_KINDS = [
   'flee',
   'parley',
   'hold',
+  /**
+   * 怪物特殊动作（M25 / P1-1）：吐息、凝视、眼波、生命汲取。
+   *
+   * 单列一类而不是塞进 `attack-*`：它们的结算家族不同（强制豁免 / 多道射线 /
+   * 命中后附带豁免），而且**替代整个攻击动作**——吐息不是「多重攻击里额外的一击」。
+   */
+  'special',
 ] as const;
 export type TacticKind = (typeof TACTIC_KINDS)[number];
 
@@ -102,6 +109,13 @@ export const TacticalOptionSchema = z.object({
   rationale: z.string().min(1).max(200),
   /** 目标令牌（攻击/接近类） */
   targetTokenId: z.string().max(80).optional(),
+  /**
+   * 特殊动作 id（`kind==='special'` 时必填）：指向怪物卡 `actions[].id`。
+   *
+   * 不在候选里冗余携带整条动作定义——动作本体在怪物实例上（放桌时从卡拷贝），
+   * 执行方按 id 回查即可；这样候选保持轻量、不与卡数据漂移。
+   */
+  actionId: z.string().min(1).max(40).optional(),
   /** 移动终点（无移动则省略） */
   toCell: z.object({ col: z.number().int(), row: z.number().int() }).optional(),
   /** 移动距离（尺） */

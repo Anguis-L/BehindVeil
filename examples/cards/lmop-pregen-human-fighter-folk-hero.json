@@ -1,0 +1,32 @@
+{
+  "spec": "chara_card_v3",
+  "spec_version": "3.0",
+  "data": {
+    "name": "LMoP 起始角色 ⑤：人类·战士（民间英雄）· 非官方快速卡",
+    "description": "非官方快速起始卡｜身份照模组 assets.json：人类 · 战士（民间英雄）｜目标：平民出身，被乡亲视为英雄，务农兼习武｜数值由本平台按 5e 2024 规则生成：标准数组 15/14/13/12/10/8 → 力15 体14 感13 敏12 魅10 智8（未套种族加值）；等级 1、XP 0、熟练 +2；HP 12 = 战士 d10 满骰 10 + 体质 +2；AC 16 = 链甲 16（双手巨剑，不持盾）；豁免 力量·体质；技能 运动·察觉（职业 2）+ 驯兽·生存（民间英雄背景）｜这不是 Starter Set 随附卡的原数值，角色名请玩家自取",
+    "scenario": "龙与地下城的失落矿坑（LMoP）起始角色：人类·战士（民间英雄）。身份照模组 assets.json，数值由本平台按 5e 2024 规则生成（非官方）。",
+    "first_mes": "",
+    "mes_example": "",
+    "extensions": {
+      "aidle": {
+        "rulebook": "dnd5e",
+        "pcSheet": {
+          "rulebook": "dnd5e",
+          "playerName": "人类·战士（民间英雄）",
+          "occupation": "非官方快速起始卡｜身份照模组 assets.json：人类 · 战士（民间英雄）｜目标：平民出身，被乡亲视为英雄，务农兼习武｜数值由本平台按 5e 2024 规则生成：标准数组 15/14/13/12/10/8 → 力15 体14 感13 敏12 魅10 智8（未套种族加值）；等级 1、XP 0、熟练 +2；HP 12 = 战士 d10 满骰 10 + 体质 +2；AC 16 = 链甲 16（双手巨剑，不持盾）；豁免 力量·体质；技能 运动·察觉（职业 2）+ 驯兽·生存（民间英雄背景）｜这不是 Starter Set 随附卡的原数值，角色名请玩家自取",
+          "abilities": { "str": 15, "dex": 12, "con": 14, "int": 8, "wis": 13, "cha": 10 },
+          "proficiencyBonus": 2,
+          "ac": 16,
+          "hp": { "max": 12, "current": 12 },
+          "proficientSkills": ["运动", "察觉", "驯兽", "生存"],
+          "proficientSaves": ["str", "con"],
+          "classId": "fighter",
+          "level": 1,
+          "xp": 0,
+          "weapons": [{ "name": "巨剑", "damageExpr": "2d6+2", "damageType": "slashing" }],
+          "equippedWeapon": "巨剑"
+        }
+      }
+    }
+  }
+}

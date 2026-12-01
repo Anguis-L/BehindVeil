@@ -74,6 +74,7 @@ const FIGHTER_CLASS: ClassDefinition = {
     features: [],
     resources: [],
   })),
+  resourceLabels: [],
   source: 'test',
 };
 

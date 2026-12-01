@@ -7,6 +7,7 @@ import {
   spellSlotLevelFor,
   targetingOf,
   upcastDamageExpr,
+  upcastHealingExpr,
   type AttackMode,
   type ConditionState,
   type CoverKind,
@@ -19,6 +20,7 @@ import { critDamageExpr, type DamageRulesInput } from './attack.js';
 import { canCastReaction, type ReactionEventContext } from './reaction.js';
 import { resolveAttack, type ResolutionDefender } from './resolve-attack.js';
 import { resolveSave } from './resolve-save.js';
+import { spellModelStatusOf } from './spell-effects.js';
 
 /**
  * 施法编排（M24）——把「一道法术该怎么结算」收敛成一个纯函数。
@@ -98,6 +100,16 @@ export interface CastInput {
   caster: CasterInput;
   /** 施法者令牌 id（专注要记在它身上） */
   casterTokenId: string;
+  /**
+   * 取「某个令牌身上攻击/豁免的附加骰式」的口径（P2-10 祝福术 `1d4`）。
+   *
+   * 为什么是本层回调而不是直接读状态板：`cast.ts` 是**纯函数**、不认识状态板
+   * （模块注释的分层约定）；法术攻击的附加骰属于**施法者**、法术豁免的属于**目标**，
+   * 两边都由调用方按各自权威源喂进来。
+   * `kind` 区分「攻击检定」与「豁免」：祝福术/灾祸术给两者，抵抗术**只给豁免**
+   * （P2-12）——所以读取口径分成 `attackBonusOf` / `saveBonusOf`，由调用方按 kind 选。
+   */
+  bonusExprOf?: (tokenId: string, kind: 'attack' | 'save') => string | undefined;
   /**
    * 使用的法术位环阶：戏法传 0；不升环时传法术自身环阶；升环时传更高环。
    * 仪式施法传 0（不耗位）。
@@ -338,13 +350,32 @@ export function resolveCast(input: CastInput): CastResolution {
     case 'attack':
       for (const target of input.targets) {
         targets.push(
-          resolveSpellAttack(spell, caster, target, input.distanceFt ?? 0, slotLevel, steps),
+          resolveSpellAttack(
+            spell,
+            caster,
+            target,
+            input.distanceFt ?? 0,
+            slotLevel,
+            steps,
+            // 法术攻击的附加骰属于**施法者**（被祝福的施法者）
+            input.bonusExprOf?.(input.casterTokenId, 'attack'),
+          ),
         );
       }
       break;
     case 'save':
       for (const target of input.targets) {
-        targets.push(resolveSpellSave(spell, caster, target, slotLevel, steps));
+        targets.push(
+          // 法术豁免的附加骰属于**目标**（被祝福的防守方）
+          resolveSpellSave(
+            spell,
+            caster,
+            target,
+            slotLevel,
+            steps,
+            input.bonusExprOf?.(target.tokenId, 'save'),
+          ),
+        );
       }
       break;
     case 'auto':
@@ -354,7 +385,44 @@ export function resolveCast(input: CastInput): CastResolution {
       break;
     case 'utility':
       // 房规 R3：功能类法术只记账，不产生任何数值。效果由 KP 叙事表达。
-      steps.push('功能类法术：引擎只记录「已施放 / 扣位 / 建专注」，具体效果由 KP 叙事裁决');
+      //
+      // **例外：带 healing 的 utility 法术**（疗伤术/治愈真言/治疗祷言/活力灵光/
+      // 群体治愈真言/群体疗伤术/再生术，共 7 条）。规则书里它们是「恢复 X 点生命值」，
+      // 这是**确定数值**、不是叙事裁决的事——此前这条分支把 healing 一起吞掉了，
+      // 后果是 7 个治疗法术在真实路径上从来不给任何人回血（2026-10-31 实测缺陷）。
+      // 有 healing 就走数值结算，没有的才是纯功能类。
+      if (spell.healing !== undefined) {
+        const expr =
+          spell.level === 0
+            ? spell.healing.expr
+            : upcastHealingExpr(
+                spell.healing.expr,
+                spell.healing.upcastPerLevel,
+                slotLevel,
+                spell.level,
+              );
+        for (const target of input.targets) {
+          targets.push({
+            tokenId: target.tokenId,
+            name: target.name,
+            healing: { expr },
+          });
+        }
+        steps.push(`治疗：恢复 ${expr} 点生命值（由服务端掷骰落板）`);
+      } else {
+        /**
+         * 文案必须**由实际分支决定**（2026-10-31 修的实测缺陷：引擎明明按映射表落了
+         * `acBonus: 2`，同一行却告诉 KP「具体效果由 KP 叙事裁决」——KP 会再叙述一份 +2、
+         * 玩家则被告知「什么都没发生」。三者串成同一句话就是这次的病根。）
+         */
+        const status = spellModelStatusOf(spell);
+        if (status.kind === 'narrative-by-design') {
+          steps.push('功能类法术：引擎只记录「已施放 / 扣位 / 建专注」，具体效果由 KP 叙事裁决');
+        } else if (status.kind === 'numeric-not-modeled') {
+          steps.push('这个法术在规则上**是有数值的**，但引擎尚未实现——本回合不会改动任何数值');
+        }
+        // `modeled`：这里**不下结论**——网关按 `spell-effects.ts` 的映射表落板后如实播「已应用什么」
+      }
       break;
   }
 
@@ -383,6 +451,8 @@ function resolveSpellAttack(
   distanceFt: number,
   slotLevel: number,
   steps: string[],
+  /** 攻击检定的附加骰式（祝福术 `1d4`，P2-10）；缺省即旧行为 */
+  bonusExpr?: string,
 ): TargetResolution {
   const bonus = spellAttackBonus(caster.spellcastingMod, caster.proficiencyBonus);
   const level = caster.characterLevel;
@@ -432,6 +502,8 @@ function resolveSpellAttack(
     ...(isRanged && spell.range.ft !== undefined
       ? { ranged: { normalFt: spell.range.ft, longFt: spell.range.ft } }
       : {}),
+    // 祝福术等：攻击检定额外一颗骰（P2-10），原样透传
+    ...(bonusExpr !== undefined ? { bonusExpr } : {}),
   });
 
   steps.push(
@@ -471,6 +543,8 @@ function resolveSpellSave(
   target: CastTargetInput,
   slotLevel: number,
   steps: string[],
+  /** 豁免的附加骰式（祝福术 `1d4`，P2-10）；缺省即旧行为 */
+  bonusExpr?: string,
 ): TargetResolution {
   const ability = spell.save?.ability ?? 'dex';
   const dc = spellSaveDc(caster.spellcastingMod, caster.proficiencyBonus);
@@ -482,6 +556,8 @@ function resolveSpellSave(
     conditions: target.conditions,
     dc,
     ...(target.cover !== undefined ? { cover: target.cover } : {}),
+    // 祝福术等：豁免额外一颗骰（P2-10），原样透传
+    ...(bonusExpr !== undefined ? { bonusExpr } : {}),
   });
 
   const damageExpr =

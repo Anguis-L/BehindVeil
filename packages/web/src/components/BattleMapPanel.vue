@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import { readAdminToken } from '../admin-token';
 import { useSessionStore } from '../stores/session';
 import {
   attackCandidates,
+  attackRejectMessage,
+  castCandidates,
+  castCounts,
   cellFromPoint,
   cellStyle,
   COVER_OPTIONS,
@@ -19,7 +23,17 @@ import {
 } from '../battlemap';
 import { canDragToken, dragCellAt, dragGhostStyle, exceededDragThreshold } from '../battlemap-drag';
 import { gameMapAssetsOf, parseManifest } from '../module-gallery';
-import type { ActionKind, Cell, CombatSurpriseSide, CoverKind, Spell } from '@behindveil/shared';
+import {
+  castAllowsDowned,
+  castNeedsTokenTarget,
+  castTargetSideOf,
+  type ActionKind,
+  type CastTargetSide,
+  type Cell,
+  type CombatSurpriseSide,
+  type CoverKind,
+  type Spell,
+} from '@behindveil/shared';
 import {
   actionButtons,
   deathSaveSummary,
@@ -33,10 +47,25 @@ import {
 import {
   availableSlotLevels,
   buildCastRequest,
+  castTargetHintOf,
   fetchSpellLibrary,
   formatCastResult,
   spellOptionsFor,
 } from '../spell-tools';
+import {
+  buildAddMonstersPayload,
+  clampMonsterCount,
+  clearMonsters,
+  fetchMonsterCards,
+  filterMonsterCards,
+  formatSpawnResult,
+  hpLabel,
+  monsterCardRows,
+  monsterRosterRows,
+  placeMonsters,
+  type MonsterCardRow,
+} from '../monster-tools';
+import { opportunityPreviewEntries, opportunityPreviewText } from '../opportunity-preview';
 
 /**
  * 战术地图面板（M17）。
@@ -70,6 +99,15 @@ const markName = ref('');
 const markDc = ref(13);
 /** 撤离：本次移动不触发借机攻击 */
 const disengage = ref(false);
+/**
+ * 借机攻击预告（E6）：玩家鼠标停在某个格子上时，告诉他「这一步会被谁咬」。
+ *
+ * ⚠️ **只是预告，不阻止移动** —— 服务端 `handleMapMove` 照常结算借机攻击。
+ * 在这里拦会改变规则语义（5e 里借机攻击由攻击者与规则决定，不是界面否决权）。
+ *
+ * 空串 = 这一步不触发借机攻击 ⇒ 界面不显示任何东西（别用「无」占位）。
+ */
+const opportunityHint = ref('');
 /** 拖拽状态：按下→移动→抬起 */
 const drag = ref<{
   tokenId: string;
@@ -91,7 +129,9 @@ const cols = ref(12);
 const rows = ref(8);
 const mapName = ref('遭遇战');
 
-const isHost = computed(() => store.role === 'host');
+// `canHost` 而不是 `role === 'host'`：副 Host 服务端本就放行（放怪/清场/休息/KP 回合…），
+// 前端只认 role 会让副 KP「服务端能做、界面什么都看不到」（M25 / P2-3）
+const isHost = computed(() => store.canHost);
 const map = computed(() => store.stateBoard?.map);
 const visible = computed(() => mapVisibleToPlayer(map.value ?? undefined, isHost.value));
 const imgUrl = computed(() => (map.value ? mapImageUrl(map.value) : null));
@@ -120,6 +160,118 @@ const distances = computed(() => {
   for (const t of tokens.value) names[t.id] = t.label;
   return distanceList(map.value, selected.value, names);
 });
+
+/**
+ * 算「这一步会触发谁的借机攻击」（E6）。
+ *
+ * 判定与服务端 `opportunityAttackers` **同口径**（`opportunity-preview.ts` 的模块注释
+ * 逐条列了对应关系；跨包一致性由 `00.development/m25/probe-opportunity-parity.mjs` 实测核对）。
+ *
+ * ⚠️ **PC 作为攻击者时前端不编数值**（服务端那套武器口径在 server 包内，shared 引不到）——
+ * 宁可不显示数值，也不要显示和服务端不一样的数值。
+ */
+function opportunityHintFor(
+  from: { col: number; row: number },
+  to: { col: number; row: number },
+): string {
+  const current = map.value;
+  const moverId = selected.value;
+  if (current === undefined || moverId === null) return '';
+  const board = store.stateBoard;
+  const monsters = board?.monsters as
+    | Record<
+        string,
+        { name?: string; attackBonus?: number; damageExpr?: string; hp?: { current: number } }
+      >
+    | undefined;
+  const pcs = board?.pcs as Record<string, { hp?: { current: number } }> | undefined;
+  const entries = opportunityPreviewEntries({
+    map: current,
+    ...(monsters !== undefined ? { monsters } : {}),
+    ...(pcs !== undefined ? { pcs } : {}),
+    moverId,
+    from,
+    to,
+    ...disengageExempt(moverId),
+    // 失能者用不了反应 ⇒ 借机攻击轮不到它出手（服务端 `spendTokenReaction` 拒绝失能者）
+    ...(moverIncapacitated(moverId) ? { moverIncapacitated: true } : {}),
+  });
+  return opportunityPreviewText(entries, isDisengageExempt(moverId));
+}
+
+/**
+ * 移动者是否**失能**（麻痹/震慑/石化/昏迷）。
+ *
+ * 与服务端 `spendTokenReaction` 的失能判定同一口径（`effects.incapacitated`）：
+ * 失能者**用不了反应** ⇒ 借机攻击轮不到它出手，服务端在结算时会跳过。
+ * ⇒ 前端不再预告（预告一件不会发生的事比不预告更糟）。
+ *
+ * 状态来源与服务端口径一致（`condition-source.ts` 的 `conditionsOf`）：
+ * PC 的状态在状态板 `board.pcs[key].conditions`，怪物的状态在地图令牌 `token.conditions`。
+ */
+function moverIncapacitated(moverId: string): boolean {
+  if (moverId === selected.value) return selectedIncapacitated.value;
+  const raw = map.value?.tokens.find((t) => t.id === moverId);
+  if (raw === undefined) return false;
+  if (raw.id.startsWith('pc:')) {
+    return isIncapacitated(store.stateBoard?.pcs?.[raw.id.slice('pc:'.length)]?.conditions ?? []);
+  }
+  return isIncapacitated(raw.conditions ?? []);
+}
+
+/**
+ * 这次移动**是不是真的免借机**（与服务端 `handleMapMove` 同一口径）。
+ *
+ * 服务端的豁免条件是 `slotDisengage || (isHost && data.disengage === true)`：
+ * - **花过撤离动作**（令牌 `slots.disengaged`）⇒ 免借机，**谁移动都免**；
+ * - 客户端勾的「撤离」复选框 ⇒ **只有 Host 临场豁免时**才认（普通玩家勾了也不免）。
+ *
+ * ⚠️ **不能只看那个复选框**：普通玩家勾了它，服务端照常结算借机攻击，
+ * 而界面若说「不会触发」就是**假承诺** ⇒ 界面必须按同一口径算。
+ */
+function isDisengageExempt(moverId: string): boolean {
+  const slots = map.value?.tokens.find((t) => t.id === moverId)?.slots;
+  if (slots?.disengaged === true) return true;
+  // 复选框的声明只有 Host 说了才算（服务端 `declaredDisengage` 那一支）
+  return isHost.value && disengage.value;
+}
+
+/** 免借机时把豁免标志传进预览模块（与服务端 `opportunityAttackers` 同一入口） */
+function disengageExempt(moverId: string): { disengage?: true } {
+  return isDisengageExempt(moverId) ? { disengage: true } : {};
+}
+
+/**
+ * 鼠标在地图上移动（E6）：实时算「这一步会触发谁的借机攻击」。
+ *
+ * 与 `onCellClick` 用**同一套换算**（`cellFromPoint`）——两处各写一遍坐标换算，
+ * 正是本仓注释里点名的「最容易出错又最难肉眼发现」的地方（点一下差一格）。
+ */
+function onStageMouseMove(ev: MouseEvent): void {
+  const el = ev.currentTarget as HTMLElement | null;
+  if (el === null || map.value === undefined) return;
+  const rect = el.getBoundingClientRect();
+  const cell = cellFromPoint(
+    { x: ev.clientX - rect.left, y: ev.clientY - rect.top },
+    { width: rect.width, height: rect.height },
+    map.value.grid,
+  );
+  if (cell === null) {
+    opportunityHint.value = '';
+    return;
+  }
+  const moverId = selected.value;
+  if (moverId === null) {
+    opportunityHint.value = '';
+    return;
+  }
+  const me = tokens.value.find((t) => t.id === moverId);
+  if (me === undefined) {
+    opportunityHint.value = '';
+    return;
+  }
+  opportunityHint.value = opportunityHintFor(me.cell, cell);
+}
 
 /** 点击地图格子：移动选中的己方棋子，或选中点到的棋子 */
 function onCellClick(ev: MouseEvent): void {
@@ -166,6 +318,9 @@ function onCellClick(ev: MouseEvent): void {
     error.value = `${preview.ft} 尺超出本回合剩余移动，换个近一点的格子`;
     return;
   }
+  // 借机攻击预告（E6）：移动**之前**告诉玩家这一步会触发谁。
+  // ⚠️ 只是预告，不阻止移动（服务端照常结算）。
+  opportunityHint.value = opportunityHintFor(me.cell, cell);
   error.value = '';
   store.moveToken(
     {
@@ -185,6 +340,10 @@ async function loadAssets(): Promise<void> {
   // 预设在建图前就要拿到，所以模组 id 走 public 接口（地图还不存在时也有）
   let moduleId = map.value?.moduleId;
   if (moduleId === undefined) {
+    // roomId 尚空时不能拼 URL：刷新瞬间 `restoreSeat()` 还没跑完，`onMounted`
+    // 已经先执行了 → 会打出 `GET /rooms/undefined` 的 404（实测刷新一次刷 5 条
+    // console 报错，且让真正的「房间不存在」难以分辨）。2026-10-31 试跑发现。
+    if (store.roomId === '') return;
     try {
       const res = await fetch('/rooms/' + encodeURIComponent(store.roomId) + '/public');
       if (res.ok) {
@@ -486,6 +645,31 @@ const mapLibrary = computed(() => store.stateBoard?.mapLibrary ?? []);
 /** 场上活着的怪物（KP 回合的可选行动者） */
 const aliveMonsters = computed(() => tokens.value.filter((t) => !t.isPc && !t.down));
 
+/** 当前 KP 回合的行动者（未选则取第一只活怪）——与 `runCombatTurn` 的取用口径一致 */
+const combatActorId = computed(() =>
+  combatActor.value !== '' ? combatActor.value : (aliveMonsters.value[0]?.id ?? ''),
+);
+
+/**
+ * 该行动者「正在充能」的特殊动作（M25 / P1-1）。
+ *
+ * 为什么界面必须显示：充能中的动作**不会**出现在候选列表里（服务端不生成用不了的招），
+ * 不显示的话 Host 只会觉得「毒息怎么没了」。这里把规则也写出来——掷 d6、达到门槛才恢复。
+ */
+const rechargingActions = computed<string[]>(() => {
+  const id = combatActorId.value;
+  if (!id.startsWith('mon:')) return [];
+  const monster = store.stateBoard?.monsters?.[id.slice('mon:'.length)];
+  if (monster === undefined) return [];
+  const spent = monster.rechargeSpent ?? [];
+  const rows: string[] = [];
+  for (const action of monster.actions ?? []) {
+    if (action.recharge === undefined || !spent.includes(action.id)) continue;
+    rows.push(`${action.name}（回合开始掷 d6，≥${action.recharge.min} 恢复）`);
+  }
+  return rows;
+});
+
 // ---- 战斗操作（M19 续作）：动作槽 / 死亡豁免 / 协助急救 ----
 // 面板只发意图与渲染读数，能不能做、扣哪个槽、掷什么骰全由服务端裁决。
 
@@ -569,8 +753,17 @@ function doAttack(): void {
   attacking.value = true;
   store.attack(target, undefined, (resp) => {
     attacking.value = false;
+    if (resp?.ok === false) {
+      // 动作已用这类拒绝，要把「该改什么」说清楚（指向右侧攻击面板 + 说明是标准动作）
+      const readable = attackRejectMessage(resp.message ?? '攻击失败', {
+        hasAttackTargets: attackTargets.value.length > 0,
+      });
+      error.value = readable;
+      // 同时显示在攻击按钮下面：玩家此刻的注意力在这里，别只让他在面板顶部找原因
+      attackLine.value = readable;
+      return;
+    }
     attackLine.value = formatAttackResult(resp);
-    if (resp?.ok === false) error.value = resp.message ?? '攻击失败';
   });
 }
 
@@ -625,6 +818,70 @@ function stabilizeSelectedToken(): void {
 function rollMyDeathSave(): void {
   const pc = myPc.value;
   if (pc !== null) rollDeathSaveFor(pc.id);
+}
+
+// ---- 休息（M25 / P0-1）：短休 / 长休，Host 专用 ----
+// 客户端**只说「花几颗生命骰」**：骰面（按职业数据定）、CON 调整值、每颗回血量、
+// 资源重置、力竭降级、24 小时闸门全在服务端算；面板不做任何规则计算，只排版回包。
+
+/** 短休要花的生命骰颗数（0 = 只刷新短休资源，不花骰） */
+const restDice = ref(0);
+/** 最近一次休息的结算行（服务端回的可读摘要，如「花费 2 颗生命骰…」） */
+const restLine = ref('');
+/** 休息结算中（防连点） */
+const resting = ref(false);
+
+/**
+ * 选中角色的休息读数：只对「5e 角色卡」的令牌显示这一块。
+ * 生命骰余量 = 已落板口径（旧存档没落板时按等级推）——前端只做减法，不猜骰面。
+ */
+const selectedPcRest = computed(() => {
+  const raw = selectedRaw.value;
+  if (raw === null || !raw.id.startsWith('pc:')) return null;
+  const pc = store.stateBoard?.pcs?.[raw.id.slice('pc:'.length)];
+  if (pc?.sheet.rulebook !== 'dnd5e') return null;
+  const total = Math.max(1, pc.hitDice?.total ?? pc.sheet.level ?? 1);
+  const used = Math.min(Math.max(pc.hitDice?.used ?? 0, 0), total);
+  const remaining = total - used;
+  return {
+    /** 可选颗数 0..剩余 */
+    spendable: Array.from({ length: remaining + 1 }, (_, i) => i),
+    hint: `生命骰剩余 ${remaining} 颗（共 ${total} 颗）；长休 24 小时内只能受益一次`,
+  };
+});
+
+/** 选中目标变了（或余量被花掉）时，把下拉的颗数收进合法范围 */
+watch(selectedPcRest, (info) => {
+  const max = info === null ? 0 : info.spendable.length - 1;
+  if (restDice.value > max) restDice.value = max;
+});
+
+/** 短休：把「花几颗」发出去，回包摘要直接显示（失败也显示原因） */
+function doShortRest(): void {
+  const raw = selectedRaw.value;
+  if (raw === null || selectedPcRest.value === null) return;
+  error.value = '';
+  restLine.value = '';
+  resting.value = true;
+  store.shortRest(raw.id, restDice.value, (resp) => {
+    resting.value = false;
+    restLine.value = resp?.message ?? '';
+    if (resp?.ok === false) error.value = resp.message ?? '短休失败';
+  });
+}
+
+/** 长休：不需要任何参数，24 小时闸门与全部结算都在服务端 */
+function doLongRest(): void {
+  const raw = selectedRaw.value;
+  if (raw === null || selectedPcRest.value === null) return;
+  error.value = '';
+  restLine.value = '';
+  resting.value = true;
+  store.longRest(raw.id, (resp) => {
+    resting.value = false;
+    restLine.value = resp?.message ?? '';
+    if (resp?.ok === false) error.value = resp.message ?? '长休失败';
+  });
 }
 
 // ---- 施法（M24）：选法术 → 选环阶 → 选目标 → combat:cast ----
@@ -697,17 +954,72 @@ const castLevels = computed(() => {
   return availableSlotLevels(option.spell, casterPc.value.resources ?? []);
 });
 
-/** 当前法术是否需要目标（自身法术不需要） */
+/**
+ * 当前法术的**目标侧**（M25 / P1-6）。
+ *
+ * 判据只有一处：shared 的 `castTargetSideOf`（从 `targeting`/`resolution`/`healing`
+ * 推导 + 6 条抽取噪声的显式覆盖）。**web 不另写一套判定**——这是「同一规则两处真源」
+ * 的高发区，我们已经在 `itemId` 枚举与守卫切片法上各栽过一次。
+ */
+const castSide = computed<CastTargetSide>(() => {
+  const option = castSelected.value;
+  if (option === null) return 'self';
+  return castTargetSideOf(option.spell);
+});
+
+/** 当前法术是否需要从棋子列表里挑目标（与旧的 `targeting !== 'self'` 同义，收在一处） */
 const castNeedsTarget = computed(() => {
   const option = castSelected.value;
   if (option === null) return false;
-  return option.spell.targeting !== 'self';
+  return castNeedsTokenTarget(option.spell);
 });
 
-/** 可选的施法目标（复用攻击候选：敌对且未倒下，按距离升序） */
+/** 这一类目标允不允许选倒下的棋子（治疗/增益要能救人；`animate-dead` 要尸体） */
+const castAllowDowned = computed(() => {
+  const option = castSelected.value;
+  if (option === null) return false;
+  return castAllowsDowned(option.spell);
+});
+
+/**
+ * 可选的施法目标。
+ *
+ * **不再复用「攻击候选」**（那条只列敌对且未倒下）：增益/治疗法术要列盟友与自己
+ * （且要能列倒下的队友），伤害法术仍然只列敌人、不列尸体。
+ */
 const castTargets = computed(() => {
-  if (!castNeedsTarget.value || selected.value === null) return [];
-  return attackCandidates(tokens.value, selected.value, grid.value.ftPerCell);
+  if (!castNeedsTarget.value || selected.value === null || castSelected.value === null) return [];
+  const side = castSide.value;
+  if (side !== 'ally' && side !== 'enemy') return []; // self / object：没有可挑的棋子
+  return castCandidates(tokens.value, selected.value, {
+    side,
+    allowDowned: castAllowDowned.value,
+    ftPerCell: grid.value.ftPerCell,
+  });
+});
+
+/** 施法侧的棋子数量（给「没有可选目标」那句提示用） */
+const castSideCounts = computed(() =>
+  selected.value === null
+    ? { allyTotal: 0, enemyTotal: 0, enemyAlive: 0 }
+    : castCounts(tokens.value, selected.value),
+);
+
+/**
+ * 「一个可用目标都没有」时施法块自己那句解释——**必须有字**。
+ *
+ * 旧行为：下拉不渲染 + 按钮禁用 + 页面上没有任何说明（旁边那句「附近没有…」
+ * 是攻击块的），玩家只能对着灰按钮猜。
+ */
+const castTargetHint = computed<string | null>(() => {
+  const option = castSelected.value;
+  if (option === null) return null;
+  return castTargetHintOf({
+    spellName: option.spell.name,
+    side: castSide.value,
+    candidateCount: castTargets.value.length,
+    ...castSideCounts.value,
+  });
 });
 
 watch(castOptions, (list) => {
@@ -744,7 +1056,7 @@ async function toggleCastPanel(): Promise<void> {
   if (!castOpen.value || spellLibrary.value.length > 0 || spellLibraryLoading.value) return;
   spellLibraryLoading.value = true;
   spellLibraryError.value = '';
-  const res = await fetchSpellLibrary({ adminToken: store.adminToken });
+  const res = await fetchSpellLibrary({ adminToken: readAdminToken() });
   spellLibraryLoading.value = false;
   if (!res.ok || res.data === undefined) {
     spellLibraryError.value = res.message ?? '法术库拉取失败';
@@ -828,6 +1140,132 @@ function travel(poiId: string): void {
     if (resp?.ok === false) error.value = resp.message ?? '前往失败';
   });
 }
+
+// ---- 怪物上桌（Host，P0-3）----
+//
+// 病史（这块界面为什么存在）：后端三条路由早就齐全——`GET /monster-cards` 列卡、
+// `POST /rooms/:roomId/monsters` 放桌、`DELETE` 清场，放桌时 HP 由服务端按卡上的
+// `hpExpr` 用 CSPRNG **现掷**；但 `packages/web` 里**零调用**。KP 在界面上没有任何
+// 入口，只能绕过界面直接打 HTTP——在真实使用里等于「功能不存在」。
+//
+// 这里只做三件事：列卡库、发「放哪张卡、放几只」的意图、把回包与错误排版成人话。
+// **不做任何规则计算**：血量不由前端产生（请求体里根本没有血量字段），
+// 与 `battlemap.ts` 同一口径——界面只声明意图，裁决在服务端。
+
+const monsterCards = ref<MonsterCardRow[]>([]);
+/** 卡库是否已拉过：区分「正在拉」与「卡库真的是空的」（后者要给可读提示） */
+const monsterCardsLoaded = ref(false);
+/** 卡库搜索词（名称 / id / CR 都参与匹配） */
+const monsterQuery = ref('');
+const monsterCardId = ref('');
+const monsterCount = ref(1);
+const monsterBusy = ref(false);
+/** 放桌结果行（含服务端为每只掷出的 HP） */
+const monsterLine = ref('');
+const monsterError = ref('');
+/** 清场二次确认：第一次点只进入待确认态，第二次才真删（清场不可撤销） */
+const monsterClearArmed = ref(false);
+
+const filteredMonsterCards = computed(() =>
+  filterMonsterCards(monsterCards.value, monsterQuery.value),
+);
+const chosenMonsterCard = computed(
+  () => monsterCards.value.find((c) => c.id === monsterCardId.value) ?? null,
+);
+/** 场上怪物清单（带 HP 读数；服务端状态板是唯一数据源） */
+const monsterRoster = computed(() =>
+  monsterRosterRows(store.stateBoard?.monsters).map((row) => ({ ...row, hpText: hpLabel(row) })),
+);
+
+/** 拉卡库（面板挂载时调；401 会翻成「需要管理令牌…」而不是裸状态码） */
+async function loadMonsterCards(): Promise<void> {
+  monsterError.value = '';
+  try {
+    const res = await fetchMonsterCards({ adminToken: readAdminToken() });
+    if (!res.ok || res.data === undefined) {
+      monsterCards.value = [];
+      monsterError.value = res.message ?? '怪物卡库拉取失败';
+      return;
+    }
+    monsterCards.value = monsterCardRows(res.data);
+    // 选中的卡被筛掉/卡库变了时，回落到第一张，避免下拉/按钮指向不存在的卡
+    if (!monsterCards.value.some((c) => c.id === monsterCardId.value)) {
+      monsterCardId.value = monsterCards.value[0]?.id ?? '';
+    }
+  } finally {
+    monsterCardsLoaded.value = true;
+  }
+}
+
+/** 数量输入框失焦时夹回 1–12（服务端 schema 仍会再校验一次） */
+function clampCount(): void {
+  monsterCount.value = clampMonsterCount(monsterCount.value);
+}
+
+/** 放桌：只声明「哪张卡、几只」 */
+async function placeSelectedMonsters(): Promise<void> {
+  if (monsterBusy.value) return;
+  const built = buildAddMonstersPayload(monsterCardId.value, monsterCount.value);
+  if (!built.ok) {
+    monsterError.value = built.message;
+    return;
+  }
+  monsterBusy.value = true;
+  monsterError.value = '';
+  monsterLine.value = '';
+  const cardName = chosenMonsterCard.value?.name;
+  try {
+    const res = await placeMonsters(store.roomId, built.payload, { adminToken: readAdminToken() });
+    if (!res.ok || res.data === undefined) {
+      monsterError.value = res.message ?? '放桌失败';
+      return;
+    }
+    monsterLine.value = formatSpawnResult(res.data.added, cardName);
+    // 棋子是服务端顺手摆进地图并写盘的，本地要重新拉一次状态板才看得见
+    await store.fetchState();
+  } finally {
+    monsterBusy.value = false;
+  }
+}
+
+/** 清场第一步：进入待确认（不直接删） */
+function armMonsterClear(): void {
+  monsterClearArmed.value = true;
+}
+
+/** 清场第二步：真删（移除桌上全部怪物，不可撤销） */
+async function confirmMonsterClear(): Promise<void> {
+  if (monsterBusy.value) return;
+  monsterBusy.value = true;
+  monsterError.value = '';
+  monsterLine.value = '';
+  try {
+    const res = await clearMonsters(store.roomId, { adminToken: readAdminToken() });
+    if (!res.ok) {
+      monsterError.value = res.message ?? '清场失败';
+      return;
+    }
+    monsterLine.value = '已清场：桌上的怪物都移除了。';
+    await store.fetchState();
+  } finally {
+    monsterBusy.value = false;
+    monsterClearArmed.value = false;
+  }
+}
+
+// 单独注册一个 hook（与文件开头的 loadAssets 那个互不干扰），
+// 这样本块可以整体追加而不去改既有函数。
+onMounted(() => {
+  if (isHost.value) void loadMonsterCards();
+});
+/**
+ * 副 Host 的权限**可能晚于挂载**才到（join ack / `room:sync` 授予或撤销，M25 / P2-3）。
+ * 只在 `onMounted` 读一次 `isHost` 会留下一个「面板出来了、卡库却是空的」半成品状态
+ * ——2026-10-31 真实 UI 试跑实测：阿汀被设为副 Host 后「怪物（Host）」块可见但 0 张卡。
+ */
+watch(isHost, (now) => {
+  if (now) void loadMonsterCards();
+});
 </script>
 
 <template>
@@ -885,10 +1323,24 @@ function travel(poiId: string): void {
     <p v-if="error !== ''" class="bv-map__error">{{ error }}</p>
 
     <template v-if="map && visible">
-      <label class="bv-map__disengage">
+      <!--
+        撤离声明（**只给 Host**，2026-11-05）。
+
+        ⚠️ **服务端只认两种免借机**（`handleMapMove`）：
+        ① 令牌上**真的花过撤离动作**（走右侧「本回合动作」里的「撤离」按钮，服务端置
+           `slots.disengaged`）；② **Host** 在移动时声明 `disengage`（临场豁免）。
+
+        **普通玩家勾这个框，服务端不认** ⇒ 以前给所有人显示，等于给玩家一个**死控件**
+        （勾了没任何作用，还可能误以为免借机）。现在**只对 Host 渲染**：
+        普通玩家要免借机，就走已经存在的「撤离」动作按钮（那条路服务端认）。
+      -->
+      <label v-if="isHost" class="bv-map__disengage">
         <input v-model="disengage" type="checkbox" />
         <span>撤离（本次移动不触发借机攻击）</span>
       </label>
+
+      <!-- 借机攻击预告（E6）：只在**真会触发**时出现；空串不渲染（别用「无」占位） -->
+      <p v-if="opportunityHint !== ''" class="bv-map__opportunity">{{ opportunityHint }}</p>
 
       <div class="bv-map__stage-wrap">
         <div
@@ -896,6 +1348,8 @@ function travel(poiId: string): void {
           class="bv-map__stage"
           :style="{ aspectRatio: `${grid.cols} / ${grid.rows}` }"
           @click="onCellClick"
+          @mousemove="onStageMouseMove"
+          @mouseleave="opportunityHint = ''"
         >
           <img v-if="imgUrl" class="bv-map__art" :src="imgUrl" alt="地图底图" />
           <div class="bv-map__grid" :style="gridBackground(grid)"></div>
@@ -1065,11 +1519,20 @@ function travel(poiId: string): void {
                         {{ lv.label }}
                       </option>
                     </select>
+                    <!--
+                      目标下拉**在无目标时也渲染**（P1-6）：旧代码用
+                      `castTargets.length > 0` 把它整个藏起来，于是「需要目标但一个都
+                      没有」表现为「按钮灰着 + 一个字都没有」。空列表时给一个占位项，
+                      真正的解释在同一行的下面那句 `castTargetHint`。
+                    -->
                     <select
-                      v-if="castNeedsTarget && castTargets.length > 0"
+                      v-if="castNeedsTarget"
                       v-model="castTarget"
                       title="施法目标（按距离由近到远）"
                     >
+                      <option v-if="castTargets.length === 0" value="" disabled>
+                        （没有可选目标）
+                      </option>
                       <option v-for="c in castTargets" :key="'ct-' + c.id" :value="c.id">
                         {{ c.label }}（{{ c.ft }} 尺）
                       </option>
@@ -1077,11 +1540,16 @@ function travel(poiId: string): void {
                     <button
                       type="button"
                       :disabled="casting || (castNeedsTarget && castTarget === '')"
+                      :title="castTargetHint ?? ''"
                       @click="doCast"
                     >
                       {{ casting ? '结算中…' : '施法' }}
                     </button>
                   </div>
+                  <!-- 没有可选目标时，施法块**自己**说清为什么（不是让玩家对着灰按钮猜） -->
+                  <p v-if="castTargetHint !== null" class="bv-map__hint bv-map__hint--warn">
+                    {{ castTargetHint }}
+                  </p>
                   <p v-if="castSelected?.spell.duration.concentration" class="bv-map__hint">
                     需要专注：开新的专注会打断你原本维持的那一个。
                   </p>
@@ -1124,6 +1592,24 @@ function travel(poiId: string): void {
                 协助急救
               </button>
             </div>
+          </template>
+
+          <!-- 休息（M25 / P0-1，Host/副 Host）：只对选中的 5e 角色卡显示 -->
+          <template v-if="isHost && selectedPcRest">
+            <h3 class="bv-map__sub">休息（Host）· {{ selectedView.label }}</h3>
+            <div class="bv-map__actions">
+              <select v-model.number="restDice" title="本次短休花几颗生命骰（0 = 不花骰只刷资源）">
+                <option v-for="n in selectedPcRest.spendable" :key="'hd-' + n" :value="n">
+                  花 {{ n }} 颗生命骰
+                </option>
+              </select>
+              <button type="button" :disabled="resting" @click="doShortRest">
+                {{ resting ? '结算中…' : '短休' }}
+              </button>
+              <button type="button" :disabled="resting" @click="doLongRest">长休</button>
+            </div>
+            <p class="bv-map__hint">{{ selectedPcRest.hint }}</p>
+            <p v-if="restLine !== ''" class="bv-map__attack-line">{{ restLine }}</p>
           </template>
         </template>
 
@@ -1176,6 +1662,10 @@ function travel(poiId: string): void {
               让 KP 行动
             </button>
           </div>
+          <!-- 充能中的特殊动作不会进候选（服务端不生成用不了的招），所以在这里说明原因 -->
+          <p v-if="rechargingActions.length > 0" class="bv-map__hint">
+            充能中：{{ rechargingActions.join('、') }}
+          </p>
           <template v-if="combatPlan">
             <p class="bv-map__plan-head">
               决策：{{ combatPlan.option.label }}
@@ -1295,6 +1785,114 @@ function travel(poiId: string): void {
     </template>
 
     <p v-else-if="map && !visible" class="bv-map__hint">KP 暂时关闭了地图。</p>
+
+    <!--
+      怪物上桌（Host，P0-3）。刻意放在「地图可见」那个 template **外面**：
+      卡库浏览与放桌不依赖地图——没建图时怪物照样进状态板（下面清单能看到 HP），
+      棋子则要等地图形建好才由服务端摆上去。放在里面会让没建图的 KP 连卡库都看不到。
+    -->
+    <template v-if="isHost">
+      <h3 class="bv-map__sub">怪物（Host）</h3>
+
+      <div class="bv-map__mark">
+        <input
+          v-model="monsterQuery"
+          type="text"
+          class="bv-map__search"
+          placeholder="搜索怪物（名称 / CR / id）"
+        />
+        <button type="button" :disabled="monsterBusy" @click="loadMonsterCards">刷新卡库</button>
+      </div>
+
+      <p v-if="monsterError !== ''" class="bv-map__error">{{ monsterError }}</p>
+      <p v-if="!monsterCardsLoaded" class="bv-map__hint">正在拉怪物卡库…</p>
+      <!-- 拉失败时只说失败原因（上面那条红字），**不要**再说「卡库还没有怪物卡」——
+           那句话在 401 / 网络错误时会误导 KP 去翻 data/monster-cards/ 目录 -->
+      <p v-else-if="monsterCards.length === 0 && monsterError === ''" class="bv-map__hint">
+        卡库还没有怪物卡。把怪物卡 JSON 放进服务端 data/monster-cards/ 后点「刷新卡库」。
+      </p>
+      <p v-else-if="filteredMonsterCards.length === 0 && monsterError === ''" class="bv-map__hint">
+        没有匹配「{{ monsterQuery }}」的怪物卡。
+      </p>
+
+      <ul v-else-if="monsterError === ''" class="bv-map__plans bv-map__monster-cards">
+        <li v-for="c in filteredMonsterCards" :key="'mcard-' + c.id">
+          <button
+            type="button"
+            class="bv-map__monster-card"
+            :class="{ 'is-picked': c.id === monsterCardId }"
+            :title="c.id === monsterCardId ? '已选中' : '点一下选中这张卡'"
+            @click="monsterCardId = c.id"
+          >
+            <span class="bv-map__monster-name">{{ c.name }}</span>
+            <span class="bv-map__monster-meta bv-map__monster-rest"
+              >CR {{ c.cr === '' ? '未标' : c.cr }} · AC {{ c.ac }} · HP {{ c.hpExpr }} · 攻击
+              {{ c.attackLabel }} · 伤害 {{ c.damageExpr === '' ? '—' : c.damageExpr
+              }}<span v-if="c.multiattack" class="bv-map__monster-tag"
+                >· 多重攻击 ×{{ c.attacksPerTurn }}</span
+              ></span
+            >
+          </button>
+        </li>
+      </ul>
+
+      <div v-if="monsterCards.length > 0" class="bv-map__mark">
+        <span class="bv-map__hint">已选：{{ chosenMonsterCard?.name ?? '（无）' }}</span>
+        <input
+          v-model.number="monsterCount"
+          type="number"
+          min="1"
+          max="12"
+          aria-label="放几只（1–12）"
+          title="放几只（1–12）"
+          @blur="clampCount"
+        />
+        <button
+          type="button"
+          :disabled="monsterBusy || monsterCardId === ''"
+          @click="placeSelectedMonsters"
+        >
+          {{ monsterBusy ? '处理中…' : '放上桌' }}
+        </button>
+      </div>
+      <p v-if="map === undefined" class="bv-map__hint">
+        还没有地图：怪物会进状态板（下方清单可见 HP），棋子要等你建图或切图后才摆上去。
+      </p>
+      <p v-if="monsterLine !== ''" class="bv-map__line">{{ monsterLine }}</p>
+
+      <h4 class="bv-map__sub">场上怪物（{{ monsterRoster.length }}）</h4>
+      <p v-if="monsterRoster.length === 0" class="bv-map__hint">桌上还没有怪物。</p>
+      <ul v-else class="bv-map__hazards">
+        <li v-for="m in monsterRoster" :key="'mrow-' + m.id">
+          <span class="bv-map__roster-name">{{ m.name }}</span>
+          <span class="bv-map__roster-hp" :class="{ 'is-hurt': m.hurt }">HP {{ m.hpText }}</span>
+          <span class="bv-map__roster-meta">AC {{ m.ac }}</span>
+          <span class="bv-map__roster-status" :class="{ 'is-hurt': m.hurt }">{{ m.status }}</span>
+        </li>
+      </ul>
+
+      <div class="bv-map__mark">
+        <template v-if="!monsterClearArmed">
+          <button
+            type="button"
+            :disabled="monsterBusy || monsterRoster.length === 0"
+            @click="armMonsterClear"
+          >
+            清场…
+          </button>
+          <span class="bv-map__hint">移除桌上的全部怪物，不可撤销</span>
+        </template>
+        <template v-else>
+          <span class="bv-map__danger">确定清掉这 {{ monsterRoster.length }} 只怪物？</span>
+          <button type="button" :disabled="monsterBusy" @click="confirmMonsterClear">
+            {{ monsterBusy ? '清场中…' : '确认清场' }}
+          </button>
+          <button type="button" :disabled="monsterBusy" @click="monsterClearArmed = false">
+            取消
+          </button>
+        </template>
+      </div>
+    </template>
   </section>
 </template>
 
@@ -1329,6 +1927,24 @@ function travel(poiId: string): void {
 }
 .bv-map__error {
   color: var(--bv-danger, #b3261e);
+}
+/*
+ * 借机攻击预告（E6）：用**警告色**而不是普通 hint——
+ * 它的出现场合是「你这一走会被咬」，玩家正需要一个够醒目的提示；
+ * 但它**不是错误**（移动本身是合法的），所以不用 danger 色。
+ */
+.bv-map__opportunity {
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0;
+  color: var(--bv-warn, #b8860b);
+}
+/*
+ * 「没有可选目标」那句解释（M25 / P1-6）：用比普通 hint 更醒目的颜色——
+ * 它出现的场合是「按钮灰着」，玩家正需要一个说得通的理由。
+ */
+.bv-map__hint--warn {
+  color: var(--bv-warn, #b8860b);
 }
 .bv-map__form {
   display: grid;
@@ -1556,6 +2172,7 @@ function travel(poiId: string): void {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 .bv-map__plan-label {
   flex: 1;
@@ -1676,5 +2293,97 @@ function travel(poiId: string): void {
   line-height: 1.7;
   white-space: pre-wrap;
   user-select: text;
+}
+/* ---- 怪物上桌（Host，P0-3）---- */
+.bv-map__mark input.bv-map__search {
+  flex: 1;
+  width: auto;
+}
+/* 卡库可能几十张，给个上限免得把面板撑爆 */
+.bv-map__monster-cards {
+  max-height: 220px;
+  overflow-y: auto;
+  /* 只允许纵向滚动：否则行内容一超宽，容器就成了横向滚动区，
+     能被 scrollIntoView 之类推到左边，导致**名字开头被裁**（2026-11-01 实测） */
+  overflow-x: hidden;
+}
+.bv-map__monster-card {
+  flex: 1;
+  /* min-width:0 是这条修复的关键：flex 子项默认 min-width:auto，
+     不肯缩到内容宽度以下，整行就会横向溢出 */
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  text-align: left;
+  overflow: hidden;
+}
+/* 选中态：描边 + 加粗，不靠颜色单独传意 */
+.bv-map__monster-card.is-picked {
+  border-color: var(--bv-accent, #c79640);
+  color: var(--bv-accent, #c79640);
+  font-weight: 600;
+}
+.bv-map__monster-name {
+  /* 名字（识别怪物的关键）永远在**最前**且不收缩，最多在尾部省略 */
+  flex: 0 0 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bv-map__monster-rest {
+  /* 余下的属性并入一格：宽度不够时只在**尾部**省略，绝不裁掉开头 */
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bv-map__monster-meta {
+  color: var(--bv-text-secondary, #666);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.bv-map__monster-tag {
+  color: var(--bv-accent, #c79640);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.bv-map__line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--bv-judge-extreme, #4a7c59);
+}
+.bv-map__roster-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bv-map__roster-hp {
+  min-width: 72px;
+  font-variant-numeric: tabular-nums;
+}
+.bv-map__roster-meta {
+  color: var(--bv-text-secondary, #666);
+  font-size: 12px;
+}
+.bv-map__roster-status {
+  min-width: 48px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--bv-text-secondary, #666);
+}
+/* 掉过血（含倒下）统一标红，一眼看出谁挨了打 */
+.bv-map__roster-hp.is-hurt,
+.bv-map__roster-status.is-hurt {
+  color: var(--bv-judge-fail, #c26640);
+  font-weight: 600;
+}
+.bv-map__danger {
+  font-weight: 600;
+  color: var(--bv-judge-fail, #c26640);
 }
 </style>

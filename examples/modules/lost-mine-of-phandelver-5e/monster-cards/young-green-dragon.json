@@ -1,0 +1,57 @@
+{
+  "id": "young-green-dragon",
+  "name": "青年青龙（毒牙）",
+  "cr": "8",
+  "ac": 18,
+  "hpExpr": "16d10+48",
+  "attackBonus": 7,
+  "damageExpr": "2d10+4",
+  "damageType": "piercing",
+  "speedFt": 80,
+  "attacksPerTurn": 3,
+  "reachFt": 10,
+  "size": 2,
+  "initiativeBonus": 1,
+  "immunities": ["poison"],
+  "notes": "多重攻击 3 次：啮咬 +7 2d10+4 穿刺 +2d6 毒素（触及 10）、爪击 +7 2d6+4 斩击 ×2（触及 5）；卡上只有一个 damageExpr，3 次都按啮咬本体掷，毒素与斩击类型需手动判。毒素吐息：充能 5，30 尺锥，DC 14 体质，12d6 毒素、成功半伤。speedFt 取飞行 80（步行 40 游泳 40）；免疫毒素、状态免疫中毒；盲视 30、黑暗视觉 120。HP 降到一半就飞离塔顶（雷树镇 7 区，赶走即可）。",
+  "source": "LMoP 附录 B / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "actions": [
+    {
+      "id": "poison-breath",
+      "name": "毒息",
+      "kind": "save",
+      "area": {
+        "shape": "cone",
+        "ft": 30,
+        "widthFt": 30,
+        "originIncluded": false
+      },
+      "save": {
+        "ability": "con",
+        "dc": 14
+      },
+      "damage": {
+        "expr": "12d6",
+        "type": "poison",
+        "halfOnSuccess": true
+      },
+      "recharge": {
+        "min": 5
+      },
+      "consumesTurn": true,
+      "notes": "充能 5–6：回合开始掷 d6，5 或 6 恢复。30 尺锥、DC 14 体质、失败 42（12d6）毒素、成功半伤。替代整个攻击动作（不叠在三次攻击之上）。",
+      "breath": true
+    }
+  ],
+  "type": "dragon",
+  "saveBonus": {
+    "str": 4,
+    "dex": 4,
+    "con": 6,
+    "int": 3,
+    "wis": 4,
+    "cha": 5
+  },
+  "conditionImmunities": ["poisoned"]
+}

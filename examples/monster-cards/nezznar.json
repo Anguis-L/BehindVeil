@@ -5,8 +5,24 @@
   "ac": 11,
   "hpExpr": "6d8",
   "attackBonus": 1,
-  "damageExpr": "1d6-1",
-  "notes": "卓尔法师，先用黑暗与蛛网控场",
+  "damageExpr": "1d6-1+1d6",
+  "damageType": "bludgeoning",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 1,
+  "notes": "卓尔法师，先用黑暗与蛛网控场。蜘蛛法杖 +1：1d6-1 钝击 + 1d6 毒素，骰式写成 `1d6-1+1d6`（引擎支持分段相加，已实测 rollDice 通过）；单一 damageType 记钝击，毒素那 1d6 判抗性时按毒素另算。**重击时 critDamageExpr 只翻倍第一组骰**（2d6-1+1d6），严格照规则应两组都翻倍，重击那一下手动补一颗 d6 毒素。精类血统（对抗魅惑豁免优势、魔法不能使其睡眠）；阳光敏感；豁免 INT+5 WIS+4；奥秘 +5 察觉 +4 隐匿 +3；黑暗视觉 120。",
   "source": "SRD 5.1 / 5e 图鉴数值",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "humanoid",
+  "sleepImmune": true,
+  "saveBonus": {
+    "str": -1,
+    "dex": 1,
+    "con": 0,
+    "int": 5,
+    "wis": 4,
+    "cha": 1
+  }
 }

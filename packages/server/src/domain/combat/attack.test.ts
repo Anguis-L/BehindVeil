@@ -133,6 +133,46 @@ describe('planAttack（命中判定）', () => {
     expect(p.reasons.join()).toContain('近身短打');
   });
 
+  /**
+   * P0-12：**近战武器攻击必须够得着**（战锤 5 尺触、140 尺外曾能照常掷骰并扣动作）。
+   *
+   * ⚠️ 判据刻意挂在显式入参 `enforceMeleeReach` 上，**不挂在 `reachFt` 上** ——
+   * `cast.ts` 给**法术攻击**也传 `reachFt: 5`（那里服务「5 尺内自动重击」），
+   * 拿 `reachFt` 判「够不够得着」会误杀 22 种 `attackKind: 'melee'` 的法术 ✗。
+   * 下面最后一条就是那个坑的**回归钉**（thorn-whip 式：30 尺近战法术攻击，不传标志 ⇒ 不 blocked）。
+   */
+  it('【P0-12】近战 5 尺触 + 距离 10 尺 ⇒ blocked，且原因可读', () => {
+    const p = base({ distanceFt: 10, reachFt: 5, enforceMeleeReach: true });
+    expect(p.blocked, '近战够不着必须拦').toBeDefined();
+    expect(p.blocked).toContain('10 尺');
+    expect(p.blocked).toContain('5 尺');
+    expect(p.blocked).toContain('超出触及范围');
+  });
+
+  it('【P0-12】近战 5 尺触 + 距离 5 尺 ⇒ 不 blocked（正常可打）', () => {
+    const p = base({ distanceFt: 5, reachFt: 5, enforceMeleeReach: true });
+    expect(p.blocked).toBeUndefined();
+    expect(p.expr).toBe('1d20+5>=15');
+  });
+
+  it('【P0-12 防回归】远程 100 尺（长射程内）⇒ 照旧不 blocked', () => {
+    const p = base({
+      distanceFt: 100,
+      reachFt: 5,
+      ranged: { normalFt: 80, longFt: 320 },
+      enforceMeleeReach: true,
+    });
+    expect(p.blocked).toBeUndefined();
+    expect(p.rangeBand).toBe('long');
+  });
+
+  it('【P0-12 防误杀】不传 enforceMeleeReach ⇒ 行为逐字段不变（thorn-whip 30 尺近战法术不能被拦）', () => {
+    // 30 尺 > reachFt 5，但**没声明是近战武器** ⇒ 不能拦（否则 22 种近战法术全废）
+    const p = base({ distanceFt: 30, reachFt: 5 });
+    expect(p.blocked).toBeUndefined();
+    expect(p.expr).toBe('1d20+5>=15');
+  });
+
   it('力竭 3 级：攻击加值 -6', () => {
     const p = base({
       attacker: { conditions: [{ id: 'exhaustion', label: '力竭', level: 3 }], attackBonus: 5 },
@@ -256,6 +296,98 @@ describe('applyDamageRules（抗性/易伤/免疫/临时生命值）', () => {
     expect(
       applyDamageRules({ total: 10, damageType: 'cold', resistances: ['fire'] }).hpDamage,
     ).toBe(10);
+  });
+});
+
+/**
+ * 魔法武器 × 「非魔法攻击抗性」（M25 / P1-2）。
+ *
+ * 这条是 LMoP 里就有的交互：怨灵/格里克的**钝击/穿刺/斩击抗性只对非魔法攻击生效**。
+ * 在魔法武器存在之前，怪物卡只能两种错法二选一（写进去＝把 +1 武器也减半；
+ * 不写＝抗性永远不生效）。现在两侧都有表达：攻击侧 `magical`，防御侧
+ * `nonmagicalResistances`。
+ */
+describe('applyDamageRules：魔法武器穿透非魔法抗性（P1-2）', () => {
+  it('普通武器吃非魔法抗性：减半', () => {
+    const r = applyDamageRules({
+      total: 9,
+      damageType: 'slashing',
+      nonmagicalResistances: ['bludgeoning', 'piercing', 'slashing'],
+    });
+    expect(r.hpDamage).toBe(4);
+    expect(r.steps.join()).toContain('非魔法');
+  });
+
+  it('魔法武器忽略非魔法抗性：全额', () => {
+    const r = applyDamageRules({
+      total: 9,
+      damageType: 'slashing',
+      magical: true,
+      nonmagicalResistances: ['bludgeoning', 'piercing', 'slashing'],
+    });
+    expect(r.hpDamage).toBe(9);
+  });
+
+  it('显式 magical:false 与缺省同口径（保守：按非魔法算）', () => {
+    const r = applyDamageRules({
+      total: 9,
+      damageType: 'slashing',
+      magical: false,
+      nonmagicalResistances: ['slashing'],
+    });
+    expect(r.hpDamage).toBe(4);
+  });
+
+  it('伤害类型不在非魔法抗性里 → 不受影响', () => {
+    const r = applyDamageRules({
+      total: 9,
+      damageType: 'fire',
+      nonmagicalResistances: ['bludgeoning', 'piercing', 'slashing'],
+    });
+    expect(r.hpDamage).toBe(9);
+  });
+
+  it('无条件抗性与魔法无关：+1 武器照样减半', () => {
+    const r = applyDamageRules({
+      total: 9,
+      damageType: 'fire',
+      magical: true,
+      resistances: ['fire'],
+    });
+    expect(r.hpDamage).toBe(4);
+  });
+
+  it('免疫与魔法无关：免疫该类型仍是 0', () => {
+    const r = applyDamageRules({
+      total: 9,
+      damageType: 'slashing',
+      magical: true,
+      immunities: ['slashing'],
+    });
+    expect(r.hpDamage).toBe(0);
+  });
+
+  it('易伤与魔法无关：魔法武器打易伤目标照样翻倍', () => {
+    const r = applyDamageRules({
+      total: 4,
+      damageType: 'bludgeoning',
+      magical: true,
+      vulnerabilities: ['bludgeoning'],
+    });
+    expect(r.hpDamage).toBe(8);
+  });
+
+  it('没有 nonmagicalResistances 时输出与旧实现逐字段一致（回归钉）', () => {
+    expect(applyDamageRules({ total: 7, damageType: 'slashing', magical: true })).toEqual({
+      hpDamage: 7,
+      tempAbsorbed: 0,
+      steps: [],
+    });
+    expect(applyDamageRules({ total: 7, damageType: 'slashing' })).toEqual({
+      hpDamage: 7,
+      tempAbsorbed: 0,
+      steps: [],
+    });
   });
 });
 

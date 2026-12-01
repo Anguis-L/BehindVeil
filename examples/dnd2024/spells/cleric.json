@@ -1,0 +1,1060 @@
+{
+  "classId": "cleric",
+  "name": "牧师",
+  "source": "5e 2024 玩家手册（法术名与结构）",
+  "spells": [
+    {
+      "level": 0,
+      "name": "神导术",
+      "enName": "Guidance",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "光亮术",
+      "enName": "Light",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "修复术",
+      "enName": "Mending",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "抵抗术",
+      "enName": "Resistance",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "圣火术",
+      "enName": "Sacred Flame",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "维生术",
+      "enName": "Spare the Dying",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "奇术",
+      "enName": "Thaumaturgy",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "亡者丧钟",
+      "enName": "Toll the Dead",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 0,
+      "name": "光耀祷词",
+      "enName": "Word of Radiance",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "灾祸术",
+      "enName": "Bane",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "祝福术",
+      "enName": "Bless",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 1,
+      "name": "命令术",
+      "enName": "Command",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "造水/枯水术",
+      "enName": "Create or Destroy Water",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "疗伤术",
+      "enName": "Cure Wounds",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "侦测善恶",
+      "enName": "Detect Evil and Good",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "侦测魔法",
+      "enName": "Detect Magic",
+      "school": "预言",
+      "concentration": true,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "侦测毒性和疾病",
+      "enName": "Detect Poison and Disease",
+      "school": "预言",
+      "concentration": true,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "光导箭",
+      "enName": "Guiding Bolt",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "治愈真言",
+      "enName": "Healing Word",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "致伤术",
+      "enName": "Inflict Wounds",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "防护善恶",
+      "enName": "Protection from Evil and Good",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 1,
+      "name": "净化饮食",
+      "enName": "Purify Food and Drink",
+      "school": "变化",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "庇护术",
+      "enName": "Sanctuary",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 1,
+      "name": "虔诚护盾",
+      "enName": "Shield of Faith",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "援助术",
+      "enName": "Aid",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "卜筮术",
+      "enName": "Augury",
+      "school": "预言",
+      "concentration": false,
+      "ritual": true,
+      "material": true
+    },
+    {
+      "level": 2,
+      "name": "目盲术/耳聋术",
+      "enName": "Blindness/Deafness",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "安定心神",
+      "enName": "Calm Emotions",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "不灭明焰",
+      "enName": "Continual Flame",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 2,
+      "name": "强化属性",
+      "enName": "Enhance Ability",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "寻找陷阱",
+      "enName": "Find Traps",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "遗体防腐",
+      "enName": "Gentle Repose",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": true,
+      "material": true
+    },
+    {
+      "level": 2,
+      "name": "定身类人",
+      "enName": "Hold Person",
+      "school": "惑控",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "次等复原术",
+      "enName": "Lesser Restoration",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "物件定位术",
+      "enName": "Locate Object",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "治疗祷言",
+      "enName": "Prayer of Healing",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "防护毒素",
+      "enName": "Protection from Poison",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "沉默术",
+      "enName": "Silence",
+      "school": "幻术",
+      "concentration": true,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "灵体武器",
+      "enName": "Spiritual Weapon",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 2,
+      "name": "守护之链",
+      "enName": "Warding Bond",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 2,
+      "name": "诚实之域",
+      "enName": "Zone of Truth",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "活化死尸",
+      "enName": "Animate Dead",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "活力灵光",
+      "enName": "Aura of Vitality",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "希望信标",
+      "enName": "Beacon of Hope",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "降咒",
+      "enName": "Bestow Curse",
+      "school": "死灵",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "鹰眼术",
+      "enName": "Clairvoyance",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 3,
+      "name": "造粮术",
+      "enName": "Create Food and Water",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "昼明术",
+      "enName": "Daylight",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "解除魔法",
+      "enName": "Dispel Magic",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "假死术",
+      "enName": "Feign Death",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "守卫刻纹",
+      "enName": "Glyph of Warding",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 3,
+      "name": "防护法阵",
+      "enName": "Magic Circle",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 3,
+      "name": "群体治愈真言",
+      "enName": "Mass Healing Word",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "融身入石",
+      "enName": "Meld into Stone",
+      "school": "变化",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "防护能量",
+      "enName": "Protection from Energy",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "移除诅咒",
+      "enName": "Remove Curse",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "回生术",
+      "enName": "Revivify",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 3,
+      "name": "短讯术",
+      "enName": "Sending",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "死者交谈",
+      "enName": "Speak with Dead",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "灵体卫士",
+      "enName": "Spirit Guardians",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "巧言术",
+      "enName": "Tongues",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 3,
+      "name": "水上行走",
+      "enName": "Water Walk",
+      "school": "变化",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "生命灵光",
+      "enName": "Aura of Life",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "净化灵光",
+      "enName": "Aura of Purity",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "放逐术",
+      "enName": "Banishment",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "操控水体",
+      "enName": "Control Water",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "防死结界",
+      "enName": "Death Ward",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "预言术",
+      "enName": "Divination",
+      "school": "预言",
+      "concentration": false,
+      "ritual": true,
+      "material": true
+    },
+    {
+      "level": 4,
+      "name": "行动自如",
+      "enName": "Freedom of Movement",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "信仰守卫",
+      "enName": "Guardian of Faith",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "生物定位术",
+      "enName": "Locate Creature",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 4,
+      "name": "塑石术",
+      "enName": "Stone Shape",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "原力法阵",
+      "enName": "Circle of Power",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "通神术",
+      "enName": "Commune",
+      "school": "预言",
+      "concentration": false,
+      "ritual": true,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "疫病术",
+      "enName": "Contagion",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "驱逐善恶",
+      "enName": "Dispel Evil and Good",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "焰击术",
+      "enName": "Flame Strike",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "指使术",
+      "enName": "Geas",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "高等复原术",
+      "enName": "Greater Restoration",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 5,
+      "name": "圣居",
+      "enName": "Hallow",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 5,
+      "name": "疫病虫群",
+      "enName": "Insect Plague",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "通晓传奇",
+      "enName": "Legend Lore",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 5,
+      "name": "群体疗伤术",
+      "enName": "Mass Cure Wounds",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 5,
+      "name": "异界誓缚",
+      "enName": "Planar Binding",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 5,
+      "name": "死者复活",
+      "enName": "Raise Dead",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 5,
+      "name": "探知术",
+      "enName": "Scrying",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 5,
+      "name": "天界召唤术",
+      "enName": "Summon Celestial",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "剑刃护壁",
+      "enName": "Blade Barrier",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "唤起亡灵",
+      "enName": "Create Undead",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "寻路术",
+      "enName": "Find the Path",
+      "school": "预言",
+      "concentration": true,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "禁制术",
+      "enName": "Forbiddance",
+      "school": "防护",
+      "concentration": false,
+      "ritual": true,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "重伤术",
+      "enName": "Harm",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "医疗术",
+      "enName": "Heal",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "英雄宴",
+      "enName": "Heroes' Feast",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "异界誓盟",
+      "enName": "Planar Ally",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "阳炎射线",
+      "enName": "Sunbeam",
+      "school": "塑能",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 6,
+      "name": "真知术",
+      "enName": "True Seeing",
+      "school": "预言",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 6,
+      "name": "回返真言",
+      "enName": "Word of Recall",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "咒唤圣光",
+      "enName": "Conjure Celestial",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "圣言术",
+      "enName": "Divine Word",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "以太化",
+      "enName": "Etherealness",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "火焰风暴",
+      "enName": "Fire Storm",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "位面转移",
+      "enName": "Plane Shift",
+      "school": "咒法",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 7,
+      "name": "律令巩固",
+      "enName": "Power Word Fortify",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "再生术",
+      "enName": "Regenerate",
+      "school": "变化",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 7,
+      "name": "复生术",
+      "enName": "Resurrection",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 7,
+      "name": "徽记术",
+      "enName": "Symbol",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 8,
+      "name": "反魔法场",
+      "enName": "Antimagic Field",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "操控天气",
+      "enName": "Control Weather",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "地震术",
+      "enName": "Earthquake",
+      "school": "变化",
+      "concentration": true,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 8,
+      "name": "圣洁灵光",
+      "enName": "Holy Aura",
+      "school": "防护",
+      "concentration": true,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 8,
+      "name": "阳炎爆",
+      "enName": "Sunburst",
+      "school": "塑能",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "星界投影",
+      "enName": "Astral Projection",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 9,
+      "name": "异界之门",
+      "enName": "Gate",
+      "school": "咒法",
+      "concentration": true,
+      "ritual": false,
+      "material": true
+    },
+    {
+      "level": 9,
+      "name": "群体医疗术",
+      "enName": "Mass Heal",
+      "school": "防护",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "律令医疗",
+      "enName": "Power Word Heal",
+      "school": "惑控",
+      "concentration": false,
+      "ritual": false,
+      "material": false
+    },
+    {
+      "level": 9,
+      "name": "完全复生术",
+      "enName": "True Resurrection",
+      "school": "死灵",
+      "concentration": false,
+      "ritual": false,
+      "material": true
+    }
+  ]
+}

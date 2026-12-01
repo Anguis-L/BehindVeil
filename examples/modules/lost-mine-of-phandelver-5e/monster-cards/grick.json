@@ -1,0 +1,21 @@
+{
+  "id": "grick",
+  "name": "格里克",
+  "cr": "2",
+  "ac": 14,
+  "hpExpr": "6d8",
+  "attackBonus": 4,
+  "damageExpr": "2d6+2",
+  "damageType": "slashing",
+  "speedFt": 30,
+  "attacksPerTurn": 2,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 2,
+  "nonmagicalResistances": ["bludgeoning", "piercing", "slashing"],
+  "notes": "多重攻击：触须 +4 2d6+2 斩击，**命中后**才对同目标再啄 +4 1d6+2 穿刺（卡上 damageExpr 只记触须；第 2 次攻击按触须掷会略高，严格照原书时第 2 次应换 1d6+2 且仅在命中后发生）。**抗非魔法攻击的钝/穿/斩**（已登记 `nonmagicalResistances`；+1 武器不吃这一条）。岩石伪装（岩石地形隐匿优势）；黑暗视觉 60。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "monstrosity",
+  "saveBonus": { "str": 2, "dex": 2, "con": 0, "int": -4, "wis": 2, "cha": -3 }
+}

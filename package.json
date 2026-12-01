@@ -24,7 +24,8 @@
     "aidle-verify-backup": "node packages/server/dist/cli/aidle-verify-backup.js",
     "aidle-reindex": "node packages/server/dist/cli/aidle-reindex.js",
     "check:licenses": "node scripts/check-licenses.mjs",
-    "verify": "pnpm format:check && pnpm lint && pnpm build && pnpm typecheck && pnpm test:coverage && pnpm bench && pnpm perf && pnpm check:licenses"
+    "verify": "pnpm format:check && pnpm lint && pnpm build && pnpm typecheck && pnpm test:coverage && pnpm bench && pnpm perf && pnpm check:licenses",
+    "seed": "node scripts/seed-example-module.mjs"
   },
   "devDependencies": {
     "@behindveil/shared": "workspace:*",

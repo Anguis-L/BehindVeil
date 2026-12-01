@@ -8,6 +8,7 @@ import {
   type Dnd5eAbility,
 } from '@behindveil/shared';
 import { effectsOf, exhaustionPenalty } from './conditions.js';
+import { joinBonusExpr } from './bonus-expr.js';
 
 /**
  * 豁免掷法（M21，T-M21-05）。
@@ -72,6 +73,12 @@ export interface SaveInput {
    * 缺省 `'normal'`。
    */
   mode?: AttackMode;
+  /**
+   * 豁免的**附加骰式**（祝福术 `1d4`，M25 / P2-10）：作为一条**独立骰**并入骰式，
+   * 不并进 `modifier`——原文是「每次豁免都多掷一颗 d4」。
+   * 缺省（不传）时输出与旧实现逐字段一致。
+   */
+  bonusExpr?: string;
 }
 
 export interface SavePlan {
@@ -152,13 +159,16 @@ export function resolveSave(input: SaveInput): SavePlan {
     };
   }
 
+  // ③.5 附加骰（祝福术 1d4）：作为**独立骰**进骰式，不进修正值（原文「每次都要掷」）。
+  if (input.bonusExpr !== undefined) reasons.push(`祝福：额外 ${input.bonusExpr}`);
+
   // ④ 优/劣势与骰式：拼法与 planAttack 保持一致（修正为 0 时省略加号）。
   const mode = input.mode ?? 'normal';
   const suffix = mode === 'advantage' ? ' adv' : mode === 'disadvantage' ? ' dis' : '';
   const modifierText = modifier === 0 ? '' : modifier > 0 ? `+${modifier}` : `${modifier}`;
 
   return {
-    expr: `1d20${modifierText}>=${input.dc}${suffix}`,
+    expr: `${joinBonusExpr(`1d20${modifierText}`, input.bonusExpr)}>=${input.dc}${suffix}`,
     modifier,
     reasons,
   };

@@ -1,0 +1,32 @@
+{
+  "spec": "chara_card_v3",
+  "spec_version": "3.0",
+  "data": {
+    "name": "LMoP 起始角色 ②：矮人·牧师（士兵）· 非官方快速卡",
+    "description": "非官方快速起始卡｜身份照模组 assets.json：矮人 · 牧师（士兵）｜目标：战功赫赫的老兵，信仰与战锤并重｜数值由本平台按 5e 2024 规则生成：标准数组 15/14/13/12/10/8 → 感15 体14 力13 敏12 魅10 智8（未套种族加值）；等级 1、XP 0、熟练 +2；HP 10 = 牧师 d8 满骰 8 + 体质 +2；AC 16 = 鳞甲 14 + 盾牌 2；豁免 感知·魅力；技能 医药·宗教（职业 2）+ 运动·威吓（士兵背景）；施法属性 感知（一环法术位 2，开团时由服务端按职业铺好）｜这不是 Starter Set 随附卡的原数值，角色名请玩家自取",
+    "scenario": "龙与地下城的失落矿坑（LMoP）起始角色：矮人·牧师（士兵）。身份照模组 assets.json，数值由本平台按 5e 2024 规则生成（非官方）。",
+    "first_mes": "",
+    "mes_example": "",
+    "extensions": {
+      "aidle": {
+        "rulebook": "dnd5e",
+        "pcSheet": {
+          "rulebook": "dnd5e",
+          "playerName": "矮人·牧师（士兵）",
+          "occupation": "非官方快速起始卡｜身份照模组 assets.json：矮人 · 牧师（士兵）｜目标：战功赫赫的老兵，信仰与战锤并重｜数值由本平台按 5e 2024 规则生成：标准数组 15/14/13/12/10/8 → 感15 体14 力13 敏12 魅10 智8（未套种族加值）；等级 1、XP 0、熟练 +2；HP 10 = 牧师 d8 满骰 8 + 体质 +2；AC 16 = 鳞甲 14 + 盾牌 2；豁免 感知·魅力；技能 医药·宗教（职业 2）+ 运动·威吓（士兵背景）；施法属性 感知（一环法术位 2，开团时由服务端按职业铺好）｜这不是 Starter Set 随附卡的原数值，角色名请玩家自取",
+          "abilities": { "str": 13, "dex": 12, "con": 14, "int": 8, "wis": 15, "cha": 10 },
+          "proficiencyBonus": 2,
+          "ac": 16,
+          "hp": { "max": 10, "current": 10 },
+          "proficientSkills": ["医药", "宗教", "运动", "威吓"],
+          "proficientSaves": ["wis", "cha"],
+          "classId": "cleric",
+          "level": 1,
+          "xp": 0,
+          "weapons": [{ "name": "战锤", "damageExpr": "1d8+1", "damageType": "bludgeoning" }],
+          "equippedWeapon": "战锤"
+        }
+      }
+    }
+  }
+}

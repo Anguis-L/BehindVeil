@@ -430,10 +430,29 @@ describe('自动伤害法术', () => {
   });
 });
 
-describe('功能类法术（房规 R3：只记账）', () => {
-  it('不产生任何数值目标，但记录专注', () => {
+/**
+ * 功能类法术的**文案契约（三分类）**——2026-10-31 改。
+ *
+ * 为什么改：原来这一段叫「房规 R3：只记账」，并**用 `bless` 当夹具**断言
+ * `steps` 含「具体效果由 KP 叙事裁决」。但 `bless` 规则上就是 **+1d4**
+ * （`numeric-not-modeled`）——**产品被改对了，测试还停在旧规格**。
+ * R3 的语义现在**只覆盖第一类**，所以三类各要有一条：
+ * ① `narrative-by-design`（叙述性）→ **R3 原句**（这类必须仍有测试，
+ *    否则将来有人把三类合并回一句，谁都不会红）；
+ * ② `numeric-not-modeled`（规则上有数值但引擎尚未实现）→ 新文案，
+ *    **且断言 ≠ R3 那句**（这是缺陷 2 的防回归点）；
+ * ③ `modeled`（已实现，如 `shield-of-faith`）→ cast 层**不下任何结论**，
+ *    由网关按映射表落板后如实播「已应用了什么」。
+ */
+describe('功能类法术的文案契约（三分类：叙述性 / 未实现 / 已实现）', () => {
+  /** ① 叙述性夹具：`light`——规则上本来就没有数值，交 KP 叙事表达是**正确**行为 */
+  const narrative = (): Spell => ({ ...bless(), id: 'light', name: '光亮术' });
+  /** ③ 已实现夹具：`shield-of-faith`——引擎会落 `acBonus: 2` */
+  const modeled = (): Spell => ({ ...bless(), id: 'shield-of-faith', name: '虔诚护盾' });
+
+  it('① 叙述性：不产生任何数值目标，但记录专注；文案就是 R3 原句', () => {
     const r = resolveCast({
-      spell: bless(),
+      spell: narrative(),
       caster: caster(),
       casterTokenId: 'pc:m1',
       slotLevel: 1,
@@ -452,6 +471,31 @@ describe('功能类法术（房规 R3：只记账）', () => {
     expect(r.steps.join()).toContain('具体效果由 KP 叙事裁决');
   });
 
+  it('② 规则上有数值但引擎尚未实现（`shield`）：文案**不是** R3 那句', () => {
+    const r = resolveCast({
+      // bless 已在 P2-10 做完整（→ modeled），这一类改用仍是「未实现」的 shield
+      spell: { ...bless(), id: 'shield', name: '护盾术' },
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [target()],
+    });
+    expect(r.steps.join()).toContain('但引擎尚未实现');
+    expect(r.steps.join()).not.toContain('具体效果由 KP 叙事裁决');
+  });
+
+  it('③ 已实现（`shield-of-faith`）：cast 层不下「由 KP 叙事裁决」这种结论', () => {
+    const r = resolveCast({
+      spell: modeled(),
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [target()],
+    });
+    expect(r.steps.join()).not.toContain('具体效果由 KP 叙事裁决');
+    expect(r.steps.join()).not.toContain('尚未实现');
+  });
+
   it('不专注的功能法术不记 rounds', () => {
     const util: Spell = {
       ...bless(),
@@ -466,6 +510,85 @@ describe('功能类法术（房规 R3：只记账）', () => {
     });
     expect(r.concentration).toBe(false);
     expect(r.concentrationRounds).toBeUndefined();
+  });
+});
+
+/**
+ * 治疗法术（2026-10-31 修复）。
+ *
+ * 修的是什么：`TargetResolution.healing` 字段一直存在，但 `cast.ts` 的 `utility`
+ * 分支把它一起吞掉了——7 个治疗法术（疗伤术/治愈真言/治疗祷言/活力灵光/
+ * 群体治愈真言/群体疗伤术/再生术）都是 `resolution: 'utility'`，于是
+ * **引擎从不产出治疗量**，网关也就无从落板。玩家施疗伤术什么都不发生。
+ */
+describe('治疗法术（healing 走数值结算，不是纯功能类）', () => {
+  const cureWounds = (): Spell => ({
+    ...bless(),
+    id: 'cure-wounds',
+    name: '疗伤术',
+    enName: 'Cure Wounds',
+    level: 1,
+    // 只列当前 `DND2024_CLASS_IDS` 里存在的职业（cleric 尚未纳入，见 P0-5 工单）。
+    // 这个用例测的是「有 healing 的 utility 法术会产数值」，与职业枚举无关。
+    classes: ['bard', 'druid', 'paladin'],
+    castingTime: { kind: 'action', text: '动作' },
+    range: { kind: 'touch', text: '触碰' },
+    duration: { concentration: false, text: '立即' },
+    resolution: 'utility',
+    healing: { expr: '2d8', upcastPerLevel: '2d8' },
+    targeting: 'creatures',
+  });
+
+  it('疗伤术产出 healing 而不是「只记账」', () => {
+    const r = resolveCast({
+      spell: cureWounds(),
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [target()],
+    });
+    expect(r.blocked).toBeUndefined();
+    expect(r.slotLevelUsed).toBe(1);
+    expect(r.targets[0]?.healing).toEqual({ expr: '2d8' });
+    // 关键回归：不能再落进「具体效果由 KP 叙事裁决」那条
+    expect(r.steps.join()).not.toContain('具体效果由 KP 叙事裁决');
+    expect(r.steps.join()).toContain('治疗');
+  });
+
+  it('升环治疗按超出环数叠加骰式（2 环 = 4d8）', () => {
+    const r = resolveCast({
+      spell: cureWounds(),
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 2,
+      targets: [target()],
+    });
+    expect(r.targets[0]?.healing?.expr).toBe('4d8');
+  });
+
+  it('多目标治疗每个目标都有 healing', () => {
+    const r = resolveCast({
+      spell: cureWounds(),
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [target(), { ...target(), tokenId: 'pc:m2', name: '乙' }],
+    });
+    expect(r.targets).toHaveLength(2);
+    expect(r.targets.every((t) => t.healing !== undefined)).toBe(true);
+  });
+
+  it('没有 healing 的**叙述性**法术仍然只记账（R3 覆盖这一类）', () => {
+    const r = resolveCast({
+      // 用叙述性夹具（`bless` 现在是 `numeric-not-modeled`，不再是 R3 那一类）
+      spell: { ...bless(), id: 'light', name: '光亮术' },
+      caster: caster(),
+      casterTokenId: 'pc:m1',
+      slotLevel: 1,
+      targets: [target()],
+    });
+    expect(r.targets[0]?.healing).toBeUndefined();
+    expect(r.steps.join()).toContain('具体效果由 KP 叙事裁决');
   });
 });
 

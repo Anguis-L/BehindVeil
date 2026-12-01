@@ -19,12 +19,24 @@
 pnpm install --frozen-lockfile --prod
 pnpm build
 
-# 密钥只走环境变量，不写进任何文件（NFR-03）
+# ① 先装内容（开箱即跑的唯一一条命令；幂等，可重复跑）
+pnpm seed          # = node scripts/seed-example-module.mjs
+                   #   示例模组 → data/modules/（含模组自带的 monster-cards/，如 LMoP 的 28 张）
+                   #   角色卡库 → data/cards/（界面「选择玩家卡 / 用卡声明」读它）
+
+# ② 密钥只走环境变量，不写进任何文件（NFR-03）
 export AIDLE_LLM_KEY=sk-xxxx
 export AIDLE_ADMIN_TOKEN=自己起一个长随机串   # 可选，见 §5
 
 node packages/server/dist/index.js
 ```
+
+> **`pnpm seed` 覆盖什么、不覆盖什么**（P2-23 起口径）：
+> **`examples/` 是种子，`data/` 是运行目录** —— seed **只补缺**：
+> 模组目录已存在就跳过（`--force` 才覆盖）；卡库**只写脚本自己产出的那些文件名**，
+> **`data/` 里用户自建/导入的卡一律不碰、不删**。
+> ⚠️ 但 `data/cards/` 里**由脚本生成的那几张不要手改**（改了下次 seed 会被覆盖，且 `pc-cards-library-sync` 用例会红）——
+> **想自定义就另存为一张新卡**。
 
 默认监听 `127.0.0.1:8787`。健康检查：
 

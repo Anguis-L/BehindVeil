@@ -15,6 +15,10 @@ import { DiceExpressionError, parseDiceExpr } from '../dice/parser.js';
 import { DND5E_DEFAULT_DC, createRuleBook } from '../rulebook/index.js';
 import type { RuleBook } from '../rulebook/types.js';
 import { resolvePc } from '../stateboard/roster.js';
+import { resolveCheck } from '../combat/resolve-check.js';
+import { armorClassOf } from '../battlemap/opportunity.js';
+import { spellEffectsOf } from '../combat/condition-source.js';
+import { attackBonusExprOf, checkBonusExprOf, saveBonusExprOf } from '../combat/spell-effects.js';
 import type {
   CheckDirective,
   DamageDirective,
@@ -56,6 +60,8 @@ export interface PcRoster {
 }
 
 export interface CheckExecutorDeps {
+  /** 目标 PC 所在状态板（附加骰的唯一读取口径要它；缺省视为未载入 → 不加附加骰） */
+  board?: StateBoard;
   roster: PcRoster;
   /**
    * 状态板里的怪物集合（M15，可选）：`check` 的 target 为 `mon:<id>` 时，
@@ -104,16 +110,34 @@ export interface AttackContext {
  * 攻击者侧的状态暂时留空：怪物没有状态建模，PC 的结构化状态又不在 `executeCheck`
  * 的依赖里。宁可少算一项，也不把「当前目标的状态」误当攻击者状态——那会反向给优势。
  */
-function planFromContext(attackBonus: number, ctx: AttackContext): AttackPlan {
+function planFromContext(
+  attackBonus: number,
+  ctx: AttackContext,
+  /** **攻击者**身上的附加骰（灾祸术 `-1d4` 等，P2-12）：带符号进骰式 */
+  bonusExpr?: string,
+): AttackPlan {
   return planAttack({
     attacker: { conditions: [], attackBonus },
     defender: { conditions: ctx.conditions ?? [], ac: ctx.ac },
     cover: ctx.cover ?? 'none',
     distanceFt: ctx.distanceFt ?? 5,
     reachFt: ctx.reachFt ?? 5,
+    // 近战武器攻击要校验触及（P0-12）：上下文里给了 `ranged` 时 planAttack 会走远程那支，
+    // 这个标志只在「没给 ranged」时生效（近战），与 `socket.ts` 的 combat:attack 同一口径。
+    // ⚠️ 生产环境目前**没有任何调用方传 `attackContext`**（只有测试传）⇒ AI 攻击在 production
+    // 走的还是旧路径 `1d20+bonus>=DC`、拿不到距离。这里先接好，等网关接上上下文即自动生效。
+    enforceMeleeReach: true,
+    ...(bonusExpr !== undefined ? { bonusExpr } : {}),
     ...(ctx.ranged !== undefined ? { ranged: ctx.ranged } : {}),
     ...(ctx.enemyWithin5ft !== undefined ? { enemyWithin5ft: ctx.enemyWithin5ft } : {}),
   });
+}
+
+/** 攻击者身上的附加骰（灾祸术等，P2-12）；没板就没有附加骰（零迁移） */
+function bonusExprFor(deps: CheckExecutorDeps, target: string): string | undefined {
+  const board = deps.board;
+  if (board === undefined) return undefined;
+  return attackBonusExprOf(board, board.map, target);
 }
 
 export type CheckExecution =
@@ -124,6 +148,18 @@ export type CheckExecution =
       /** PC 展示名与技能值（SystemMsg 回注文案 / DiceMsg 卡片用） */
       pcName: string;
       skillValue: number;
+      /**
+       * **用掉了「一次性」法术效果的令牌**（P2-12）：神导术/抵抗术这一类
+       * `expiresOn: 'used'` 的效果，在**本次**检定/豁免用掉之后必须清除——
+       * 由调用方（loop）走 `consumeSpellEffect` 端口落板并播报，**不能只标记一下**
+       * （清了却不告诉玩家，下一次检定没加成时会以为引擎坏了）。
+       */
+      useSpellEffectTokenId?: string;
+      /**
+       * 判定说明（P0-13）：例如「攻击检定的目标值取目标 AC（15）；KP 给的 dc 已不再用于攻击检定（未采用）」。
+       * 由调用方（loop）拼进回注文案 —— 缺省不传 ⇒ 输出与旧实现逐字段一致 ✓。
+       */
+      notes?: string[];
     }
   | { ok: false; code: 'E-AI-01'; reason: string };
 
@@ -151,7 +187,11 @@ export function executeCheck(directive: CheckDirective, deps: CheckExecutorDeps)
     // 未给时下面的旧路径**原样保留**，骰式与判定不变（向后兼容）。
     const attackContext = deps.attackContext;
     if (attackContext !== undefined) {
-      const plan = planFromContext(monster.attackBonus, attackContext);
+      const plan = planFromContext(
+        monster.attackBonus,
+        attackContext,
+        bonusExprFor(deps, directive.target),
+      );
       if (plan.blocked !== undefined) {
         return { ok: false, code: 'E-AI-01', reason: plan.blocked };
       }
@@ -161,6 +201,50 @@ export function executeCheck(directive: CheckDirective, deps: CheckExecutorDeps)
         kind: 'attack',
       });
       return { ok: true, roll, pcName: monster.name, skillValue: monster.attackBonus };
+    }
+    /**
+     * P0-13：**怪物攻击的目标值同样只能取目标 AC** —— 这是第二条路（`target=mon:` 在这里
+     * 提前 return，不走下面 5e 分支）✗。只修下面那一处就是「修一半」。
+     * 仅对 `kind:'attack'` 生效；非攻击的历史行为原样保留（这条分支也服务 COC7 之类）。
+     */
+    if (directive.kind === 'attack') {
+      const board = deps.board;
+      if (board === undefined) {
+        return {
+          ok: false,
+          code: 'E-AI-01',
+          reason: '攻击检定需要状态板才能取目标 AC（当前没有状态板）',
+        };
+      }
+      const defender = directive.defender;
+      if (defender === undefined) {
+        return {
+          ok: false,
+          code: 'E-AI-01',
+          reason:
+            '攻击检定必须给 `defender`（挨打者的令牌 id，如 `pc:m1` / `mon:<id>`）。`target` 是出手者，不是挨打者。',
+        };
+      }
+      const targetAc = armorClassOf(board, defender);
+      const expr = `1d20${modSuffix(monster.attackBonus)}>=${targetAc}`;
+      const roll = rollDice(expr, {
+        random: deps.random ?? createCsprngRandom(),
+        rulebook: deps.rulebook ?? DEFAULT_RULEBOOK,
+        kind: 'attack',
+      });
+      return {
+        ok: true,
+        roll,
+        pcName: monster.name,
+        skillValue: monster.attackBonus,
+        ...(directive.dc !== undefined
+          ? {
+              notes: [
+                `攻击检定的目标值取目标 AC（${targetAc}）；KP 给的 dc 已不再用于攻击检定（未采用）`,
+              ],
+            }
+          : {}),
+      };
     }
     const dc = directive.dc ?? DND5E_DEFAULT_DC[directive.difficulty];
     const expr = `1d20${modSuffix(monster.attackBonus)}>=${dc}`;
@@ -194,6 +278,13 @@ export function executeCheck(directive: CheckDirective, deps: CheckExecutorDeps)
   // 5e 是「d20+修正 够不够 DC」，generic 按 KP 配置的骰型与方向。三种情况的数值
   // 都来自名册（5e/generic 的修正值由服务端从卡面现取），AI 一律不传数值。
   let expr: string;
+  /** 本次检定是否用掉了「一次性」法术效果（神导术/抵抗术）→ 交 loop 落板 + 播报 */
+  let usedEffectTokenId: string | undefined;
+  /**
+   * 需要**明确告知**玩家的判定说明（P0-13）：如「攻击检定取了目标 AC，KP 给的 dc 未采用」。
+   * 由 loop 拼进 `ai_directive_result` 文案 —— **不静默** ✓（静默是这一年一直在杀的东西）。
+   */
+  const notes: string[] = [];
   let kind: DiceKind;
   if (rulebook.id === 'generic') {
     const config = rulebook.genericConfig;
@@ -222,16 +313,78 @@ export function executeCheck(directive: CheckDirective, deps: CheckExecutorDeps)
     // 未给 attackContext（或不是攻击类检定）时走下面的旧路径，骰式完全不变。
     const attackContext = deps.attackContext;
     if (directive.kind === 'attack' && attackContext !== undefined) {
-      const plan = planFromContext(lookup.value + pb, attackContext);
+      const plan = planFromContext(
+        lookup.value + pb,
+        attackContext,
+        bonusExprFor(deps, directive.target),
+      );
       if (plan.blocked !== undefined) {
         return { ok: false, code: 'E-AI-01', reason: plan.blocked };
       }
       expr = plan.expr;
+    } else if (directive.kind === 'attack') {
+      /**
+       * 攻击检定的目标值 **只能**取目标 AC（P0-13）。
+       *
+       * 修之前：这里落进下面的 `else`，用 `directive.dc ?? 默认档` 当目标值 ✗
+       * ⇒ **AI 能决定「打不打得中」的门槛**（`AGENTS.md`：不得让 LLM 产生判定结果）。
+       * 现在：`defender` → 状态板上那个令牌 → `armorClassOf`（与 `combat:attack` **同一口径**，
+       * 不新写一份 AC 计算 ✓）。**拿不到就明确失败，绝不回落 `directive.dc`** ✗。
+       */
+      const board = deps.board;
+      if (board === undefined) {
+        return {
+          ok: false,
+          code: 'E-AI-01',
+          reason: '攻击检定需要状态板才能取目标 AC（当前没有状态板）',
+        };
+      }
+      const defender = directive.defender;
+      if (defender === undefined) {
+        // 正常路径下 Schema 已拦（superRefine）；这是执行器的兜底，报错必须可操作——
+        // 它的读者是「刚写错的那个 LLM」。
+        return {
+          ok: false,
+          code: 'E-AI-01',
+          reason:
+            '攻击检定必须给 `defender`（挨打者的令牌 id，如 `pc:m1` / `mon:<id>`）。`target` 是出手者，不是挨打者。',
+        };
+      }
+      const targetAc = armorClassOf(board, defender);
+      const attackBonusExpr = checkBonusExprOf(board, board.map, directive.target);
+      const plan = resolveCheck({
+        base: lookup.value + pb,
+        // **目标值 = 目标 AC**，不是 directive.dc ✓
+        dc: targetAc,
+        ...(attackBonusExpr !== undefined ? { bonusExpr: attackBonusExpr } : {}),
+      });
+      expr = plan.expr;
+      usedEffectTokenId = usedSpellEffectToken(board, directive.target);
+      // 过渡期：KP 仍可能按旧习惯带 dc。**忽略它，但说出来**（不静默 ✓）。
+      if (directive.dc !== undefined) {
+        notes.push(
+          `攻击检定的目标值取目标 AC（${targetAc}）；KP 给的 dc 已不再用于攻击检定（未采用）`,
+        );
+      }
     } else {
-      expr = d20CheckExpr(
-        lookup.value + pb,
-        directive.dc ?? DND5E_DEFAULT_DC[directive.difficulty],
-      );
+      // P2-12：检定走**唯一入口** `resolveCheck`（拼法与旧 `d20CheckExpr` 逐字相同），
+      // 附加骰（神导术的一次性 `+1d4` / 抵抗术的豁免 `+1d4`）从**唯一读取口径**取。
+      // 目标若是「被灾祸术」的怪物，惩罚骰（`-1d4`）同样会出现在骰式里（骰式原文可见）。
+      const board = deps.board;
+      const isSave = directive.kind === 'save';
+      const bonusExpr =
+        board === undefined
+          ? undefined
+          : isSave
+            ? saveBonusExprOf(board, board.map, directive.target)
+            : checkBonusExprOf(board, board.map, directive.target);
+      const plan = resolveCheck({
+        base: lookup.value + pb,
+        dc: directive.dc ?? DND5E_DEFAULT_DC[directive.difficulty],
+        ...(bonusExpr !== undefined ? { bonusExpr } : {}),
+      });
+      expr = plan.expr;
+      usedEffectTokenId = usedSpellEffectToken(board, directive.target);
     }
     kind = directive.kind ?? 'ability';
   } else {
@@ -245,7 +398,14 @@ export function executeCheck(directive: CheckDirective, deps: CheckExecutorDeps)
     kind,
     difficulty: directive.difficulty,
   });
-  return { ok: true, roll, pcName: lookup.name, skillValue: lookup.value };
+  return {
+    ok: true,
+    roll,
+    pcName: lookup.name,
+    skillValue: lookup.value,
+    ...(usedEffectTokenId !== undefined ? { useSpellEffectTokenId: usedEffectTokenId } : {}),
+    ...(notes.length > 0 ? { notes } : {}),
+  };
 }
 
 /** 修正值后缀：0 → 空串，正数 → `+n`，负数 → `-n`（骰式文法不接受 `+-`） */
@@ -254,9 +414,17 @@ function modSuffix(modifier: number): string {
   return modifier > 0 ? `+${modifier}` : `${modifier}`;
 }
 
-/** 5e 检定骰式：`1d20+修正>=DC`；修正为零省略、为负改减号（骰式文法无 `+-`） */
-function d20CheckExpr(modifier: number, dc: number): string {
-  return `1d20${modSuffix(modifier)}>=${dc}`;
+/**
+ * 这个目标身上有没有**一次性**（`expiresOn: 'used'`）的法术效果？
+ * 有 → 返回它的令牌 id，供 loop 在掷完骰后**清除**并播报「已用于本次检定」。
+ *
+ * 判据是效果自己的 `expiresOn`（数据事实），不是一张法术名单。
+ */
+function usedSpellEffectToken(board: StateBoard | undefined, tokenId: string): string | undefined {
+  if (board === undefined) return undefined;
+  return spellEffectsOf(board, board.map, tokenId).some((e) => e.expiresOn === 'used')
+    ? tokenId
+    : undefined;
 }
 
 /** generic 检定骰式：`<主骰>+修正<op>目标`；修正口径与 d20CheckExpr 相同 */

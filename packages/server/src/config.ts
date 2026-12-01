@@ -11,8 +11,19 @@ import { z } from 'zod';
  * 拒绝装载——key 永不落盘。装载为同步操作（启动路径一次性调用）。
  */
 
-/** 与 NFR-03 语义一致的敏感字段模式（大小写不敏感，深扫全部层级） */
-const SENSITIVE_KEY_RE = /(api[-_]?key|apikey|token|secret|password|authorization)/i;
+/**
+ * 与 NFR-03 语义一致的敏感字段模式（大小写不敏感，深扫全部层级）。
+ *
+ * ⚠️ `token` 必须**整词**匹配、不能当子串（2026-11-02 实测踩到）：
+ * 旧写法 `/token/i` 会把自身配置项 **`maxTokens`** 判成敏感字段 ⇒
+ * 用户在 config.yaml 里写一个完全合法的 `llm.maxTokens: 4096`，服务直接**拒绝启动** ✗。
+ * 这正是「校验规则自己的误伤」最坏的形态：**它拦的不是坏人，是正确配置**。
+ * ⇒ 改成前后不能被字母数字粘住（`(?<![A-Za-z0-9])token(?![A-Za-z0-9])`），
+ * 既仍然拦住 `token` / `access_token` / `auth-token` / `tokens`，
+ * 又放过 `maxTokens` / `tokenizerModel` 这类**含 token 字样的正常配置**。
+ */
+const SENSITIVE_KEY_RE =
+  /(api[-_]?key|apikey|(?<![A-Za-z0-9])tokens?(?![A-Za-z0-9])|secret|password|authorization)/i;
 
 const ConfigFileSchema = z.object({
   host: z.string().default('127.0.0.1'),

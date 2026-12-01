@@ -70,6 +70,7 @@ function cls(id: 'fighter' | 'wizard', hitDie: number): ClassDefinition {
               : [],
       resources: [],
     })),
+    resourceLabels: [],
     source: 'test',
   };
 }

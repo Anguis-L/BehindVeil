@@ -1,9 +1,11 @@
 import {
   SPELL_SLOT_RESOURCE_NAMES,
+  parseSkillProficiencies,
   type Dnd2024ClassId,
   type Resource,
   type Spell,
 } from '@behindveil/shared';
+import { adminRequestJson } from './http.js';
 
 /**
  * 人物卡详情面板的数据层（M25）。
@@ -184,6 +186,9 @@ function coc7Sections(
 function dnd5eSections(
   sheet: Record<string, unknown>,
   resources: readonly Resource[],
+  classSkills?: readonly SheetRow[],
+  /** 服务端算好的派生只读值（P2-26）：前端只显示，不重算 */
+  derived?: { passivePerception?: number } | undefined,
 ): SheetSection[] {
   const basics: SheetRow[] = [];
   const name = sheet['playerName'];
@@ -263,6 +268,24 @@ function dnd5eSections(
   const weaponRows: SheetRow[] = [];
   const weapons = sheet['weapons'];
   const equipped = sheet['equippedWeapon'];
+  /**
+   * 当前持用武器名：与 `weaponOf`（服务端）同口径——`equippedWeapon` 按名字匹配，
+   * 匹配不到或没设就取清单第一件。展示若只认名字匹配，会出现「服务端在用它、
+   * 面板却没标已装备」的错位（旧卡尤其常见：根本没有 `equippedWeapon` 字段）。
+   */
+  const weaponNames = Array.isArray(weapons)
+    ? weapons
+        .map((w) =>
+          typeof w === 'object' &&
+          w !== null &&
+          typeof (w as Record<string, unknown>)['name'] === 'string'
+            ? ((w as Record<string, unknown>)['name'] as string)
+            : '',
+        )
+        .filter((n) => n !== '')
+    : [];
+  const activeWeaponName =
+    typeof equipped === 'string' && weaponNames.includes(equipped) ? equipped : weaponNames[0];
   if (Array.isArray(weapons)) {
     for (const w of weapons) {
       if (typeof w !== 'object' || w === null) continue;
@@ -274,13 +297,17 @@ function dnd5eSections(
       const range = ww['rangeFt'] as { normalFt?: number; longFt?: number } | undefined;
       const value = typeof dmg === 'string' ? dmg : '—';
       const noteParts: string[] = [];
+      // 魔法武器的 +N（M25 / P1-2）：展示层只读字段，进不进结算由服务端算。
+      // 值是卡上的原始骰式，加值另标——这样「哪来的 +1」看得见。
+      const magic = ww['magicBonus'];
+      if (typeof magic === 'number' && magic > 0) noteParts.push(`+${magic}（魔法武器）`);
       if (typeof type === 'string') noteParts.push(DAMAGE_TYPE_LABELS[type] ?? type);
       if (range !== undefined && typeof range.normalFt === 'number') {
         noteParts.push(
           `射程 ${range.normalFt}${typeof range.longFt === 'number' ? `/${range.longFt}` : ''} 尺`,
         );
       }
-      if (typeof equipped === 'string' && equipped === wname) noteParts.push('已装备');
+      if (activeWeaponName !== undefined && activeWeaponName === wname) noteParts.push('已装备');
       weaponRows.push({
         label: wname,
         value,
@@ -297,14 +324,65 @@ function dnd5eSections(
     }
   }
 
+  /**
+   * 非武器魔法物品（M25 / P1-2）。
+   *
+   * 「捡到 ≠ 戴上」在展示上也要看得出来：未装备的行照列，但标明未装备——
+   * 玩家才不会以为胸甲已经穿上了。分组只在有物品时出现（旧卡不渲染空分组）。
+   */
+  const itemRows: SheetRow[] = [];
+  const items = sheet['items'];
+  if (Array.isArray(items)) {
+    for (const it of items) {
+      if (typeof it !== 'object' || it === null) continue;
+      const ii = it as Record<string, unknown>;
+      const itemName = ii['name'];
+      if (typeof itemName !== 'string') continue;
+      const acBonus = ii['acBonus'];
+      // 「未装备（不生效）」把机制说透：玩家看到 +1 胸甲在背包里却不加 AC 时，
+      // 不该怀疑是系统算错了——是还没穿上。
+      const noteParts: string[] = [ii['equipped'] === true ? '已装备' : '未装备（不生效）'];
+      const extra = ii['notes'];
+      if (typeof extra === 'string' && extra !== '') noteParts.push(extra);
+      itemRows.push({
+        label: itemName,
+        value: typeof acBonus === 'number' ? `AC +${acBonus}` : '—',
+        note: noteParts.join(' · '),
+      });
+    }
+  }
+
+  /**
+   * **被动察觉**（P2-26）——**只显示服务端算好的值，前端不重算**。
+   *
+   * 为什么要这一行：LMoP 有大量「被动察觉 ≥ N 就自动发现」的判定
+   * （套索 12 / 陷坑 15 / 暗门 15 / 绊线 20），而此前**平台完全不给这个数** ⇒
+   * KP 只能拿散文里的数字自己心算。
+   *
+   * 为什么附 `note`（来源）：**「可解释、不假装权威」** —— Host 看到「12」时要能知道它是
+   * 「10 + 察觉修正（熟练 +2）」，否则他会怀疑这个数是猜的。
+   * ⚠️ 它**不是突袭判定**：突袭由 Host 手选（引擎有意不推导）。
+   */
+  const passivePerceptionRows: SheetRow[] =
+    typeof derived?.passivePerception === 'number'
+      ? [
+          {
+            label: '被动察觉',
+            value: String(derived.passivePerception),
+            note: '= 10 + 察觉修正（服务端现算，不存档）',
+          },
+        ]
+      : [];
+
   const sections: SheetSection[] = [
-    { id: 'basics', title: '基本信息', rows: basics },
+    // 职业技能熟练（可选清单）挂在「基本信息」最上面：建卡时最先要看的就是它
+    { id: 'basics', title: '基本信息', rows: [...(classSkills ?? []), ...basics] },
     { id: 'vitals', title: '状态值', rows: vitalRows },
     { id: 'abilities', title: '属性', rows: abilityRows },
     {
       id: 'skills',
       title: '熟练技能',
-      rows: skillRows,
+      rows: [...skillRows, ...passivePerceptionRows],
       emptyHint: '这张卡没有登记熟练技能。',
     },
     {
@@ -314,6 +392,9 @@ function dnd5eSections(
       emptyHint: '这张卡没有登记武器（攻击时按规则书的保守兜底计算）。',
     },
   ];
+  if (itemRows.length > 0) {
+    sections.push({ id: 'magicItems', title: '魔法物品', rows: itemRows });
+  }
   if (featRows.length > 0) sections.push({ id: 'feats', title: '专长', rows: featRows });
   if (resources.length > 0) {
     sections.push({
@@ -331,8 +412,8 @@ function dnd5eSections(
   return sections;
 }
 
-/** 伤害类型中文（与 shared 的 DamageType 对齐；展示用） */
-const DAMAGE_TYPE_LABELS: Record<string, string> = {
+/** 伤害类型中文（与 shared 的 DamageType 对齐；展示用。给与表单的选项也用它） */
+export const DAMAGE_TYPE_LABELS: Record<string, string> = {
   bludgeoning: '钝击',
   piercing: '穿刺',
   slashing: '斩击',
@@ -443,6 +524,69 @@ export function spellbookGroups(input: {
 }
 
 /** 整张卡的详情：分组 + 法术书（法术书单独给，因为渲染方式与普通分组不同） */
+/**
+ * 职业技能熟练行（M25 / P2-13）。
+ *
+ * 数据里的 `skillProficiencies` 是「枚举」或「任选 K 项：候选…」两种写法之一
+ * （解析口径在 shared 的 `parseSkillProficiencies`，唯一真源）。
+ * **解析不出来就响亮写在行里**（warn 行 + 原样把原因给人看）——不能让它静默变成
+ * 「这个职业没有可选技能」：诗人以前写的是「任选3项（见第一章）」，界面就是这么哑掉的。
+ */
+export function classSkillProficiencyRows(text: string): SheetRow[] {
+  const parsed = parseSkillProficiencies(text);
+  if (!parsed.ok) {
+    return [
+      {
+        label: '技能熟练',
+        value: `⚠️ ${parsed.message}`,
+        tone: 'warn' as const,
+      },
+    ];
+  }
+  const shape = parsed.value;
+  if (shape.kind === 'fixed') {
+    return [{ label: '技能熟练', value: shape.skills.join('、') }];
+  }
+  return [
+    {
+      label: `技能熟练（任选 ${shape.count} 项）`,
+      value: shape.skills.join('、'),
+      note: `共 ${shape.skills.length} 项可选`,
+    },
+  ];
+}
+
+/**
+ * 拉某个职业的定义（`GET /dnd2024/classes/:classId`，管理面令牌同其它规则数据接口）。
+ *
+ * 只需要 `skillProficiencies` 一个字段，但**不在这里兜底造数据**：拉不到就把原因带回去，
+ * 由界面显示成 warn 行。
+ *
+ * ⚠️ **行为变化（M25 / P2-18，有意为之）**：此前这里对非 401 的错误只回
+ * `职业数据拉取失败（500）`，把服务端 `message` 丢了；现在统一走 `http.ts` 的
+ * 「**服务端 message 优先**」口径——与其余 6 处一致。
+ */
+export async function fetchClassProficiencyText(input: {
+  classId: string;
+  adminToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ ok: boolean; text?: string; message?: string }> {
+  const res = await adminRequestJson<{ skillProficiencies?: unknown }>(
+    `/dnd2024/classes/${encodeURIComponent(input.classId)}`,
+    {},
+    {
+      adminToken: input.adminToken,
+      ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
+    },
+  );
+  if (!res.ok) return { ok: false, message: res.message };
+  const body = res.data;
+  if (typeof body?.skillProficiencies !== 'string') {
+    return { ok: false, message: `职业数据里没有 skillProficiencies（${input.classId}）` };
+  }
+  return { ok: true, text: body.skillProficiencies };
+}
+
 export interface PcSheetView {
   name: string;
   /** 「法师 5 级 · D&D 5e」这类一行摘要 */
@@ -468,6 +612,20 @@ export function pcSheetView(input: {
   spellsLoaded?: boolean;
   /** 状态（conditions）单独给：它有自己的渲染方式 */
   conditions?: readonly { label: string; note?: string }[];
+  /**
+   * 职业技能熟练（可选清单）行：由调用方先拉职业数据、用 `classSkillProficiencyRows` 解析后传入。
+   * 拉不到/解析不出时传 warn 行（**不许**静默当成「没有可选技能」）。
+   */
+  classSkills?: readonly SheetRow[];
+  /**
+   * **服务端算好的派生只读值**（P2-26）：目前只有被动察觉。
+   *
+   * ⚠️ **前端绝不自己算这个数** —— `10 + 察觉修正` 的唯一实现是服务端的
+   * `passivePerceptionOf`（`domain/rulebook/dnd5e.ts`）。在这里重算就是「同一规则两份实现」，
+   * 而两份实现会开始漂（我们杀了一年的病）。
+   * 服务端没给（例如 COC7 卡、或旧响应）⇒ 不显示这一行（零迁移）。
+   */
+  derived?: { passivePerception?: number } | undefined;
 }): PcSheetView {
   const { resources, spells, conditions } = input;
   const sheet = input.sheet;
@@ -511,7 +669,7 @@ export function pcSheetView(input: {
   }
 
   if (rulebookRaw === 'dnd5e') {
-    const sections = dnd5eSections(s, resources);
+    const sections = dnd5eSections(s, resources, input.classSkills, input.derived);
     if (conditions !== undefined && conditions.length > 0) {
       sections.push({
         id: 'conditions',
@@ -563,16 +721,20 @@ export function pcSheetView(input: {
 }
 
 /**
- * 会施法的职业（M25）。
+ * 会施法的职业（M25：补牧师；游荡者**不**在内）。
  *
- * 为什么不能直接用 `DND2024_CLASS_IDS`：那张表是「本库收录的六个职业」，
+ * 为什么不能直接用 `DND2024_CLASS_IDS`：那张表是「本库收录的职业」，
  * **战士也在里面，而战士不会施法**。用它判断会让战系角色也去拉 250KB 的法术库，
  * 还会显示一个空法术书——两个都是错的。
  *
- * 数据侧的法术 `classes` 字段同样只覆盖这六个，所以这里按「这六个里哪几个施法」定。
+ * 边界（P0-5 明确判断过）：游荡者本体不施法，只有**诡术师子职**才是 1/3 施法者
+ * （用智力）。子职施法不在本轮范围，所以 rogue 不进这张表——它打开详情页不拉
+ * 法术库是**正确**行为。牧师是准备施法者（感知），必须进：不进的话矮人牧师的卡
+ * 打开只会显示「没有法术」，而规则上他有一堆。
  */
 export const SPELLCASTING_CLASS_IDS: readonly Dnd2024ClassId[] = [
   'bard',
+  'cleric',
   'wizard',
   'sorcerer',
   'druid',

@@ -10,6 +10,7 @@ import {
   type Monster,
   type TokenState,
 } from '@behindveil/shared';
+import { occupiedCells } from '../combat/area.js';
 import { resetTokenTurn } from '../combat/action-economy.js';
 
 /**
@@ -80,8 +81,8 @@ export function initMap(input: {
   name: string;
   asset: string;
   grid: Grid;
-  pcs: Array<{ id: string; speedFt?: number }>;
-  monsters: Array<{ id: string; speedFt?: number }>;
+  pcs: Array<{ id: string; speedFt?: number; size?: number }>;
+  monsters: Array<{ id: string; speedFt?: number; size?: number }>;
   hazards?: MapHazard[];
   pois?: MapPoi[];
   playerVisible?: boolean;
@@ -90,26 +91,54 @@ export function initMap(input: {
   const tokens: TokenState[] = [];
   const pcCol = Math.min(1, grid.cols - 1);
   const monCol = Math.max(0, grid.cols - 2);
-  const used = new Set<string>();
 
-  const place = (id: string, startCol: number, speedFt: number | undefined): void => {
+  /**
+   * 摆一只棋子的第一个可用位置（先在本列往下找）。
+   *
+   * `size` 必须参与**两件事**（M25 / P1-9）——这是本函数原先的错：
+   * - **落点**：写死了 `size: 1` ✗ ⇒ 新地图上的青龙/枭熊仍是 1 格；
+   * - **占位判定**：原来只用一个 `used` 的「锚格」集合去重 ✗ ⇒ 两只 2×2 的怪会被摆在
+   *   相邻两行而**互相压住**（footprint 重叠）✗。现在复用 `cellsOverlap`（与 `placeToken` 同一判据 ✓）。
+   *
+   * 本列放不下时（例如窄图上大怪的 2×2 挤不进那一列）**退到整图找第一个空位**，
+   * 复用 `firstFreeCell` —— 否则会**静默不创建令牌**（那比「占 1 格」更糟：棋子直接不见了）。
+   */
+  const place = (id: string, startCol: number, speedFt: number | undefined, size: number): void => {
+    const rowOf = (col: number, row: number): Cell => ({ col, row });
     for (let row = 0; row < grid.rows; row += 1) {
-      const key = `${startCol},${row}`;
-      if (used.has(key)) continue;
-      used.add(key);
+      const cell = rowOf(startCol, row);
+      if (!cellInBounds(cell, grid, size)) break; // 整块必须界内（否则 placeToken 会拒绝）
+      if (tokens.some((t) => cellsOverlap({ cell, size }, t))) continue;
+      tokens.push({ id, cell, size, speedFt: speedFt ?? DEFAULT_SPEED_FT, movedFt: 0 });
+      return;
+    }
+    const probe: BattleMapState = {
+      name: input.name,
+      asset: input.asset,
+      grid,
+      tokens,
+      hazards: input.hazards ?? [],
+      pois: input.pois ?? [],
+      playerVisible: input.playerVisible ?? true,
+    };
+    const fallback = firstFreeCell(probe, 'right', size);
+    if (
+      cellInBounds(fallback, grid, size) &&
+      !tokens.some((t) => cellsOverlap({ cell: fallback, size }, t))
+    ) {
       tokens.push({
         id,
-        cell: { col: startCol, row },
-        size: 1,
+        cell: fallback,
+        size,
         speedFt: speedFt ?? DEFAULT_SPEED_FT,
         movedFt: 0,
       });
-      return;
     }
   };
 
-  for (const pc of input.pcs) place(tokenIdOfPc(pc.id), pcCol, pc.speedFt);
-  for (const mon of input.monsters) place(tokenIdOfMonster(mon.id), monCol, mon.speedFt);
+  for (const pc of input.pcs) place(tokenIdOfPc(pc.id), pcCol, pc.speedFt, pc.size ?? 1);
+  for (const mon of input.monsters)
+    place(tokenIdOfMonster(mon.id), monCol, mon.speedFt, mon.size ?? 1);
 
   return {
     name: input.name,
@@ -214,11 +243,30 @@ export function placeToken(
   return { ok: true, map: { ...map, tokens }, token, movedFt: 0 };
 }
 
-/** 从状态板同步令牌：新增角色补位、删除已离场的 */
+/**
+ * 从状态板同步令牌：新增角色补位、删除已离场的。
+ *
+ * ## `size` 必须跟着进来（M25 / P1-9）
+ *
+ * 体型在**卡 → 实例**这一段是通的（`domain/monster/library.ts` 拷了 `card.size`），
+ * 但**实例 → 令牌**这一段曾经断在这里：本函数的怪物参数**根本收不下 `size`** ✗
+ * ⇒ LMoP 的青龙/枭熊/食人魔/巨蜘蛛在板上**只占 1 格** ⇒ 距离与掩体全错。
+ * 现在参数收 `size` 并交给 `placeToken`（它本来就支持 ✓）。
+ *
+ * ## ⚠️ 只对「新放桌」生效 —— **这是有意为之，不是漏做**
+ *
+ * 下面 `present.has(id) → continue` ⇒ **已存在的令牌一律不动** ✓。所以：
+ * - **不做迁移**：本仓的既定不变量是「旧数据零迁移」✓；
+ * - **且它天然合法**：`TokenSize` 的默认值就是 `1`（`shared/src/battlemap.ts`）⇒
+ *   旧数据在新代码下**依然有效**，只是**显示如旧** ✓；
+ * - Host 想把一只旧棋子纠正成 2×2 → **重新放一次**（可接受路径）✓。
+ *
+ * 别为此加迁移：那会破掉上面那条不变量，而旧数据本身并没有坏掉 ✓。
+ */
 export function syncTokens(
   map: BattleMapState,
   pcs: Array<{ id: string }>,
-  monsters: Array<{ id: string; speedFt?: number }>,
+  monsters: Array<{ id: string; speedFt?: number; size?: number }>,
 ): BattleMapState {
   const want = new Set<string>([
     ...pcs.map((p) => tokenIdOfPc(p.id)),
@@ -235,7 +283,10 @@ export function syncTokens(
   for (const mon of monsters) {
     const id = tokenIdOfMonster(mon.id);
     if (present.has(id)) continue;
-    const placed = placeToken(next, id, firstFreeCell(next, 'right'), {
+    const size = mon.size ?? 1;
+    // 落点必须**按它的 size** 找（否则会给大怪选一个会压到相邻已占格的位置 ⇒ 见 firstFreeCell）
+    const placed = placeToken(next, id, firstFreeCell(next, 'right', size), {
+      size,
       ...(mon.speedFt !== undefined ? { speedFt: mon.speedFt } : {}),
     });
     if (placed.ok) next = placed.map;
@@ -243,14 +294,31 @@ export function syncTokens(
   return next;
 }
 
-/** 找第一个空格（默认从左上，`right` 时从右上） */
-export function firstFreeCell(map: BattleMapState, from: 'left' | 'right' = 'left'): Cell {
+/**
+ * 找第一个空格（默认从左上，`right` 时从右上）。
+ *
+ * `size` 必须传：**占位判定与落点选择要用同一个 size 假设** ✓。
+ * 此处曾硬编码 `size: 1` ✗ ⇒ 给一只 2×2 的龙找位置时只看**单格**是否被占
+ * ⇒ 「占 4 格，但落点可能压到相邻已占格」的半修复。
+ *
+ * 另外**候选格必须整块在界内**：否则会在右/下边缘给大怪选中一个放不下的格子 ⇒
+ * `placeToken` 判 `out-of-bounds` **拒绝** ⇒ **这只怪连令牌都不会有** ✗
+ * （那比「占 1 格」更糟）。**这是修 size 时最容易引入的新回归**。
+ *
+ * 判据一律复用 `cellsOverlap` / `cellInBounds`，不新写一套 ✓。
+ */
+export function firstFreeCell(
+  map: BattleMapState,
+  from: 'left' | 'right' = 'left',
+  size = 1,
+): Cell {
   const cols = [...Array(map.grid.cols).keys()];
   const order = from === 'left' ? cols : cols.reverse();
   for (const col of order) {
     for (let row = 0; row < map.grid.rows; row += 1) {
       const cell = { col, row };
-      if (!map.tokens.some((t) => cellsOverlap({ cell, size: 1 }, t))) return cell;
+      if (!cellInBounds(cell, map.grid, size)) continue;
+      if (!map.tokens.some((t) => cellsOverlap({ cell, size }, t))) return cell;
     }
   }
   return { col: 0, row: 0 };
@@ -304,13 +372,33 @@ export function distancesFrom(
 ): Array<{ tokenId: string; ft: number; squares: number }> {
   const from = tokenOf(map, tokenId);
   if (!from) return [];
+  /**
+   * 距离是**两块占地之间的最近格距**，不是两个锚格之间的距离（M25 / P1-9）。
+   *
+   * 为什么这对玩家可见：一只 2×2 的龙**锚格**在它的左上角 ⇒ 用锚格量会**偏大一格**，
+   * 界面于是告诉你「够不着」，而其实够得着 ✗。LMoP 里有巨龙（远距离交战）⇒ 不是理论问题。
+   * 判据复用 `occupiedCells`（`combat/area.ts`，与区域波及同一处）+ `distanceFt`，不新写几何 ✓。
+   */
+  const fromCells = occupiedCells(from);
   return map.tokens
     .filter((t) => t.id !== tokenId)
     .map((t) => {
-      const ft = distanceFt(from.cell, t.cell, map.grid.ftPerCell);
+      const ft = nearestFtBetween(fromCells, occupiedCells(t), map.grid.ftPerCell);
       return { tokenId: t.id, ft, squares: ft / map.grid.ftPerCell };
     })
     .sort((a, b) => a.ft - b.ft);
+}
+
+/** 两组格之间的**最近**格距（一方只有一格时退化为普通距离 ✓） */
+function nearestFtBetween(a: Cell[], b: Cell[], ftPerCell: number): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (const ca of a) {
+    for (const cb of b) {
+      const d = distanceFt(ca, cb, ftPerCell);
+      if (d < best) best = d;
+    }
+  }
+  return Number.isFinite(best) ? best : 0;
 }
 
 /** 玩家可见的危险物（未揭示的藏起来——但不能藏已触发的，否则「炸了却看不见」） */
@@ -379,7 +467,7 @@ export function mapFromLibrary(
 export function rebuildTokens(
   target: BattleMapState,
   pcs: Array<{ id: string }>,
-  monsters: Array<{ id: string; speedFt?: number }>,
+  monsters: Array<{ id: string; speedFt?: number; size?: number }>,
 ): BattleMapState {
   const placed = initMap({
     name: target.name,

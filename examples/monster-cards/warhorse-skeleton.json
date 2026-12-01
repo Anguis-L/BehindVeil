@@ -8,5 +8,7 @@
   "damageExpr": "1d6+4",
   "notes": "先攻 +1",
   "source": "5e 2024 怪物图鉴（数值）",
-  "createdAt": "2026-10-28T00:00:00.000Z"
+  "createdAt": "2026-10-28T00:00:00.000Z",
+  "type": "undead",
+  "sleepImmune": true
 }

@@ -276,6 +276,7 @@ describe('放桌时拷贝数据卡字段（T-M22-05）', () => {
         'size',
         'initiativeBonus',
         'resistances',
+        'nonmagicalResistances',
         'immunities',
         'vulnerabilities',
         'ranged',
@@ -334,9 +335,44 @@ describe('放桌时的引用独立与逐字段对齐（T-M22-06）', () => {
     size: 2,
     initiativeBonus: 3,
     resistances: ['fire', 'cold'],
+    // 「只对非魔法攻击生效」的抗性（M25 / P1-2）：同样是纯数组，进夹具才被「自动覆盖」罩住
+    nonmagicalResistances: ['bludgeoning', 'piercing', 'slashing'],
     immunities: ['poison'],
     vulnerabilities: ['radiant'],
     ranged: { normalFt: 80, longFt: 320 },
+    /**
+     * 生物类型（M25 / P2-2）：放进夹具的理由同 `actions`——「自动覆盖」枚举的是卡上
+     * 真实存在的 key，夹具里没有 `type` 时白名单漏拷它测试也不会红。
+     */
+    type: 'undead',
+    /**
+     * 特殊动作（M25 / P1-1）：**对象数组 + 两层嵌套**。
+     *
+     * 放进这份夹具的意义：下面那条「自动覆盖」测试枚举的是**卡上真实存在的 key**，
+     * 夹具里没有 `actions` 时 `copyCardFields` 漏拷它也不会红——正是这次真实发生的
+     * 静默失效（内容写对了却到不了运行时）。放进来之后，白名单一漏就立刻红。
+     * 两条动作分别覆盖 save+area+recharge 与 attack+rider 两种形状。
+     */
+    actions: [
+      {
+        id: 'poison-breath',
+        name: '毒息',
+        kind: 'save',
+        area: { shape: 'cone', ft: 30, widthFt: 30, originIncluded: false },
+        save: { ability: 'con', dc: 14 },
+        damage: { expr: '12d6', type: 'poison', halfOnSuccess: true },
+        recharge: { min: 5 },
+        consumesTurn: true,
+      },
+      {
+        id: 'life-drain',
+        name: '生命汲取',
+        kind: 'attack',
+        attackBonus: 5,
+        damage: { expr: '3d8+3', type: 'necrotic' },
+        rider: { save: { ability: 'con', dc: 13 }, effect: 'reduce-hp-max' },
+      },
+    ],
   };
 
   /**
@@ -359,6 +395,7 @@ describe('放桌时的引用独立与逐字段对齐（T-M22-06）', () => {
     'size',
     'initiativeBonus',
     'resistances',
+    'nonmagicalResistances',
     'immunities',
     'vulnerabilities',
     'ranged',
@@ -382,6 +419,23 @@ describe('放桌时的引用独立与逐字段对齐（T-M22-06）', () => {
     expect(first.resistances).toEqual(['fire', 'cold', 'acid']);
     expect(second.resistances).toEqual(['fire', 'cold']);
     expect(saved.card.resistances).toEqual(['fire', 'cold']);
+  });
+
+  it('引用独立：push 第 1 只的 nonmagicalResistances，第 2 只与卡都不受影响', async () => {
+    const saved = await saveMonsterCard(layout, FULL_CARD_INPUT);
+    if (!saved.ok) throw new Error('建卡失败');
+    const { added } = spawnMonsters(saved.card, 2, undefined);
+    const [first, second] = added as [Monster, Monster];
+
+    // 「只对非魔法攻击生效」的抗性（M25 / P1-2）与 resistances 同一口径：
+    // 浅拷不共享引用，否则改一只实例的条件抗性会连卡与其它实例一起改。
+    expect(first.nonmagicalResistances).not.toBe(saved.card.nonmagicalResistances);
+    expect(first.nonmagicalResistances).not.toBe(second.nonmagicalResistances);
+
+    first.nonmagicalResistances!.push('acid');
+    expect(first.nonmagicalResistances).toEqual(['bludgeoning', 'piercing', 'slashing', 'acid']);
+    expect(second.nonmagicalResistances).toEqual(['bludgeoning', 'piercing', 'slashing']);
+    expect(saved.card.nonmagicalResistances).toEqual(['bludgeoning', 'piercing', 'slashing']);
   });
 
   it('引用独立：改第 1 只的 ranged 属性，第 2 只与卡都不受影响', async () => {
@@ -501,6 +555,7 @@ describe('放桌时的引用独立与逐字段对齐（T-M22-06）', () => {
         'size',
         'initiativeBonus',
         'resistances',
+        'nonmagicalResistances',
         'immunities',
         'vulnerabilities',
         'ranged',

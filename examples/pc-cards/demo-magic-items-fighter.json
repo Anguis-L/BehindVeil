@@ -1,0 +1,49 @@
+{
+  "id": "demo-magic-items-fighter",
+  "name": "验收示范：塔隆 + 龙卫（非官方预生成卡）",
+  "sheet": {
+    "rulebook": "dnd5e",
+    "playerName": "验收示范 · 阿尔德里克",
+    "occupation": "示范卡：用于验收/演示魔法物品的加值路径，不是 LMoP 官方预生成角色",
+    "abilities": {
+      "str": 16,
+      "dex": 12,
+      "con": 14,
+      "int": 10,
+      "wis": 13,
+      "cha": 8
+    },
+    "proficiencyBonus": 2,
+    "ac": 18,
+    "hp": { "max": 28, "current": 28 },
+    "proficientSkills": ["运动", "察觉", "威吓"],
+    "proficientSaves": ["str", "con"],
+    "classId": "fighter",
+    "level": 3,
+    "xp": 900,
+    "subclass": "勇士",
+    "weapons": [
+      {
+        "name": "塔隆",
+        "damageExpr": "1d8+3",
+        "damageType": "slashing",
+        "magicBonus": 1
+      }
+    ],
+    "equippedWeapon": "塔隆",
+    "items": [
+      {
+        "name": "龙卫",
+        "equipped": true,
+        "acBonus": 1
+      },
+      {
+        "name": "防护戒指",
+        "equipped": false,
+        "acBonus": 1
+      }
+    ]
+  },
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "updatedAt": "2026-10-31T00:00:00.000Z"
+}

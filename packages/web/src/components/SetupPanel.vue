@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useSessionStore } from '../stores/session';
+import { setupPcCards } from '../pc-cards';
 import LlmSettingsPanel from './LlmSettingsPanel.vue';
 import ModuleGallery from './ModuleGallery.vue';
 
@@ -56,9 +57,10 @@ function rulebookLabel(id: string): string {
   return RULEBOOK_LABEL[id] ?? id;
 }
 
-const isHost = computed(() => store.role === 'host');
-/** 可分配的角色：卡库里的玩家卡（KP 卡不能当 PC） */
-const pcCards = computed(() => store.cards.filter((c) => c.kind === 'pc'));
+// 开局准备（分配角色/开团）同样对副 Host 开放：服务端本已放行（M25 / P2-3）
+const isHost = computed(() => store.canHost);
+/** 可分配的角色：卡库里的玩家卡（KP 卡不能当 PC），按「起始角色 ① ② ③…」编号排列 */
+const pcCards = computed(() => setupPcCards(store.cards));
 /** 参与游戏的成员：Host 与玩家；旁观者不分配角色 */
 const seats = computed(() => store.members.filter((m) => m.role !== 'observer'));
 
@@ -147,7 +149,7 @@ watch(
   () => void store.loadSetupData(),
 );
 watch(
-  () => store.adminToken,
+  () => store.hasAdminToken,
   () => void store.loadSetupData(),
 );
 </script>

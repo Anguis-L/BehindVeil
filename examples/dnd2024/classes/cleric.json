@@ -1,0 +1,73 @@
+{
+  "id": "cleric",
+  "name": "牧师",
+  "primaryAbility": "感知",
+  "hitDie": 8,
+  "savingThrows": "感知与魅力",
+  "skillProficiencies": "选择2项：历史、洞悉、医药、游说、宗教",
+  "armorTraining": "轻甲、中甲和盾牌",
+  "weaponProficiencies": "简易武器",
+  "spellcasting": { "ability": "感知" },
+  "levels": [
+    { "level": 1, "pb": 2, "features": ["施法", "圣职"], "resources": [3, 4, 2] },
+    { "level": 2, "pb": 2, "features": ["引导神力"], "resources": [2, 3, 5, 3] },
+    { "level": 3, "pb": 2, "features": ["牧师子职"], "resources": [2, 3, 6, 4, 2] },
+    { "level": 4, "pb": 2, "features": ["属性值提升"], "resources": [2, 4, 7, 4, 3] },
+    { "level": 5, "pb": 3, "features": ["灼净亡灵"], "resources": [2, 4, 9, 4, 3, 2] },
+    { "level": 6, "pb": 3, "features": ["子职特性"], "resources": [3, 4, 10, 4, 3, 3] },
+    { "level": 7, "pb": 3, "features": ["受祝击"], "resources": [3, 4, 11, 4, 3, 3, 1] },
+    { "level": 8, "pb": 3, "features": ["属性值提升"], "resources": [3, 4, 12, 4, 3, 3, 2] },
+    { "level": 9, "pb": 4, "features": [], "resources": [3, 4, 14, 4, 3, 3, 3, 1] },
+    { "level": 10, "pb": 4, "features": ["神圣干预"], "resources": [3, 5, 15, 4, 3, 3, 3, 2] },
+    { "level": 11, "pb": 4, "features": [], "resources": [3, 5, 16, 4, 3, 3, 3, 2, 1] },
+    { "level": 12, "pb": 4, "features": ["属性值提升"], "resources": [3, 5, 16, 4, 3, 3, 3, 2, 1] },
+    { "level": 13, "pb": 5, "features": [], "resources": [3, 5, 17, 4, 3, 3, 3, 2, 1, 1] },
+    {
+      "level": 14,
+      "pb": 5,
+      "features": ["精通受祝击"],
+      "resources": [3, 5, 17, 4, 3, 3, 3, 2, 1, 1]
+    },
+    { "level": 15, "pb": 5, "features": [], "resources": [3, 5, 18, 4, 3, 3, 3, 2, 1, 1, 1] },
+    {
+      "level": 16,
+      "pb": 5,
+      "features": ["属性值提升"],
+      "resources": [3, 5, 18, 4, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 17,
+      "pb": 6,
+      "features": ["子职特性"],
+      "resources": [3, 5, 19, 4, 3, 3, 3, 2, 1, 1, 1, 1]
+    },
+    { "level": 18, "pb": 6, "features": [], "resources": [4, 5, 20, 4, 3, 3, 3, 3, 1, 1, 1, 1] },
+    {
+      "level": 19,
+      "pb": 6,
+      "features": ["传奇恩惠"],
+      "resources": [4, 5, 21, 4, 3, 3, 3, 3, 2, 1, 1, 1]
+    },
+    {
+      "level": 20,
+      "pb": 6,
+      "features": ["进阶神圣干预"],
+      "resources": [4, 5, 22, 4, 3, 3, 3, 3, 2, 2, 1, 1]
+    }
+  ],
+  "resourceLabels": [
+    "引导神力",
+    "戏法",
+    "准备法术",
+    "一环法术位",
+    "二环法术位",
+    "三环法术位",
+    "四环法术位",
+    "五环法术位",
+    "六环法术位",
+    "七环法术位",
+    "八环法术位",
+    "九环法术位"
+  ],
+  "source": "5e 2024 玩家手册（数值与特性名）"
+}

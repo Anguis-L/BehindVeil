@@ -36,6 +36,38 @@ const closers: Array<() => Promise<void>> = [];
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * **等条件成立**（M25 / P2-17）——不要用固定 `sleep(毫秒)` 当同步手段。
+ *
+ * 病史：这条用例原本 `await sleep(400)` 之后就去读索引，注释写着「主链路是同步落盘，
+ * 这里只给广播与索引追加留余量」。**单跑必绿、满载必红**：机器一忙，400ms 就不够，
+ * 于是「索引应含发言行，现有 0 行」——而它断言的其实是**对外承诺**（索引里最终能查到这一行），
+ * **不是**「400ms 内能查到」。用固定时长当同步，等于把「测试机的负载」写进了规格。
+ *
+ * 这里改成轮询：条件一成立就继续（快机器上比 sleep 更快），超时才失败，
+ * 且**把最后一次看到的真实状态写进失败信息**（便于下次一眼看出是窗口问题还是真缺陷）。
+ */
+async function waitFor<T>(
+  what: string,
+  probe: () => Promise<{ done: boolean; value?: T; state: unknown }>,
+  deadlineMs = 15_000,
+): Promise<T> {
+  const started = Date.now();
+  let state: unknown = null;
+  for (;;) {
+    const got = await probe();
+    if (got.done) return got.value as T;
+    state = got.state;
+    const waited = Date.now() - started;
+    if (waited >= deadlineMs) {
+      throw new Error(
+        `等不到「${what}」（已等 ${waited}ms）；最后一次轮询看到的状态：${JSON.stringify(state)?.slice(0, 400)}`,
+      );
+    }
+    await sleep(50);
+  }
+}
+
 async function connect(port: number): Promise<Socket> {
   const socket = io(`http://127.0.0.1:${port}`, {
     auth: { protocol: PROTOCOL_VERSION },
@@ -136,9 +168,18 @@ describe('全局索引接线（FR-34）', () => {
       await Promise.race([app.close().catch(() => undefined), sleep(2_000)]);
     });
     await app.listen({ port: 0, host: '127.0.0.1' });
-    await sleep(150);
     const port = (app.server.address() as { port: number }).port;
     const base = `http://127.0.0.1:${port}`;
+    // 原来这里是 `sleep(150)` 等服务端开始应答——固定时长同样是「把负载写进规格」。
+    // 改成探活的**条件**：/healthz 一 ok 就继续。
+    await waitFor('服务端开始应答 /healthz', async () => {
+      try {
+        const res = await fetch(`${base}/healthz`);
+        return { done: res.ok, state: { status: res.status } };
+      } catch (err) {
+        return { done: false, state: String(err) };
+      }
+    });
 
     const room = (await (
       await fetch(`${base}/rooms`, {
@@ -184,9 +225,19 @@ describe('全局索引接线（FR-34）', () => {
     host.emit('msg:send', { type: 'ic', content: MARKER });
     host.emit('dice:roll', { expr: '1d100', hidden: true });
 
-    await sleep(400); // 主链路是同步落盘，这里只给广播与索引追加留余量
+    // 原来这里是 `await sleep(400)`。断言的是**对外承诺**（索引里最终出现这两行），
+    // 不是「400ms 内出现」——所以等条件，不等时长。
+    const rows = await waitFor('索引里出现发言行与暗骰行', async () => {
+      const seen = await readIndex(dataDir);
+      const ic = seen.find((row) => row['type'] === 'ic' && row['content'] === MARKER);
+      const dice = seen.find((row) => row['type'] === 'dice');
+      return {
+        done: ic !== undefined && dice !== undefined,
+        value: seen,
+        state: { 行数: seen.length, 有发言行: ic !== undefined, 有暗骰行: dice !== undefined },
+      };
+    });
 
-    const rows = await readIndex(dataDir);
     const icRow = rows.find((row) => row['type'] === 'ic' && row['content'] === MARKER);
     expect(icRow, `索引应含发言行，现有 ${rows.length} 行`).toBeDefined();
     expect(icRow!['roomId']).toBe(room.id);

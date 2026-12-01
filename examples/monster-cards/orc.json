@@ -1,0 +1,27 @@
+{
+  "id": "orc",
+  "name": "兽人",
+  "cr": "1/2",
+  "ac": 13,
+  "hpExpr": "2d8+6",
+  "attackBonus": 5,
+  "damageExpr": "1d12+3",
+  "damageType": "slashing",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 1,
+  "notes": "巨斧 +5 1d12+3 斩击；标枪 +5（近 1d6+3、远 1d6+3，30/120 尺）——标枪伤害式与卡上的巨斧不同，而引擎只有一个 damageExpr，登记 ranged 会让远程打出 1d12+3，故未写入、由 KP 手动掷。侵略性：附赠动作朝可见敌人移动到其速度上限。威吓 +2；黑暗视觉 60。翼龙岩 7 只（含布鲁戈 30 HP），野外 1d4+2。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "type": "humanoid",
+  "saveBonus": {
+    "str": 3,
+    "dex": 1,
+    "con": 3,
+    "int": -2,
+    "wis": 0,
+    "cha": 0
+  }
+}

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { io } from 'socket.io-client';
-import type { Message, Session, SessionSettings } from '@behindveil/shared';
+import type { Message, Session, SessionSettings, StateBoard } from '@behindveil/shared';
+import { readAdminToken } from '../admin-token.js';
 
 /**
  * T-M1-10：会话 store（进房 → 消息流 → 断线重连）。
@@ -18,6 +19,8 @@ interface JoinAckShape {
   role?: string;
   activeSessionId?: string | null;
   lastSeq?: number;
+  /** 副 Host 身份（M25 / P2-3） */
+  coHostMemberId?: string | null;
   members?: Array<{ id: string; name: string; role: string }>;
   message?: string;
 }
@@ -47,13 +50,25 @@ interface FakeResponse {
   ok: boolean;
   status: number;
   json: () => Promise<unknown>;
+  /**
+   * 真 `Response` 同时有 `text()` 与 `json()`；管理面请求层（`http.ts`）**先读 text 再解析**
+   * （这样 204 空体、非 JSON 错误体都能优雅处理）——所以假响应也必须提供 `text()`，
+   * 否则测的是「假对象」，不是真行为。
+   */
+  text: () => Promise<string>;
 }
 
 const fetchMock = vi.fn<(input: string | URL, init?: RequestInit) => Promise<FakeResponse>>();
 
 /** 管理面 REST 的假响应（默认 200） */
 function jsonResponse(payload: unknown, status = 200): FakeResponse {
-  return { ok: status >= 200 && status < 300, status, json: async () => payload };
+  const body = payload === undefined ? '' : JSON.stringify(payload);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => payload,
+    text: async () => body,
+  };
 }
 
 function headersOf(call: unknown): Record<string, string> {
@@ -335,6 +350,30 @@ describe('掷骰（T-M4-02，FR-06/14）', () => {
   });
 });
 
+describe('叙事进度回滚（J6 / task-61）：revertNarrative 走既有 socket 封装', () => {
+  it('emit `narrative:revert`，载荷是空对象（服务端只认「最近一次」）', () => {
+    const store = useSessionStore();
+    store.activeSessionId = 's_1';
+    store.send('ic', 'x'); // 惰性触发 getSocket
+    fake.socket.emit.mockClear();
+
+    store.revertNarrative();
+
+    expect(fake.socket.emit).toHaveBeenCalledWith('narrative:revert', {});
+  });
+
+  it('没开团（无 activeSessionId）不发事件（别让服务端回「尚未开团」）', () => {
+    const store = useSessionStore();
+    store.activeSessionId = null;
+    store.send('ic', 'x');
+    fake.socket.emit.mockClear();
+
+    store.revertNarrative();
+
+    expect(fake.socket.emit).not.toHaveBeenCalledWith('narrative:revert', {});
+  });
+});
+
 describe('KP prompt 预览（T-M2-09，FR-13）', () => {
   it('host 触发 requestPreview：emit kp:previewPrompt 并进入 loading', () => {
     const store = useSessionStore();
@@ -554,12 +593,15 @@ describe('KP 控制台：实时指标（T-M6-05，FR-13 / R-02）', () => {
 });
 
 describe('KP 控制台：管理令牌（T-M6-04）', () => {
-  it('setAdminToken：进 state 并落 sessionStorage', () => {
+  it('setAdminToken：落 sessionStorage（唯一真源）+ 更新「填没填」的布尔', () => {
     const store = useSessionStore();
 
     store.setAdminToken('  tok-abc  ');
 
-    expect(store.adminToken).toBe('tok-abc');
+    // ⚠️ M25 / P2-18：令牌**不再存进 store**（那曾是与 sessionStorage 并存的第二份来源）。
+    //    唯一读取口是 admin-token.ts 的 readAdminToken()；store 里只留给界面看的布尔。
+    expect(store.hasAdminToken).toBe(true);
+    expect(readAdminToken()).toBe('tok-abc');
     expect(sessionStorage.getItem('bv.adminToken')).toBe('tok-abc');
   });
 
@@ -569,7 +611,8 @@ describe('KP 控制台：管理令牌（T-M6-04）', () => {
 
     store.setAdminToken('  ');
 
-    expect(store.adminToken).toBe('');
+    expect(store.hasAdminToken).toBe(false);
+    expect(readAdminToken()).toBe('');
     expect(sessionStorage.getItem('bv.adminToken')).toBeNull();
   });
 });
@@ -691,5 +734,206 @@ describe('KP 控制台：会话参数设置（T-M6-04，FR-13）', () => {
 
     expect(ok).toBe(false);
     expect(store.error).toBe('temperature: 需在 0–2 之间');
+  });
+});
+
+/**
+ * `canHost`：副 Host 也算「能当 Host 用」（M25 / P2-3）。
+ *
+ * 服务端口径是 `role === 'host' || memberId === room.coHostMemberId`；前端此前只有
+ * `role === 'host'`，于是被指定的副 KP「服务端能做、界面什么都看不到」。这组用例把
+ * 三种身份（Host / 副 Host / 普通玩家）与两条身份来源（join ack、room:sync）钉住。
+ */
+describe('canHost：副 Host 也算 Host（M25 / P2-3）', () => {
+  const board = (): StateBoard => ({
+    version: 3,
+    pcs: {},
+    scene: { name: '练武场', time: '正午', publicDesc: '' },
+    facts: [],
+    updatedAt: '2026-10-31T00:00:00.000Z',
+  });
+
+  it('role=host → true（不回归）', () => {
+    const store = useSessionStore();
+    store.role = 'host';
+    store.memberId = 'm_kp';
+    expect(store.canHost).toBe(true);
+  });
+
+  it('role=player 但 coHostMemberId 指向自己 → true（这就是「副 Host」）', () => {
+    const store = useSessionStore();
+    store.role = 'player';
+    store.memberId = 'm_deputy';
+    store.coHostMemberId = 'm_deputy';
+    expect(store.canHost).toBe(true);
+  });
+
+  it('role=player 且副 Host 是别人 → false（不越权）', () => {
+    const store = useSessionStore();
+    store.role = 'player';
+    store.memberId = 'm_alice';
+    store.coHostMemberId = 'm_deputy';
+    expect(store.canHost).toBe(false);
+  });
+
+  it('没进房（memberId 为空）时不会因为 coHostMemberId 为空串而误判为 true', () => {
+    const store = useSessionStore();
+    store.memberId = '';
+    store.coHostMemberId = '';
+    expect(store.canHost).toBe(false);
+  });
+
+  it('join ack 带回 coHostMemberId → 副 Host 立刻拿到权限', async () => {
+    ackOn('room:join', { ...okAck, memberId: 'm_deputy', coHostMemberId: 'm_deputy' });
+    const store = useSessionStore();
+
+    await store.join('ABC234', '阿汀', '');
+
+    expect(store.role).toBe('player');
+    expect(store.coHostMemberId).toBe('m_deputy');
+    expect(store.canHost).toBe(true);
+  });
+
+  it('room:sync 推来身份变更 → 即时生效；旧服务端不带该字段时保留本地值', async () => {
+    ackOn('room:join', okAck);
+    const store = useSessionStore();
+    await store.join('ABC234', '阿珂', '');
+    expect(store.canHost).toBe(false);
+
+    const sync = (payload: Record<string, unknown>): void =>
+      fake.handlers.get('room:sync')?.({ members: [], activeSessionId: null, ...payload });
+
+    sync({ coHostMemberId: 'm_me' }); // 被设为副 Host
+    expect(store.canHost).toBe(true);
+
+    sync({ coHostMemberId: null }); // 被撤销
+    expect(store.canHost).toBe(false);
+
+    sync({ coHostMemberId: 'm_me' });
+    sync({}); // 旧服务端：字段缺省
+    expect(store.canHost).toBe(true); // 不能被清成 null
+  });
+
+  it('副 Host 的 state:update / snapshot 不再被前端挡（服务端本已放行）', () => {
+    const store = useSessionStore();
+    store.role = 'player';
+    store.memberId = 'm_deputy';
+    store.coHostMemberId = 'm_deputy';
+    store.activeSessionId = 's_1';
+    store.stateBoard = board();
+    store.send('ic', 'x'); // 惰性建连，装好 handler
+    fake.socket.emit.mockClear();
+
+    store.updateState({ facts: ['副 Host 写入的事实'] });
+    store.requestSnapshot();
+
+    expect(fake.socket.emit).toHaveBeenCalledWith('state:update', {
+      patch: { facts: ['副 Host 写入的事实'] },
+      expectedVersion: 3,
+    });
+    expect(fake.socket.emit).toHaveBeenCalledWith('state:snapshot', {});
+  });
+
+  it('普通玩家仍然被挡：不发 state:update / state:snapshot', () => {
+    const store = useSessionStore();
+    store.role = 'player';
+    store.memberId = 'm_alice';
+    store.coHostMemberId = 'm_deputy';
+    store.activeSessionId = 's_1';
+    store.stateBoard = board();
+    store.send('ic', 'x');
+    fake.socket.emit.mockClear();
+
+    store.updateState({ facts: ['越权'] });
+    store.requestSnapshot();
+
+    expect(fake.socket.emit).not.toHaveBeenCalledWith('state:update', expect.anything());
+    expect(fake.socket.emit).not.toHaveBeenCalledWith('state:snapshot', expect.anything());
+  });
+});
+
+/**
+ * `useItem`（M25 / P2-6）：消耗品走服务端。
+ *
+ * 这条 payload 只有一个必须守住的性质：**里面没有任何数值**——只有「谁的第几件」。
+ * 治疗量、骰值、新 sheet 全由服务端算（客户端想传也传不了，schema 不收）。
+ */
+describe('useItem：只发「谁的第几件」（P2-6）', () => {
+  it('发 item:use，payload 只有 tokenId 与下标', () => {
+    const store = useSessionStore();
+    store.activeSessionId = 's_1';
+    store.role = 'player';
+    store.memberId = 'm_me';
+    store.send('ic', 'x'); // 惰性建连，装好 socket 假件
+    fake.socket.emit.mockClear();
+    const cb = vi.fn();
+
+    store.useItem('pc:m_me', 2, cb);
+
+    expect(fake.socket.emit).toHaveBeenCalledWith(
+      'item:use',
+      { tokenId: 'pc:m_me', itemIndex: 2 },
+      cb,
+    );
+    const payload = fake.socket.emit.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(Object.keys(payload).sort()).toEqual(['itemIndex', 'tokenId']);
+  });
+
+  it('未开团不发（与其它战斗动作同口径）', () => {
+    const store = useSessionStore();
+    store.activeSessionId = null;
+    store.send('ic', 'x');
+    fake.socket.emit.mockClear();
+
+    store.useItem('pc:m_me', 0);
+
+    expect(fake.socket.emit).not.toHaveBeenCalledWith(
+      'item:use',
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+});
+
+/**
+ * 「开团后能不能改名册」的唯一判据（P1-8）。
+ *
+ * 这处缺陷的形状是**死循环**：开团后声明被一律禁用，而它推荐的「同步进当前会话」
+ * 只渲染在「已声明 PC」的**行**里 —— 没声明就没有行，没有行就没有那个按钮。
+ * 而**服务端本来就允许**开团后声明（`PUT/DELETE /rooms/:id/pcs/:memberId` 都没有
+ * `sessionActive` 检查）⇒ 是 UI 单方面否决了服务端已有的能力。
+ *
+ * 判据收窄到**成员**粒度：放行「还没进当前会话」的人（中途加入者），
+ * 拦住「已在会话里」的人（名册改动只会造成名册/状态板脱节 = 静默无效）。
+ */
+describe('rosterEditBlockReason：开团后的名册粒度（P1-8）', () => {
+  it('未开团：一律允许（开团那一刻才装配，改了就随开团进板）', async () => {
+    const { rosterEditBlockReason } = await import('./session.js');
+    expect(rosterEditBlockReason({ sessionActive: false, alreadyOnBoard: false })).toBeNull();
+    expect(rosterEditBlockReason({ sessionActive: false, alreadyOnBoard: true })).toBeNull();
+  });
+
+  it('开团 + **还没进当前会话**（中途加入者）：允许 —— 这一条就是那处死循环的解药', async () => {
+    const { rosterEditBlockReason } = await import('./session.js');
+    expect(rosterEditBlockReason({ sessionActive: true, alreadyOnBoard: false })).toBeNull();
+  });
+
+  it('开团 + 已在会话里：禁用，且原因必须同时给出**两条真正能走的路**', async () => {
+    const { rosterEditBlockReason } = await import('./session.js');
+    const reason = rosterEditBlockReason({ sessionActive: true, alreadyOnBoard: true });
+    expect(reason).not.toBeNull();
+    // 换卡的路、改数值的路都要在——只说「不允许」等于又留一个死胡同
+    expect(reason).toContain('重开团');
+    expect(reason).toContain('状态板');
+  });
+
+  it('说明文案：未开团为空；开团后必须**逐字**提到「同步进当前会话」（与按钮名一致）', async () => {
+    const { rosterEditInfoText } = await import('./session.js');
+    expect(rosterEditInfoText(false)).toBe('');
+    const text = rosterEditInfoText(true);
+    expect(text).toContain('同步进当前会话');
+    // 并且必须说清「只进名册、不进当前会话」——否则用户会以为声明后本场就生效了
+    expect(text).toContain('名册');
+    expect(text).toContain('不进当前会话');
   });
 });

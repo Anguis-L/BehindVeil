@@ -9,6 +9,7 @@ import {
   fetchCombatAdvice,
   fetchLevelUpAdvice,
   kindLabel,
+  levelUpPc,
   levelUpRows,
   priorityBadge,
 } from './dnd2024.js';
@@ -305,5 +306,44 @@ describe('HTTP 调用', () => {
     const res = await fetchCombatAdvice('r', 'm1', { adminToken: '', fetchImpl: impl });
     expect(res.ok).toBe(false);
     expect(res.message).toBe('Failed to fetch');
+  });
+
+  it('升级写卡：POST 到升级端点，带令牌、空 body，并把服务端摘要透出', async () => {
+    let seen: { url: string; token: string | undefined; body: string } | null = null;
+    const applied = {
+      ok: true,
+      memberId: 'm1',
+      classId: 'wizard',
+      fromLevel: 1,
+      toLevel: 2,
+      pb: { from: 2, to: 2 },
+      hp: { maxFrom: 8, maxTo: 14, current: 14, gained: 6 },
+      slots: [{ name: '一环法术位', current: 3, max: 3 }],
+      slotsRebuilt: true,
+      features: ['学者'],
+      summary: '升到 2 级：HP 8→14，熟练 +2→+2，一环法术位 3/3，新特性：学者',
+    };
+    const impl = (async (url: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>;
+      seen = { url: String(url), token: headers['X-Admin-Token'], body: String(init.body) };
+      return new Response(JSON.stringify(applied), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const res = await levelUpPc('room-1', 'm1', { adminToken: 'tok', fetchImpl: impl });
+    expect(res.ok).toBe(true);
+    expect(seen!.url).toBe('/rooms/room-1/pcs/m1/level-up');
+    expect(seen!.token).toBe('tok');
+    // 客户端只能声明「升谁」，一个数值都不许传
+    expect(JSON.parse(seen!.body)).toEqual({});
+    expect(res.data?.summary).toContain('升到 2 级');
+  });
+
+  it('升级被服务端拒绝时把原因透出（跳级/降级/非 Host）', async () => {
+    const res = await levelUpPc('r', 'm1', {
+      adminToken: '',
+      fetchImpl: fakeFetch({ code: 'E-RULE-01', message: '不能跳级：当前 1 级' }, 400),
+    });
+    expect(res.ok).toBe(false);
+    expect(res.message).toBe('不能跳级：当前 1 级');
   });
 });

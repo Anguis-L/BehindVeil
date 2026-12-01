@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { makeRequireAdmin } from './admin-gate.js';
 import { z } from 'zod';
 import type { ConditionState, StateBoard, StatePatch } from '@behindveil/shared';
 import type { DataLayout } from '../../adapters/storage/layout.js';
@@ -116,16 +117,7 @@ export function registerCombatFallRoutes(app: FastifyInstance, deps: CombatFallR
     await auditor.close();
   });
 
-  const requireAdmin = async (
-    req: { headers: Record<string, unknown> },
-    reply: { code(statusCode: number): { send(payload: unknown): unknown } },
-  ): Promise<unknown> => {
-    if (adminToken === undefined) return undefined;
-    if (req.headers['x-admin-token'] !== adminToken) {
-      return reply.code(401).send({ code: 'E-RULE-01', message: '管理面需要 X-Admin-Token 令牌' });
-    }
-    return undefined;
-  };
+  const requireAdmin = makeRequireAdmin(adminToken);
 
   app.post('/rooms/:roomId/combat/fall', { preHandler: requireAdmin }, async (req, reply) => {
     const { roomId } = req.params as { roomId: string };

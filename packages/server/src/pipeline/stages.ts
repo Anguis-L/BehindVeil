@@ -33,13 +33,14 @@ export const META_INSTRUCTION =
   '数值与状态以状态板为准，不得自行判定成败或编造数值。\n' +
   '需要判定时输出指令块：独占一行写 ```aidle，下一行写 JSON，再独占一行写 ```（语言标记必须是 aidle）。\n' +
   '技能检定 {"op":"check","target":"pc:<标识>","skill":"察觉","dc":12}；豁免加 "kind":"save"；' +
-  '攻击也是 check 加 "kind":"attack"（dc 填目标护甲，没有 op:"attack"）；' +
+  '攻击也是 check 加 "kind":"attack"，并写 "defender"（**挨打者**的令牌 id）；' +
+  '**target 是出手者、不是挨打者**；攻击**不要给 dc**——目标值由服务端取目标 AC。' +
   '伤害 {"op":"damage","target":"pc:<标识>","expr":"1d8+3"}。\n' +
   '**攻击命中后必须紧跟一条 damage 结算伤害**（同一轮内，最多 6 条指令）；' +
   '敌人打中玩家时同样用 damage 指向该 PC——不要让命中只停在叙述上。\n' +
   '【怪物】场上怪物在状态板里带 id（mon:xxx）。玩家攻击怪物：check 的 target 用该 PC、' +
-  'dc 填怪物 AC；命中后用 damage 且 target 写 mon:<id> 扣怪物血。' +
-  '怪物攻击玩家：check 的 target 写 mon:<id>（由它掷攻击）、dc 填目标 PC 的 AC，' +
+  'defender 写该怪物的 mon:<id>；命中后用 damage 且 target 写 mon:<id> 扣怪物血。' +
+  '怪物攻击玩家：check 的 target 写 mon:<id>（由它掷攻击）、defender 写该 PC 的 pc:<标识>，' +
   '命中后 damage 的 target 写该 PC。\n' +
   '没有 mon: 目标的敌人（凭空出现的杂兵）用叙事交代死伤，不要记到 PC 身上。\n' +
   '每轮叙述控制在 250–400 字：只推进一小段，把选择权留给玩家，' +

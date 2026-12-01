@@ -109,6 +109,22 @@ function invokeAi(client: Socket): void {
   client.emit('ai:invoke', {});
 }
 
+/**
+ * **等条件成立**（M25 / P2-17）：不要用固定 `sleep/setTimeout(毫秒)` 当同步手段。
+ *
+ * 病史：本文件的「埋点进的是装配根传入的同一实例」原本 `setTimeout(300)` 之后就读指标，
+ * **单跑必绿、满载必红**（Lead 那轮全量红的就有它）。它断言的其实是**对外承诺**
+ * （这一掷记进了装配根那个实例），不是「300ms 内记进去」。
+ */
+async function waitFor(cond: () => boolean, ms = 8000, label = '条件'): Promise<void> {
+  const started = Date.now();
+  while (!cond()) {
+    const waited = Date.now() - started;
+    if (waited >= ms) throw new Error(`等不到「${label}」（已等 ${waited}ms）`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
 function waitMetrics(client: Socket, ms = 3000): Promise<MetricsResult> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -250,7 +266,18 @@ describe('kp:metrics（T-M6-03/05，FR-13）', () => {
   it('埋点进的是装配根传入的同一实例（GET /metrics 与房内同源）', async () => {
     const { host, sessionId } = await setupLiveRoom('同源房');
     host.emit('dice:roll', { expr: '1d100' });
-    await new Promise((r) => setTimeout(r, 300));
+
+    // 原来这里是 `setTimeout(300)` 等埋点落账——固定时长在满载下不够，就会红在
+    // 「sessionSnapshot.dice.total >= 1」上。**那条断言本身没错**（它要证的正是
+    // 「这一掷进的是装配根那个实例」），错的是用时长当同步。
+    // 改成**等条件**：等到这一掷真的记进会话快照为止。
+    // 顺带把两种失败区分开：若是「读到另一个实例」（真问题），这里会一直等到超时，
+    // 失败信息里带着最后一次看到的计数（0），而不是被一句 sleep 掩盖。
+    await waitFor(
+      () => metrics.sessionSnapshot(sessionId, { attempts: 0, successes: 0 }).dice.total >= 1,
+      8000,
+      '房内掷骰记入会话埋点（证明进的是同一实例）',
+    );
 
     const snapshot = metrics.snapshot({ attempts: 0, successes: 0 });
     const sessionSnapshot = metrics.sessionSnapshot(sessionId, { attempts: 0, successes: 0 });

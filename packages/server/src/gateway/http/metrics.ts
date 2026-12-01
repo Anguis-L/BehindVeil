@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { makeRequireAdmin } from './admin-gate.js';
 import type {
   DirectiveTotals,
   GlobalMetricsSnapshot,
@@ -32,26 +33,10 @@ export interface MetricsRouteDeps {
   directives: () => DirectiveTotals;
 }
 
-interface ReplySender {
-  send(payload: unknown): unknown;
-}
-interface ReplyLike {
-  code(statusCode: number): ReplySender;
-}
-
 export function registerMetricsRoutes(app: FastifyInstance, deps: MetricsRouteDeps): void {
   const { adminToken, metrics, directives } = deps;
 
-  const requireAdmin = async (
-    req: { headers: Record<string, unknown> },
-    reply: ReplyLike,
-  ): Promise<unknown> => {
-    if (adminToken === undefined) return undefined;
-    if (req.headers['x-admin-token'] !== adminToken) {
-      return reply.code(401).send({ code: 'E-ROOM-01', message: '管理面需要 X-Admin-Token 令牌' });
-    }
-    return undefined;
-  };
+  const requireAdmin = makeRequireAdmin(adminToken);
 
   app.get('/metrics', { preHandler: requireAdmin }, async (): Promise<GlobalMetricsSnapshot> => {
     return metrics.snapshot(directives());

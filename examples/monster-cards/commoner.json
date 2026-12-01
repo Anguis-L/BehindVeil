@@ -1,0 +1,27 @@
+{
+  "id": "commoner",
+  "name": "平民",
+  "cr": "0",
+  "ac": 10,
+  "hpExpr": "1d8",
+  "attackBonus": 2,
+  "damageExpr": "1d4",
+  "damageType": "bludgeoning",
+  "speedFt": 30,
+  "attacksPerTurn": 1,
+  "reachFt": 5,
+  "size": 1,
+  "initiativeBonus": 0,
+  "notes": "短棍 +2 1d4 钝击。无特殊能力。冈德伦、努德罗、米尔娜一家、镇民与旅店 NPC 都用这个数据块（模组不提供他们的战斗数据）。",
+  "source": "SRD 5.1 / 5e 图鉴数值",
+  "createdAt": "2026-10-31T00:00:00.000Z",
+  "type": "humanoid",
+  "saveBonus": {
+    "str": 0,
+    "dex": 0,
+    "con": 0,
+    "int": 0,
+    "wis": 0,
+    "cha": 0
+  }
+}

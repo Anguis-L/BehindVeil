@@ -136,7 +136,7 @@ export type SpellDuration = z.infer<typeof SpellDurationSchema>;
  * 一道法术的结算方式，决定引擎走哪条链路：
  *
  * - `attack`：法术攻击检定（近战/远程法术攻击），命中后掷伤害；
- * - `save`：目标豁免，失败全额/成功半伤（`halfOnSuccess`）；
+ * - `save`：目标豁免，失败全额/成功半伤或**成功即免**（`halfOnSuccess`；缺省 false = 成功即免）；
  * - `auto`：无攻击无豁免的确定伤害（如魔法飞弹）；
  * - `utility`：功能类，引擎**只记账**（扣法术位 + 建专注），效果交 KP 叙事。
  *
@@ -154,6 +154,11 @@ export const SpellSaveSchema = z.object({
   /**
    * 豁免成功时伤害减半（向下取整）。规则书原文：「许多豁免效应会在目标成功通过豁免检定时，
    * 只对目标造成半伤（向下取整）」。
+   *
+   * ⚠️ **缺省 `false` 的含义是「豁免成功即完全免除」**（不是「没声明」）——
+   * 原文常见写法是「失败 X…**否则**受到…伤害」，成功 = 抵抗住 = 0 伤害
+   * （如圣火术、诺西克腐化凝视）。**成功时的伤害一律走
+   * `domain/combat/hazards.ts` 的 `damageOnSuccessfulSave`**（三支的唯一判据，P0-14）。
    */
   halfOnSuccess: z.boolean().default(false),
 });
@@ -400,6 +405,98 @@ export function targetingOf(spell: Spell): SpellTargeting {
 }
 
 /**
+ * 这道法术该从**哪一侧**的棋子列表里选目标（M25 / P1-6）。
+ *
+ * ## 为什么需要它
+ * 施法界面的目标下拉此前直接复用「攻击候选」（只列敌对且未倒下），后果有两条：
+ * 1. **祝福术这类增益只能对盟友施放**，面板却只列敌人 → 引擎做好了、界面够不到；
+ * 2. **倒下的队友被排除** → 牧师无法从界面给 0 血队友疗伤，而那是 LMoP 里
+ *    牧师最重要的一个动作。
+ *
+ * ## 判定依据：**已有数据**（不新增字段、不在 web 另写一套）
+ * - `targetingOf(spell) === 'self'` → `self`（不需要挑目标）；
+ * - `targetingOf(spell) === 'object'` → `object`（目标不是棋子，见下）；
+ * - `spell.healing !== undefined` 或 `resolution === 'utility'` → `ally`；
+ * - 其余（`attack` / `save` / `auto`）→ `enemy`。
+ *
+ * 依据来自真实数据分布（`data/dnd2024/spells/mechanics.json`，391 条）：带 `healing`
+ * 的 7 条全是治疗；`bless` / `heroism` / `aid` / `mage-armor` / `haste` / `shield`
+ * 全是 `utility`；`fireball` / `sacred-flame` / `guiding-bolt` / `magic-missile` / `bane`
+ * 全是 `attack` / `save` / `auto`。
+ *
+ * ## `object` 这一侧是什么
+ * 目标**不是棋子**：修复术/敲击术/魔法武器/活化物品这类，棋盘上没有物件令牌可指定。
+ * 界面此时**必须给出解释**（旧代码是「下拉不渲染 + 按钮禁用 + 一个字没有」，
+ * 玩家只能对着灰按钮猜）。
+ *
+ * ## 覆盖表：抽取噪声造成的 6 条错判（**必须显式纠正**）
+ * 界面**没有别的办法指定目标**（不能手输令牌 id、不能点棋子当目标）——
+ * 所以「没列出来」就等于「施不了」。这 6 条按数据分类会落到**错的一侧**，
+ * 于是它们在这里被显式覆盖（同一个函数内的一小段特例，不是第二处真源）：
+ * - `sanctuary`（庇护术）：实际是「守护一个生物」的增益，数据里却是 `save`——
+ *   因为原文的豁免由**攻击者**掷，抽取时被当成了目标的豁免 → `ally`；
+ * - `seeming`（伪装术）：伪装盟友，数据 `save|creatures` → `ally`；
+ * - `calm-emotions`（安定心神）：安抚盟友情绪（点源铺开），数据 `save|point` → `ally`；
+ * - `maze`（迷宫术）：放逐一个生物，数据 `utility|creature` → `enemy`；
+ * - `awaken`（启智术）：目标通常是 GM 侧的野兽/植物（本仓里就是 `mon:` 令牌），
+ *   数据 `utility|creature` → `enemy`（列在 ally 侧反而选不到那个令牌）；
+ * - `animate-dead`（活化死尸）：目标是**尸体**——本仓的令牌模型里「尸体」就是
+ *   **倒下的棋子**，所以它 `enemy` 侧 + **允许倒下**（与其它伤害类相反，见 `castAllowsDowned`）。
+ */
+export type CastTargetSide = 'self' | 'ally' | 'enemy' | 'object';
+
+/**
+ * 抽取噪声的显式覆盖（见 `castTargetSideOf` 注释）。**改这张表要同时改测试**。
+ */
+export const CAST_TARGET_OVERRIDES: Record<
+  string,
+  { side: CastTargetSide; allowsDowned?: boolean }
+> = {
+  sanctuary: { side: 'ally' },
+  seeming: { side: 'ally' },
+  'calm-emotions': { side: 'ally' },
+  maze: { side: 'enemy' },
+  awaken: { side: 'enemy' },
+  // 尸体 = 倒下的棋子：这一条与其它 enemy 侧法术相反，**要**倒下
+  'animate-dead': { side: 'enemy', allowsDowned: true },
+};
+
+/** 这道法术该从哪一侧选目标（见 `castTargetSideOf` 注释） */
+export function castTargetSideOf(spell: Spell): CastTargetSide {
+  const override = CAST_TARGET_OVERRIDES[spell.id];
+  if (override !== undefined) return override.side;
+  const targeting = targetingOf(spell);
+  if (targeting === 'self') return 'self';
+  if (targeting === 'object') return 'object';
+  if (spell.healing !== undefined || spell.resolution === 'utility') return 'ally';
+  return 'enemy';
+}
+
+/**
+ * 这一类目标**允不允许**选「已倒下」的棋子。
+ *
+ * - 治疗/增益侧：**要**（把 0 血队友拉起来是牧师最重要的动作；`healResetsDeathSaves`
+ *   会自动脱昏迷 + 清死亡豁免）；
+ * - 伤害/控制侧：**不要**（打尸体没意义）；
+ * - 例外：`animate-dead` 的目标就是尸体 → 允许（见覆盖表）。
+ */
+export function castAllowsDowned(spell: Spell): boolean {
+  const override = CAST_TARGET_OVERRIDES[spell.id];
+  if (override?.allowsDowned !== undefined) return override.allowsDowned;
+  return castTargetSideOf(spell) === 'ally';
+}
+
+/**
+ * 这次施法要不要从**棋子列表**里挑目标。
+ *
+ * 与旧的 `targeting !== 'self'` 同义，但收成一处：`object` 侧也算「需要目标」
+ * （只是**没有可选的棋子**）——界面据此给出解释，而不是静默禁用。
+ */
+export function castNeedsTokenTarget(spell: Spell): boolean {
+  return castTargetSideOf(spell) !== 'self';
+}
+
+/**
  * 施法时实际消耗的法术位环阶：戏法与仪式为 0（不耗位），其余取法术自身环阶。
  *
  * 升环施展时调用方传 `slotLevel`（更高环），此处只回答「这道法术正常情况下要不要耗位」。
@@ -457,6 +554,23 @@ export function upcastDamageExpr(
     return `${baseExpr}+${flat * extra}`;
   }
   return baseExpr;
+}
+
+/**
+ * 治疗量升环（与 `upcastDamageExpr` 同一套增量规则，只是语义不同）。
+ *
+ * 为什么单列一个函数：治疗骰式的增量规则与伤害完全一致（`1d8`→升一环加 `1d8`、
+ * `+2` 追加到定值部分），但**两者语义不同、调用点不同**，共用一个名字会让
+ * 「疗伤术升环」读起来像在算伤害。实现上刻意委托给 `upcastDamageExpr`，
+ * 保证两条路径的算术**永远不可能分叉**。
+ */
+export function upcastHealingExpr(
+  baseExpr: string,
+  upcastPerLevel: string | undefined,
+  slotLevel: number,
+  spellLevel: number,
+): string {
+  return upcastDamageExpr(baseExpr, upcastPerLevel, slotLevel, spellLevel);
 }
 
 /** 该法术能否用这个环阶的法术位施展（戏法随便；仪式不升环） */

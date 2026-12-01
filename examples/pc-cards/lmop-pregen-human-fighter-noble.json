@@ -1,0 +1,35 @@
+{
+  "id": "lmop-pregen-human-fighter-noble",
+  "name": "LMoP 起始角色 ①：人类·战士（贵族）· 非官方快速卡",
+  "sheet": {
+    "rulebook": "dnd5e",
+    "playerName": "人类·战士（贵族）",
+    "occupation": "非官方快速起始卡｜身份照模组 assets.json：人类 · 战士（贵族）｜目标：科林山伯爵之子，目标是把文明带回凡达林｜数值由本平台按 5e 2024 规则生成：标准数组 15/14/13/12/10/8 → 力15 敏13 体14 智8 感10 魅12（未套种族加值）；等级 1、XP 0、熟练 +2；HP 12 = 战士 d10 满骰 10 + 体质 +2；AC 18 = 链甲 16 + 盾牌 2；豁免 力量·体质；技能 运动·察觉（职业 2）+ 历史·说服（贵族背景）｜这不是 Starter Set 随附卡的原数值，角色名请玩家自取",
+    "abilities": {
+      "str": 15,
+      "dex": 13,
+      "con": 14,
+      "int": 8,
+      "wis": 10,
+      "cha": 12
+    },
+    "proficiencyBonus": 2,
+    "ac": 18,
+    "hp": { "max": 12, "current": 12 },
+    "proficientSkills": ["运动", "察觉", "历史", "说服"],
+    "proficientSaves": ["str", "con"],
+    "classId": "fighter",
+    "level": 1,
+    "xp": 0,
+    "weapons": [
+      {
+        "name": "长剑",
+        "damageExpr": "1d8+2",
+        "damageType": "slashing"
+      }
+    ],
+    "equippedWeapon": "长剑"
+  },
+  "createdAt": "2026-11-01T00:00:00.000Z",
+  "updatedAt": "2026-11-01T00:00:00.000Z"
+}
